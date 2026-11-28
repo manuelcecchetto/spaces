@@ -263,7 +263,11 @@ fn forget_closed(cx: &mut App) {
 }
 
 pub fn export() {
-    let module = HostModule::new("native")
+    gpui_shell::export_module(module()).expect("`native` is not a reserved module name");
+}
+
+pub fn module() -> HostModule {
+    HostModule::new("native")
         .declarations(DECLARATIONS)
         .function("menus", |arguments| {
             let spec = to_json(arguments.value(0)?);
@@ -401,8 +405,7 @@ pub fn export() {
                 .collect();
             let registered = mac::hotkeys(&keys);
             Ok(HostValue::Array(registered.into_iter().map(HostValue::Str).collect()))
-        });
-    gpui_shell::export_module(module).expect("`native` is not a reserved module name");
+        })
 }
 
 /// The clipboard item a script describes: text, a picture in base64, or files.

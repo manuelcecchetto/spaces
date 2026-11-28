@@ -17,14 +17,18 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Root, StyledExt as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    spinner::Spinner,
     v_flex,
 };
 use gpui_kit::*;
 use gpui_shell::{AppAssets, FrozenComponentRegistry, ScriptView, ShellRoot, ShellRuntime, plugin::PluginManifest};
 use serde_json::{Value, json};
 
-use crate::{brain::Brain, dev, files, log, look, module, theme};
+use crate::{
+    brain::Brain,
+    dev, files, log, look,
+    sides::{self, Side},
+    theme,
+};
 
 actions!(
     spaces,
@@ -76,236 +80,9 @@ impl Render for Blank {
     }
 }
 
-/// Where the app keeps its state. The brain is told the same directory. The installed app keeps the person's own
-/// copy of the app; a run from the repository has a home of its own, so trying a change never touches the app they
-/// use and have made theirs.
-pub fn home() -> PathBuf {
-    let own = own_home();
-    // A desktop that is a window of another computer's Spaces keeps its copy of that app in a home of its own, so the
-    // person's own spaces on this computer, if any, are left as they are.
-    if crate::DESKTOP {
-        let client = client_home();
-        if paired(&client) && !client.join(ASIDE).is_file() {
-            return client;
-        }
-    }
-    own
-}
-
-/// In the client home of a desktop that keeps its pairing while the window shows this computer's own Spaces: the
-/// sidebar's switcher (`switch_to`) puts it there and takes it away. Without it a paired home is shown, as before.
-const ASIDE: &str = "aside";
-
-/// The two sides a desktop window can show, for the sidebar's switcher: which one it shows, and the other computer it
-/// was paired with, by name, when it was (`None` on a phone, which has one side only).
-pub fn sides() -> Option<(bool, Option<String>)> {
-    if !crate::DESKTOP {
-        return None;
-    }
-    let client = client_home();
-    let there = paired(&client).then(|| {
-        crate::remote::Pairing::read(&client.join("pairing.json"))
-            .ok()
-            .and_then(|pairing| pairing.name)
-            .unwrap_or_else(|| "Another computer".to_owned())
-    });
-    Some((crate::remote(), there))
-}
-
-/// Shows the other side in this window: the connected computer's Spaces (`there`) or this one's own. This computer's
-/// brain is asked to stay first (`brain.stay` in `brain/src/main.ts`), so its updaters, phone and agents go on while
-/// the window shows the other one, and the window of its own home that comes back reaches it instead of starting
-/// another (`Brain::spawn`). The window keeps its place and size across, and starts again on the other home.
-pub fn switch_to(there: bool, brain: Arc<Brain>, cx: &mut App) {
-    let client = client_home();
-    if there == crate::remote() || (there && !paired(&client)) {
-        return;
-    }
-    let (from, to) = if there { (own_home(), client.clone()) } else { (client.clone(), own_home()) };
-    let _ = std::fs::create_dir_all(&to);
-    if let Ok(place) = std::fs::read(from.join("window.json")) {
-        let _ = std::fs::write(to.join("window.json"), place);
-    }
-    if there {
-        let _ = std::fs::remove_file(client.join(ASIDE));
-    } else if let Err(error) = std::fs::write(client.join(ASIDE), "") {
-        eprintln!("could not switch back: {error}");
-        return;
-    }
-    let asked = there.then(|| brain.call("brain.stay", json!({})));
-    cx.spawn(async move |cx| {
-        if let Some(asked) = asked {
-            match asked.await {
-                Ok(_) => brain.release(),
-                Err(error) => eprintln!("this computer's brain could not stay ({error}); it stops while the window is away"),
-            }
-        }
-        // The other side is a home of its own, with a lock of its own: it starts beside this window, which says
-        // "Switching to …" (`seed/main.js`) until the new one holds its home and has had a moment to draw.
-        if !start_beside() {
-            return cx.update(restart);
-        }
-        for _ in 0..75 {
-            cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
-            if crate::home_lock::held(&to) {
-                break;
-            }
-        }
-        cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
-        cx.update(|cx| cx.quit());
-    })
-    .detach();
-}
-
-/// Starts another copy of this app now, beside this one: an installed app as a new instance of its bundle, one run
-/// from `target/` its program with the same environment. Whether it started.
-fn start_beside() -> bool {
-    let Ok(exe) = std::env::current_exe() else { return false };
-    #[cfg(not(windows))]
-    let bundle = exe.ancestors().nth(3).filter(|bundle| bundle.extension().is_some_and(|ext| ext == "app")).map(Path::to_path_buf);
-    #[cfg(windows)]
-    let bundle: Option<PathBuf> = None;
-    let started = match bundle {
-        Some(bundle) => std::process::Command::new("open").arg("-n").arg(bundle).spawn(),
-        None => std::process::Command::new(&exe).spawn(),
-    };
-    started.is_ok()
-}
-
-/// A window of another computer holds this computer's own brain, when it stayed for it (`switch_to`), for as long as
-/// the window runs: quitting the app then ends it too.
-#[cfg(unix)]
-fn hold_own_brain() {
-    use std::io::Write as _;
-    let socket = own_home().join("brain.sock");
-    let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket) else { return };
-    let line = json!({ "id": 1, "method": "brain.hold", "params": { "pid": std::process::id() } });
-    let _ = writeln!(stream, "{line}");
-    let _ = stream.flush();
-    // Read the answer, so the request is not cut off by the stream closing.
-    let mut answer = String::new();
-    let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(stream), &mut answer);
-}
-#[cfg(not(unix))]
-fn hold_own_brain() {}
-
-/// This computer's own home: `SPACES_HOME` when it is set (a scratch run), else the installed app's or a run's from
-/// the repository.
-fn own_home() -> PathBuf {
-    if let Some(home) = std::env::var_os("SPACES_HOME") {
-        return PathBuf::from(home);
-    }
-    let name = if crate::brain::resources().is_some() || !crate::DESKTOP { "Spaces" } else { "Spaces-dev" };
-    crate::paths::support(name)
-}
-
-/// Whether a desktop's home was paired with another computer's Spaces: it holds the pairing, the link the installer
-/// was given for it (`pairing.link`, read at start), or the pairing that computer forgot (it asks for a new one).
-pub fn paired(home: &Path) -> bool {
-    ["pairing.json", "pairing.link", "pairing.forgotten.json"].iter().any(|file| home.join(file).is_file())
-}
-
-/// Takes in a pairing link left in the home by the installer, once: it becomes the pairing the connection reads.
-fn take_pairing_link(home: &Path) {
-    let link = home.join("pairing.link");
-    let Ok(text) = std::fs::read_to_string(&link) else { return };
-    match crate::remote::Pairing::from_link(text.trim()) {
-        Some(pairing) => match pairing.write(&home.join("pairing.json")) {
-            Ok(()) => {
-                let _ = std::fs::remove_file(home.join("pairing.forgotten.json"));
-                let _ = std::fs::remove_file(&link);
-            }
-            Err(error) => eprintln!("could not keep the pairing: {error:#}"),
-        },
-        None => {
-            eprintln!("the pairing link given at install is not one");
-            let _ = std::fs::rename(&link, home.join("pairing.forgotten.json"));
-        }
-    }
-}
-
-/// The pairings of the links a desktop was opened with, in the order they came, for the window to ask about.
-static OPENED: std::sync::LazyLock<(async_channel::Sender<crate::remote::Pairing>, async_channel::Receiver<crate::remote::Pairing>)> =
-    std::sync::LazyLock::new(async_channel::unbounded);
-
-/// The home of a window of another computer's Spaces: kept apart from this computer's own (`home`).
-fn client_home() -> PathBuf {
-    let own = own_home();
-    let name = own.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "Spaces".to_owned());
-    own.with_file_name(format!("{name} Client"))
-}
-
-/// The other computer a desktop window is connected to, by its name: `None` when it runs its own brain, or the
-/// link it was given had no name.
+/// The other computer whose Spaces the window shows now, by its name; `None` while it shows this computer's own.
 pub fn connected_to() -> Option<String> {
-    if !crate::DESKTOP || !crate::remote() {
-        return None;
-    }
-    let home = home();
-    crate::remote::Pairing::read(&home.join("pairing.json")).ok().and_then(|pairing| pairing.name)
-}
-
-/// Asks before a link makes this desktop a window of another computer's Spaces, and does it when the person agrees:
-/// a link can come from anyone, and once followed this window shows and runs what that computer says. The pairing is
-/// kept in the client home, and the app starts again there with no brain of its own. This computer's own spaces stay
-/// as they are, in their own home, for Disconnect (`disconnect`) to come back to.
-pub fn connect(pairing: crate::remote::Pairing, ask: bool, cx: &mut App) {
-    if !ask {
-        return keep_pairing(pairing, cx);
-    }
-    let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else { return };
-    let whom = pairing.name.clone().unwrap_or_else(|| "another computer".to_owned());
-    let title = format!("Connect to Spaces on {whom}?");
-    let detail = if crate::remote() {
-        "This window shows the spaces of the computer it is connected to now. It will show these instead.".to_owned()
-    } else {
-        format!(
-            "This window will show the spaces of {whom} and work there, while Spaces is open on it. Your own spaces here stay as they are, and Disconnect in Settings › Devices brings them back."
-        )
-    };
-    let Ok(answer) = window.update(cx, |_, window, cx| {
-        window.prompt(PromptLevel::Info, &title, Some(&detail), &[PromptButton::ok("Connect"), PromptButton::cancel("Cancel")], cx)
-    }) else {
-        return;
-    };
-    cx.spawn(async move |cx| {
-        if answer.await == Ok(0) {
-            cx.update(|cx| keep_pairing(pairing, cx));
-        }
-    })
-    .detach();
-}
-
-/// Keeps the pairing in the client home and starts the app again there, as a window of that computer.
-fn keep_pairing(pairing: crate::remote::Pairing, cx: &mut App) {
-    let home = client_home();
-    if let Err(error) = pairing.write(&home.join("pairing.json")) {
-        eprintln!("could not keep the pairing: {error:#}");
-        return;
-    }
-    let _ = std::fs::remove_file(home.join("pairing.forgotten.json"));
-    let _ = std::fs::remove_file(home.join("pairing.link"));
-    let _ = std::fs::remove_file(home.join(ASIDE));
-    match BRAIN.get() {
-        Some(brain) if !crate::remote() => {
-            let _ = std::fs::write(home.join(ASIDE), "");
-            switch_to(true, brain.clone(), cx);
-        }
-        _ => restart(cx),
-    }
-}
-
-/// The window's brain, for what the kernel does outside the window (`keep_pairing`, the host module's switcher).
-pub static BRAIN: std::sync::OnceLock<Arc<Brain>> = std::sync::OnceLock::new();
-
-/// Makes this desktop its own Spaces again: the pairing goes, so the next start runs this computer's own brain on
-/// its own home, and the app starts again. The copy of the other computer's app stays in the client home, unused.
-pub fn disconnect(cx: &mut App) {
-    let home = client_home();
-    for file in ["pairing.json", "pairing.link", "pairing.forgotten.json", ASIDE] {
-        let _ = std::fs::remove_file(home.join(file));
-    }
-    restart(cx);
+    sides::shown().filter(|side| !side.here).map(|side| side.name())
 }
 
 /// The app's identity to the system: its bundle id on a Mac, its AppUserModelID on Windows (notifications, the
@@ -344,23 +121,24 @@ fn source_stamp(directory: &Path) -> (usize, u128) {
 }
 
 /// Every Lucide icon as `icons/<name>.svg`, what the person uploaded as `uploads/<file>`, then the published app's
-/// own files.
-struct Assets {
-    app: AppAssets,
-    uploads: PathBuf,
-}
+/// own files. A path a script named starts with its side (`@<side>/`, `sides::of_path`): each Spaces the window can
+/// show has its own app and uploads, and a path without one is of the side in sight.
+struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        let (side, path) = sides::of_path(path);
         if let Ok(Some(found)) = gpui_kit::assets::AllAssets.load(path) {
             return Ok(Some(found));
         }
+        let Some(side) = side else { return Ok(None) };
         // Uploads are in the home, not in the app: a publish replaces the app's directory as a whole.
         if let Some(file) = path.strip_prefix("uploads/") {
+            let uploads = side.home.join("uploads");
             // `uploads/tile/<file>` is the square cut of a picture, kept beside the uploads.
             let (directory, file) = match file.strip_prefix("tile/") {
-                Some(file) => (self.uploads.join(".tile"), file),
-                None => (self.uploads.clone(), file),
+                Some(file) => (uploads.join(".tile"), file),
+                None => (uploads.clone(), file),
             };
             let plain = !file.is_empty() && !file.starts_with('.') && !file.contains(['/', '\\']);
             if !plain {
@@ -369,19 +147,22 @@ impl AssetSource for Assets {
             if let Ok(bytes) = std::fs::read(directory.join(file)) {
                 return Ok(Some(Cow::Owned(bytes)));
             }
-            // On a phone, a picture made since the uploads were copied is fetched from the Mac now.
-            if !crate::remote() {
+            // A picture made since a paired computer's uploads were copied is fetched from it now.
+            if side.here {
                 return Ok(None);
             }
-            let relative = if directory == self.uploads { file.to_owned() } else { format!(".tile/{file}") };
-            return Ok(crate::mirror::upload(&self.uploads, &relative).map(Cow::Owned));
+            let relative = if directory == uploads { file.to_owned() } else { format!(".tile/{file}") };
+            return Ok(crate::mirror::upload(&side.brain, &uploads, &relative).map(Cow::Owned));
         }
-        self.app.load(path)
+        AppAssets::new(side.files()).load(path)
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let (side, path) = sides::of_path(path);
         let mut all = gpui_kit::assets::AllAssets.list(path).unwrap_or_default();
-        all.extend(self.app.list(path)?);
+        if let Some(side) = side {
+            all.extend(AppAssets::new(side.files()).list(path)?);
+        }
         Ok(all)
     }
 }
@@ -395,14 +176,16 @@ pub struct Kernel {
     components: FrozenComponentRegistry,
     /// The runtime of the copy loaded hidden, until it takes the window.
     incoming_runtime: Option<Rc<ShellRuntime>>,
+    /// The Spaces the window shows (`sides.rs`): this computer's own, or a paired computer's. `brain` and `home` are
+    /// its own, kept beside it for what the window does with them.
+    side: Arc<Side>,
     brain: Arc<Brain>,
     home: PathBuf,
-    /// The published copy, once the brain said where it is.
-    live: Option<PathBuf>,
     content: Option<Entity<ScriptView>>,
-    /// A copy loaded anew that is drawn hidden until it says it is ready, then takes `content`'s place, and the
-    /// commit it is of.
-    incoming: Option<(Entity<ScriptView>, u64)>,
+    /// A copy loaded anew that is drawn hidden until it says it is ready, then takes `content`'s place: the count it
+    /// was mounted at, and the side it is of. After a publish that is the side shown; when the person picked another
+    /// Spaces it is that one, and taking the window is the swap (`show_side`).
+    incoming: Option<(Entity<ScriptView>, u64, Arc<Side>)>,
     /// Counts the copies mounted, so a late signal from one that was replaced does nothing.
     mounted: u64,
     /// Why there is no content.
@@ -416,6 +199,8 @@ pub struct Kernel {
     /// On a phone: since when it waits for the app, and the task that draws the wait again (`watch_phone`).
     waiting_since: Option<std::time::Instant>,
     waiting_poll: Option<Task<()>>,
+    /// The ring is in what was just drawn (`ring.rs`): the next frame is asked for, so it goes on turning.
+    turning: bool,
     /// On a phone: why the last scan could not open the camera, under the button.
     scan_problem: Option<SharedString>,
     /// The panel under the Spaces icon in the menu bar, while it is open (`tray.rs`).
@@ -455,22 +240,12 @@ impl Paper {
 const ASLEEP: std::time::Duration = std::time::Duration::from_secs(20);
 
 impl Kernel {
-    fn new(runtime: Rc<ShellRuntime>, components: FrozenComponentRegistry, brain: Arc<Brain>, home: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(runtime: Rc<ShellRuntime>, components: FrozenComponentRegistry, side: Arc<Side>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe_window_appearance(window, |_, _, cx| theme::apply(cx)).detach();
         cx.observe_window_bounds(window, |this, window, cx| this.sized(window, cx)).detach();
         if !crate::DESKTOP {
             theme::keep_safe_area(window);
         }
-        // Notifications may have been allowed or turned off in System Settings while the window was behind it. The
-        // brain is told too: the agent notifies only a person who is not looking (`brain/src/alerts.ts`).
-        let teller = brain.clone();
-        let tell = move |active: bool, cx: &mut Context<Self>| {
-            let request = teller.call("host.active", serde_json::json!({ "active": active }));
-            cx.background_spawn(async move { drop(request.await) }).detach();
-        };
-        // Every window says it, a client's too: its request goes over the sealed link stamped with the device's id,
-        // and only this computer's moves `here.active` (`setActive` in `brain/src/ui.ts`).
-        tell(window.is_window_active(), cx);
         // A copy of the app from before `host.ready("window")` never says it is ready: links wait ten seconds at most.
         cx.spawn(async |_, cx| {
             cx.background_executor().timer(std::time::Duration::from_secs(10)).await;
@@ -483,74 +258,135 @@ impl Kernel {
         // `ASLEEP`, the phone drops it and connects anew, and every view reads its topics afresh (`follow` in
         // `seed/lib/brain.js`).
         let mut slept: Option<std::time::Instant> = None;
-        cx.observe_window_activation(window, move |_, window, cx| {
+        cx.observe_window_activation(window, move |this, window, cx| {
             let active = window.is_window_active();
-            tell(active, cx);
-            if !crate::remote() {
-                if active {
+            // Notifications may have been allowed or turned off in System Settings while the window was behind it.
+            // The brain is told too: the agent notifies only a person who is not looking (`seed/brain/alerts.mjs`).
+            this.tell_active(active, cx);
+            if crate::DESKTOP {
+                // A desktop's connections do not sleep.
+                if active && sides::here().is_some() {
                     crate::notify::check();
                 }
-            } else if crate::DESKTOP {
-                // A desktop that is a window of another computer: its connection does not sleep.
             } else if !active {
                 slept.get_or_insert_with(std::time::Instant::now);
             } else if slept.take().is_some_and(|since| since.elapsed() >= ASLEEP) {
-                crate::log::step("back from sleep: connecting to the Mac anew");
-                crate::remote::drop_link();
+                crate::log::step("back from sleep: connecting anew");
+                for side in sides::all() {
+                    side.brain.drop_link();
+                }
             }
         })
         .detach();
-        // A phone is a remote of the Mac's brain: the Mac's window answers the agent's pictures, file dialogs and
-        // notifications, and AppKit's appearance and WebKit backdrop are not on a phone.
-        // A desktop that is a window of another computer's brain is one too: that computer's window answers them.
+        // AppKit's appearance and WebKit backdrop are not on a phone.
         if crate::DESKTOP {
             crate::backdrop::adopt(window);
-            crate::appearance::follow(brain.clone(), window, cx);
         }
-        if !crate::remote() {
-            look::follow(brain.clone(), window, cx);
-            files::follow(brain.clone(), window, cx);
-            crate::notify::follow(brain.clone(), window, cx);
+        let this = Self {
+            runtime,
+            components,
+            incoming_runtime: None,
+            brain: side.brain.clone(),
+            home: side.home.clone(),
+            side,
+            content: None,
+            incoming: None,
+            mounted: 0,
+            problem: None,
+            recovering: false,
+            stopped: false,
+            sizing: None,
+            waiting_since: None,
+            waiting_poll: Some(Self::watch_phone(cx)),
+            turning: false,
+            scan_problem: None,
+            #[cfg(target_os = "macos")]
+            tray: None,
+        };
+        for side in sides::all() {
+            this.start_side(side, window, cx);
+        }
+        this.tell_active(window.is_window_active(), cx);
+        this
+    }
+
+    /// Tells each Spaces whether the person is looking at it: the window in front, and that side the one shown. Every
+    /// window says it, a paired one too: its request goes over the sealed link stamped with the device's id, and
+    /// only the brain's own computer's moves `here.active` (`setActive` in `brain/src/ui.ts`).
+    fn tell_active(&self, active: bool, cx: &mut Context<Self>) {
+        for side in sides::all().into_iter().filter(|side| side.brain.awake()) {
+            let request = side.brain.call("host.active", json!({ "active": active && side.id == self.side.id }));
+            cx.background_spawn(async move { drop(request.await) }).detach();
+        }
+    }
+
+    /// Starts what the window does for one of its sides for as long as it has it: passing on what its brain sends its
+    /// views, its notifications, and keeping the copy of its app at hand (this computer's own where its brain
+    /// publishes it, a paired computer's mirrored into its home), mounted when that side is the one shown.
+    fn start_side(&self, side: Arc<Side>, window: &mut Window, cx: &mut Context<Self>) {
+        // This computer's own brain runs from the start when its Spaces was used before, so its updaters, agents and
+        // phone go on whatever the window shows; a computer only ever used as a window of another starts none until
+        // the person shows its own Spaces (`show_side`).
+        if side.here
+            && (side.shown() || side.home.join("app").is_dir())
+            && let Err(error) = side.brain.wake()
+        {
+            eprintln!("spaces: {error:#}");
+            if side.shown() {
+                std::process::exit(1);
+            }
+        }
+        crate::bus::follow(side.brain.clone(), side.bus.clone(), cx);
+        if crate::DESKTOP {
+            crate::appearance::follow(side.clone(), window, cx);
+        }
+        // This computer's own brain is answered the agent's pictures, its file dialogs and its notifications here.
+        if side.here {
+            look::follow(side.brain.clone(), window, cx);
+            files::follow(side.brain.clone(), window, cx);
+            crate::notify::follow(side.clone(), window, cx);
         }
         // A window of another computer posts what is aimed at this device (`device`: its id, or "all"), while it runs.
         #[cfg(target_vendor = "apple")]
-        if crate::remote() {
-            crate::notify::follow_device(brain.clone(), home.join("pairing.json"), window, cx);
+        if !side.here {
+            crate::notify::follow_device(side.clone(), window, cx);
         }
         if dev_app().is_some() || std::env::var_os("SPACES_DEV_INPUT").is_some() {
-            dev::follow_input(brain.clone(), window, cx);
+            dev::follow_input(side.brain.clone(), window, cx);
         }
 
-        let link = brain.clone();
-        if crate::remote() {
-            crate::mirror::link(brain.clone());
-        }
-        let copy = home.join("live");
-        let uploads = home.join("uploads");
+        let link = side.brain.clone();
+        let copy = side.home.join("live");
+        let uploads = side.home.join("uploads");
         cx.spawn_in(window, async move |this, cx| {
+            let failed = |problem: String, cx: &mut AsyncWindowContext| {
+                let side = side.clone();
+                let _ = this.update(cx, |this, cx| if this.side.id == side.id { this.fail(problem, cx) } else { eprintln!("{}: {problem}", side.id) });
+            };
             let ready = match link.call("ready", Value::Null).await {
                 Ok(ready) => ready,
-                Err(error) => {
-                    let _ = this.update(cx, |this, cx| this.fail(format!("The brain did not start: {error}"), cx));
-                    return;
-                }
+                // Its pairing was forgotten meanwhile.
+                Err(_) if link.closed() => return,
+                Err(error) => return failed(format!("The brain did not start: {error}"), cx),
             };
-            // A phone runs its own copy of the Mac's published app, brought up to date before it is mounted.
-            let live = if !crate::remote() {
-                dev_app().unwrap_or_else(|| PathBuf::from(ready["live"].as_str().unwrap_or_default()))
+            // A paired computer's published app is run from a copy here, brought up to date before it is mounted.
+            if side.here {
+                side.set_live(dev_app().unwrap_or_else(|| PathBuf::from(ready["live"].as_str().unwrap_or_default())));
             } else {
                 let refresh = cx.background_executor().spawn(crate::mirror::mirror(link.clone(), "live", copy.clone()));
                 if copy.join("main.js").is_file() {
                     // It opens with the copy it has, and shows the new one once it is up to date, as after a publish.
-                    let this = this.clone();
+                    let (this, side) = (this.clone(), side.clone());
                     cx.spawn(async move |cx| match refresh.await {
                         Ok(0) => {}
-                        Ok(_) => drop(this.update_in(cx, |this, window, cx| this.mount(None, window, cx))),
+                        Ok(_) => drop(this.update_in(cx, |this, window, cx| this.arrived(&side, None, window, cx))),
                         Err(error) => eprintln!("{}", crate::mirror::describe(&error)),
                     })
                     .detach();
                 } else if let Err(error) = refresh.await {
-                    let _ = this.update(cx, |this, cx| this.fail(crate::mirror::describe(&error), cx));
+                    if !link.closed() {
+                        failed(crate::mirror::describe(&error), cx);
+                    }
                     return;
                 }
                 let pictures = cx.background_executor().spawn(crate::mirror::mirror(link.clone(), "uploads", uploads.clone()));
@@ -560,33 +396,29 @@ impl Kernel {
                     }
                 })
                 .detach();
-                copy.clone()
-            };
+            }
             let mut rev = ready["app"].as_u64().unwrap_or(0);
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.live = Some(live);
-                this.mount(None, window, cx);
-            });
-            if let Some(source) = dev_app() {
-                Self::follow_source(source, this.clone(), cx);
-            }
-            // The Mac draws the agent's looks and a PDF's pages: a phone that answered drew them at its own size and in
-            // its own layout, so an export made on the Mac came out as the phone shows the space (2026-11-18).
-            if !crate::remote() {
+            let _ = this.update_in(cx, |this, window, cx| this.arrived(&side, None, window, cx));
+            if side.here {
+                if let Some(source) = dev_app() {
+                    Self::follow_source(source, this.clone(), cx);
+                }
+                // This computer draws its own agent's looks and a PDF's pages: a phone that answered drew them at its
+                // own size and in its own layout, so an export made on the Mac came out as the phone shows the space.
                 Self::follow_stage(this.clone(), link.clone(), cx);
-            }
-            // A line a minute of what the window holds and draws, for finding leaks (`telemetry.rs`).
-            if crate::DESKTOP && !crate::remote() {
-                crate::telemetry::follow(this.clone(), |this: &Kernel| this.runtime.clone(), cx);
+                // A line a minute of what the window holds and draws, for finding leaks (`telemetry.rs`).
+                if crate::DESKTOP {
+                    crate::telemetry::follow(this.clone(), |this: &Kernel| this.runtime.clone(), cx);
+                }
             }
             // Every publish, undo and reset replaces the published copy and moves this topic.
             let mut resync = false;
             loop {
                 let next = match link.call("watch", json!({ "topic": "app", "rev": rev })).await {
                     Ok(next) => next,
-                    // On the Mac a brain that stopped is started again (`Brain::supervised`); only one that will not
-                    // be is the end.
-                    Err(error) if !crate::remote() && link.gone() => {
+                    // On its own computer a brain that stopped is started again (`Brain::supervised`); only one that
+                    // will not be is the end.
+                    Err(error) if side.here && link.gone() => {
                         eprintln!("the brain stopped for good: {error}");
                         let _ = this.update(cx, |this, cx| {
                             this.stopped = true;
@@ -594,7 +426,9 @@ impl Kernel {
                         });
                         return;
                     }
-                    // A phone's connection goes and comes back (it slept, it changed networks): it follows again
+                    // A paired computer that was forgotten.
+                    Err(_) if link.gone() => return,
+                    // A connection goes and comes back (the phone slept, it changed networks): it follows again
                     // from what is there now, and takes what was published meanwhile. Stopping here left it on the
                     // app it had until it was started again.
                     Err(_) => {
@@ -606,7 +440,7 @@ impl Kernel {
                 };
                 rev = next["rev"].as_u64().unwrap_or(rev);
                 let commit = next["value"]["commit"].as_str().map(str::to_owned);
-                if crate::remote() {
+                if !side.here {
                     match cx.background_executor().spawn(crate::mirror::mirror(link.clone(), "live", copy.clone())).await {
                         Err(error) => {
                             eprintln!("{}", crate::mirror::describe(&error));
@@ -617,14 +451,186 @@ impl Kernel {
                         Ok(_) => resync = false,
                     }
                 }
-                if this.update_in(cx, |this, window, cx| this.mount(commit, window, cx)).is_err() {
+                if this.update_in(cx, |this, window, cx| this.arrived(&side, commit, window, cx)).is_err() {
                     return;
                 }
             }
         })
         .detach();
+    }
 
-        Self { runtime, components, incoming_runtime: None, brain, home, live: None, content: None, incoming: None, mounted: 0, problem: None, recovering: false, stopped: false, sizing: None, waiting_since: None, waiting_poll: crate::remote().then(|| Self::watch_phone(cx)), scan_problem: None, #[cfg(target_os = "macos")] tray: None }
+    /// A side has a copy of its app, or a newer one. The side shown mounts it; any other keeps it for when the
+    /// person shows it, and a publish there is told it loaded, since no window will (the agent's publish waits for
+    /// that word).
+    fn arrived(&mut self, side: &Arc<Side>, commit: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if side.id == self.side.id {
+            // The person is on the way to another side: this one is loaded anew when they come back.
+            if self.incoming.as_ref().is_some_and(|(_, _, to)| to.id != side.id) {
+                return;
+            }
+            self.mount(side.clone(), commit, window, cx);
+        } else if let Some(commit) = commit
+            && side.here
+        {
+            drop(side.brain.call("host.loaded", json!({ "commit": commit, "error": Value::Null })));
+        }
+    }
+
+    /// Shows another of the window's sides, in place: its app is loaded behind what is shown and takes the window
+    /// once it has drawn (`mount`, `take_over`), where the person left it, since its `sessionStorage` is kept for as
+    /// long as the program runs. A side with no copy of its app yet shows its wait at once.
+    fn show_side(&mut self, side: Arc<Side>, window: &mut Window, cx: &mut Context<Self>) {
+        if side.id == self.side.id {
+            // Back to where they are: a side on its way in is let go.
+            if self.incoming.as_ref().is_some_and(|(_, _, to)| to.id != side.id) {
+                self.incoming = None;
+                self.incoming_runtime = None;
+                crate::ready::forget("window", cx);
+            }
+            return;
+        }
+        if side.here
+            && let Err(error) = side.brain.wake()
+        {
+            eprintln!("spaces: {error:#}");
+            return;
+        }
+        if side.live().is_some() {
+            return self.mount(side, None, window, cx);
+        }
+        self.incoming = None;
+        self.incoming_runtime = None;
+        self.content = None;
+        self.problem = None;
+        self.side = side;
+        self.shown(window, cx);
+    }
+
+    /// The window shows another side now: what belongs to the window and not to a copy of an app follows it. Its
+    /// theme and backdrop, light or dark as it chose, the menus, where the kernel's own messages and script errors
+    /// go, and which Spaces is told the person is looking.
+    fn shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let side = self.side.clone();
+        sides::show(&side);
+        self.brain = side.brain.clone();
+        self.home = side.home.clone();
+        self.waiting_since = None;
+        self.scan_problem = None;
+        self.recovering = false;
+        if crate::DESKTOP {
+            crate::appearance::wear(&side);
+        }
+        theme::shown_changed(cx);
+        set_menus(cx);
+        self.tell_active(window.is_window_active(), cx);
+        cx.notify();
+    }
+
+    /// What scripts, the menu and links ask about the window's sides (`sides::ask`), answered after their turn.
+    fn asked(&mut self, ask: sides::Ask, window: &mut Window, cx: &mut Context<Self>) {
+        match ask {
+            sides::Ask::Show(id) => {
+                if let Some(side) = sides::get(&id) {
+                    self.show_side(side, window, cx);
+                }
+            }
+            sides::Ask::Forget(id) => {
+                if let Some(side) = sides::get(&id) {
+                    self.forget_side(side, window, cx);
+                }
+            }
+            sides::Ask::Connect(pairing, false) => self.keep_pairing(pairing, window, cx),
+            sides::Ask::Connect(pairing, true) => self.connect(pairing, window, cx),
+            sides::Ask::Clipboard => self.connect_from_clipboard(window, cx),
+            sides::Ask::Scan => self.start_scan(cx),
+        }
+        // The list a copy of the app draws (the sidebar's menu, Settings › Devices) may have changed.
+        for side in sides::all() {
+            side.bus.post("computers".into(), Value::Null);
+        }
+    }
+
+    /// Asks before a link pairs this desktop with another computer's Spaces, and does it when the person agrees: a
+    /// link can come from anyone, and once followed this window shows and runs what that computer says.
+    fn connect(&mut self, pairing: crate::remote::Pairing, window: &mut Window, cx: &mut Context<Self>) {
+        let whom = pairing.name.clone().unwrap_or_else(|| "another computer".to_owned());
+        let title = format!("Connect to Spaces on {whom}?");
+        let detail = format!(
+            "This window will show the spaces of {whom} and work there, while Spaces is open on it. Your own spaces here stay as they are and keep running: the sidebar switches between them."
+        );
+        let answer = window.prompt(PromptLevel::Info, &title, Some(&detail), &[PromptButton::ok("Connect"), PromptButton::cancel("Cancel")], cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                let _ = this.update_in(cx, |this, window, cx| this.keep_pairing(pairing, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Keeps a pairing and shows that computer's Spaces: a side of its own for a computer not known yet, the side it
+    /// has for one that is (a new code of the same computer).
+    fn keep_pairing(&mut self, pairing: crate::remote::Pairing, window: &mut Window, cx: &mut Context<Self>) {
+        match sides::add(&pairing) {
+            Ok((side, new)) => {
+                log::step("paired with a computer");
+                if new {
+                    self.start_side(side.clone(), window, cx);
+                }
+                self.waiting_since = None;
+                self.scan_problem = None;
+                self.show_side(side, window, cx);
+                cx.notify();
+            }
+            Err(error) => {
+                eprintln!("could not keep the pairing: {error:#}");
+                self.scan_problem = Some(format!("Could not keep the pairing: {error}").into());
+                cx.notify();
+            }
+        }
+    }
+
+    /// Forgets a paired computer. When it was the one shown, the window shows this computer's own Spaces, or
+    /// another paired one; a phone with no other says how to pair.
+    fn forget_side(&mut self, side: Arc<Side>, window: &mut Window, cx: &mut Context<Self>) {
+        if side.here {
+            return;
+        }
+        let shown = side.id == self.side.id;
+        let leaving = self.incoming.as_ref().is_some_and(|(_, _, to)| to.id == side.id);
+        let gone = sides::forget(&side);
+        if leaving {
+            self.incoming = None;
+            self.incoming_runtime = None;
+            crate::ready::forget("window", cx);
+        }
+        if shown {
+            self.content = None;
+            self.incoming = None;
+            self.incoming_runtime = None;
+            self.problem = None;
+            self.waiting_since = None;
+            if gone && let Some(next) = sides::here().or_else(|| sides::all().first().cloned()) {
+                self.show_side(next, window, cx);
+            }
+        }
+        set_menus(cx);
+        cx.notify();
+    }
+
+    /// Connects to the computer whose link is on the clipboard, or says how to get one. The menu's way, for a person
+    /// who copied the link rather than opened it.
+    fn connect_from_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let copied = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+        if let Some(pairing) = crate::remote::Pairing::from_link(copied.trim()) {
+            return self.connect(pairing, window, cx);
+        }
+        drop(window.prompt(
+            PromptLevel::Info,
+            "Copy the link on the other computer first",
+            Some("On the computer with your spaces, open Spaces, then Settings › Devices, and choose Copy link. Open the link here, or choose this again."),
+            &[PromptButton::ok("OK")],
+            cx,
+        ));
     }
 
     /// Development: mounts the source directory again whenever one of its files changes.
@@ -638,7 +644,8 @@ impl Kernel {
                     continue;
                 }
                 seen = now;
-                if this.update_in(cx, |this, window, cx| this.mount(None, window, cx)).is_err() {
+                let Some(here) = sides::here() else { return };
+                if this.update_in(cx, |this, window, cx| this.arrived(&here, None, window, cx)).is_err() {
                     return;
                 }
             }
@@ -787,10 +794,12 @@ impl Kernel {
         height: f32,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<(AnyWindowHandle, Rc<std::cell::Cell<f32>>, Entity<Stage>, async_channel::Receiver<()>)> {
-        let live = self.live.clone().ok_or_else(|| anyhow!("the app has not loaded yet"))?;
+        // The agent that looks is this computer's own, so the stage is of its app, whatever the window shows.
+        let side = sides::here().ok_or_else(|| anyhow!("this window has no Spaces of its own"))?;
+        let live = side.live().ok_or_else(|| anyhow!("the app has not loaded yet"))?;
         // A runtime of its own, freed with the stage: loaded into the window's, each look kept a copy of the app.
         let runtime = self.fresh()?;
-        let application = runtime.load_application(&live, STAGE).context("loading look.js")?;
+        let application = sides::under(&side, || runtime.load_application(&live, STAGE)).context("loading look.js")?;
         let failed: Rc<std::cell::RefCell<Option<anyhow::Error>>> = Rc::default();
         let failure = failed.clone();
         let measured: Rc<std::cell::Cell<f32>> = Rc::new(std::cell::Cell::new(height));
@@ -817,7 +826,7 @@ impl Kernel {
         };
         let stage = cx.open_window(options, move |window, cx| {
             theme::apply(cx);
-            let content: AnyView = match runtime.mount_application(&application, window, cx) {
+            let content: AnyView = match sides::under(&side, || runtime.mount_application(&application, window, cx)) {
                 Ok(view) => view.into(),
                 Err(error) => {
                     *failure.borrow_mut() = Some(error);
@@ -851,8 +860,8 @@ impl Kernel {
     fn sized(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A phone turned on its side moves its safe area.
         self.keep_safe_area(window, cx);
-        let brain = self.brain.clone();
-        let home = self.home.clone();
+        // The window's place is this device's, whatever Spaces it shows.
+        let home = sides::own_home();
         self.sizing = Some(cx.spawn_in(window, async move |_, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(120)).await;
             let Ok(size) = cx.update(|window, cx| {
@@ -864,10 +873,10 @@ impl Kernel {
                 return;
             };
             let (size, fullscreen) = size;
-            // The size the brain keeps is the Mac window's: it sizes the agent's looks and a PDF's pages.
-            if !crate::remote() {
+            // The size a brain keeps is its own computer's window's: it sizes the agent's looks and a PDF's pages.
+            if let Some(here) = sides::here().filter(|here| here.brain.awake()) {
                 let report = serde_json::json!({ "width": f32::from(size.width), "height": f32::from(size.height), "fullscreen": fullscreen });
-                drop(brain.call("host.window", report));
+                drop(here.brain.call("host.window", report));
             }
         }));
     }
@@ -915,31 +924,36 @@ impl Kernel {
         Ok(runtime)
     }
 
-    /// Loads the published copy into `runtime` and mounts it.
-    fn load(&self, runtime: &Rc<ShellRuntime>, live: &Path, window: &mut Window, cx: &mut App) -> anyhow::Result<Entity<ScriptView>> {
+    /// Loads a side's published copy into `runtime` and mounts it, under that side's policy: its own brain, bus and
+    /// storage, and its own files (`sides::under`).
+    fn load(&self, side: &Arc<Side>, runtime: &Rc<ShellRuntime>, live: &Path, window: &mut Window, cx: &mut App) -> anyhow::Result<Entity<ScriptView>> {
         let manifest = PluginManifest::read(live).map_err(|error| anyhow!("{error}"))?;
-        // The manifest is the app's own, so what it asks for is what the person's app is allowed.
-        gpui_shell::set_capabilities(manifest.capabilities(live, &self.home.join("data")));
         Self::load_fonts(live, cx);
-        let application = runtime.load_application(live, manifest.entry()).context("loading the app")?;
-        runtime.mount_application(&application, window, cx).context("starting the app")
+        sides::under(side, || {
+            // The manifest is the app's own, so what it asks for is what that app is allowed.
+            gpui_shell::set_capabilities(manifest.capabilities(live, &side.home.join("data")));
+            let application = runtime.load_application(live, manifest.entry()).context("loading the app")?;
+            runtime.mount_application(&application, window, cx).context("starting the app")
+        })
     }
 
-    /// Mounts the published copy. A copy that does not load leaves the previous one running. While a copy is shown,
-    /// the new one is drawn hidden behind it and takes its place once it says it is ready (`ready.rs`): what it shows
-    /// loads after it is mounted, and shown at once it would be empty for a moment and come in again from nothing.
-    fn mount(&mut self, commit: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(live) = self.live.clone() else { return };
+    /// Mounts a side's published copy: the side shown, after a publish, or another one the person picked. A copy
+    /// that does not load leaves what is shown running. While a copy is shown, the new one is drawn hidden behind it
+    /// and takes its place once it says it is ready (`ready.rs`): what it shows loads after it is mounted, and shown
+    /// at once it would be empty for a moment and come in again from nothing.
+    fn mount(&mut self, side: Arc<Side>, commit: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(live) = side.live() else { return };
+        let swap = side.id != self.side.id;
         // The new copy takes the keyboard as it starts: which field had it is noted first, for the hand-over.
         gpui_shell::keep::note_focus(window, cx);
         // The first copy goes into the runtime made at start; every later one into a runtime of its own.
         let runtime = if self.content.is_none() && self.incoming.is_none() && self.mounted == 0 { Ok(self.runtime.clone()) } else { self.fresh() };
-        let loaded = runtime.and_then(|runtime| self.load(&runtime, &live, window, cx).map(|view| (view, runtime)));
+        let loaded = runtime.and_then(|runtime| self.load(&side, &runtime, &live, window, cx).map(|view| (view, runtime)));
         let error = match loaded {
             Ok((view, runtime)) if self.content.is_some() && self.problem.is_none() => {
                 self.mounted += 1;
                 let n = self.mounted;
-                self.incoming = Some((view, n));
+                self.incoming = Some((view, n, side.clone()));
                 self.incoming_runtime = Some(runtime);
                 let this = cx.entity().downgrade();
                 let shown = this.clone();
@@ -965,12 +979,19 @@ impl Kernel {
                 self.runtime = runtime;
                 self.content = Some(view);
                 self.problem = None;
+                if swap {
+                    self.side = side.clone();
+                    self.shown(window, cx);
+                }
                 None
             }
             Err(error) => {
                 let error = format!("{error:#}");
                 tracing::error!(target: "gpui_kit::shell::script", "the published app did not load: {error}");
-                if self.content.is_none() {
+                if swap {
+                    // The Spaces the person picked cannot be shown: they stay where they are, and are told.
+                    window.push_notification(format!("{} could not be shown: {error}", side.name()), cx);
+                } else if self.content.is_none() {
                     self.problem = Some(error.clone().into());
                 }
                 Some(error)
@@ -979,27 +1000,34 @@ impl Kernel {
         self.recovering = false;
         if let Some(commit) = commit {
             // Tells the agent's publish what became of it.
-            drop(self.brain.call("host.loaded", json!({ "commit": commit, "error": error })));
+            drop(side.brain.call("host.loaded", json!({ "commit": commit, "error": error })));
         }
         cx.notify();
     }
 
     /// The copy mounted `n`th takes the place of the one shown, if it is still the newest.
-    /// What the person had in sight (scroll positions, typed text, the field with the keyboard) goes over to it.
+    /// A newer copy of the same Spaces is handed what the person had in sight (scroll positions, typed text, the field
+    /// with the keyboard). Another Spaces is not: it comes back as it was left, from what it kept itself.
     fn take_over(&mut self, n: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.incoming.as_ref().is_none_or(|(_, mounted)| *mounted != n) {
+        if self.incoming.as_ref().is_none_or(|(_, mounted, _)| *mounted != n) {
             return;
         }
         crate::ready::forget("window", cx);
-        if let Some((view, _)) = self.incoming.take() {
-            if let Some(shown) = self.content.as_ref() {
+        let mut swapped = false;
+        if let Some((view, _, side)) = self.incoming.take() {
+            swapped = side.id != self.side.id;
+            if !swapped && let Some(shown) = self.content.as_ref() {
                 gpui_shell::keep::hand_over(shown, &view, window, cx);
             }
             self.content = Some(view);
+            self.side = side;
         }
         if let Some(runtime) = self.incoming_runtime.take() {
             runtime.make_default(cx);
             self.runtime = runtime;
+        }
+        if swapped {
+            self.shown(window, cx);
         }
         cx.notify();
     }
@@ -1021,18 +1049,21 @@ impl Kernel {
     /// its own, as a stage is. It closes when it is no longer the key window (a click anywhere else).
     #[cfg(target_os = "macos")]
     fn open_tray(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
-        let live = self.live.clone().ok_or_else(|| anyhow!("the app has not loaded yet"))?;
+        // The menu bar's notch is this computer's own Spaces, whatever the window shows.
+        let side = sides::here().ok_or_else(|| anyhow!("this window has no Spaces of its own"))?;
+        side.brain.wake()?;
+        let live = side.live().ok_or_else(|| anyhow!("the app has not loaded yet"))?;
         if !live.join("tray.js").is_file() {
             return Err(anyhow!("this copy of the app has no tray.js"));
         }
         let origin = crate::tray::place().ok_or_else(|| anyhow!("the icon is not in the menu bar"))?;
         let runtime = self.fresh()?;
-        let application = runtime.load_application(&live, "tray.js").context("loading tray.js")?;
+        let application = sides::under(&side, || runtime.load_application(&live, "tray.js")).context("loading tray.js")?;
         let failed: Rc<std::cell::RefCell<Option<anyhow::Error>>> = Rc::default();
         let failure = failed.clone();
         let handle = cx.open_window(crate::tray::options(origin), move |window, cx| {
             theme::apply(cx);
-            let content: AnyView = match runtime.mount_application(&application, window, cx) {
+            let content: AnyView = match sides::under(&side, || runtime.mount_application(&application, window, cx)) {
                 Ok(view) => view.into(),
                 Err(error) => {
                     *failure.borrow_mut() = Some(error);
@@ -1066,13 +1097,14 @@ impl Kernel {
     /// Opens a window of its own on a view of the published copy (`native.openWindow`): the file `entry` mounted in a
     /// runtime of its own, as the tray's panel is, in a normal or floating window. Its props are `native.windowProps()`.
     fn open_view(&mut self, options: &Value, cx: &mut Context<Self>) -> anyhow::Result<AnyWindowHandle> {
-        let live = self.live.clone().ok_or_else(|| anyhow!("the app has not loaded yet"))?;
+        let side = self.side.clone();
+        let live = side.live().ok_or_else(|| anyhow!("the app has not loaded yet"))?;
         let entry = options["entry"].as_str().unwrap_or_default();
         if !crate::native::entry_is_plain(entry) || !live.join(entry).is_file() {
             return Err(anyhow!("{entry} is not a file of the published app"));
         }
         let runtime = self.fresh()?;
-        let application = runtime.load_application(&live, entry).with_context(|| format!("loading {entry}"))?;
+        let application = sides::under(&side, || runtime.load_application(&live, entry)).with_context(|| format!("loading {entry}"))?;
         let number = |key: &str| options[key].as_f64().map(|value| value as f32);
         let size = size(px(number("width").unwrap_or(420.).clamp(160., 4000.)), px(number("height").unwrap_or(520.).clamp(120., 4000.)));
         let bounds = match (number("x"), number("y")) {
@@ -1094,7 +1126,7 @@ impl Kernel {
         let failure = failed.clone();
         let handle = cx.open_window(window_options, move |window, cx| {
             theme::apply(cx);
-            let content: AnyView = match runtime.mount_application(&application, window, cx) {
+            let content: AnyView = match sides::under(&side, || runtime.mount_application(&application, window, cx)) {
                 Ok(view) => view.into(),
                 Err(error) => {
                     *failure.borrow_mut() = Some(error);
@@ -1122,7 +1154,7 @@ impl Kernel {
 
     fn introduce(&mut self, cx: &mut Context<Self>) {
         // To this window's own views, not through the brain: every window of the brain would show it (`local.rs`).
-        crate::bus::post("onboarding".into(), serde_json::json!("open"));
+        self.side.bus.post("onboarding".into(), serde_json::json!("open"));
         let _ = cx;
     }
 
@@ -1155,8 +1187,8 @@ impl Kernel {
                 // A quarter of a second, for the progress of a first copy.
                 cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
                 let Ok(()) = this.update(cx, |this, cx| {
-                    let now = this.brain.forgotten();
-                    if now != forgotten || now || (this.content.is_none() && this.problem.is_none()) {
+                    let now = this.side.brain.forgotten();
+                    if now != forgotten || (!this.side.here && (now || (this.content.is_none() && this.problem.is_none()))) {
                         cx.notify();
                     }
                     forgotten = now;
@@ -1171,11 +1203,11 @@ impl Kernel {
     /// under the icon, after a few seconds what it needs), or how far the first copy of the app has come; or that the
     /// Mac forgot it.
     fn waiting(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let paired = self.home.join("pairing.json").is_file();
+        let paired = self.side.pairing().is_file();
         let since = *self.waiting_since.get_or_insert_with(std::time::Instant::now);
-        let forgotten = self.brain.forgotten();
+        let forgotten = self.side.brain.forgotten();
         let (fetched, wanted) =
-            (crate::mirror::FETCHED.load(std::sync::atomic::Ordering::Relaxed), crate::mirror::WANTED.load(std::sync::atomic::Ordering::Relaxed));
+            (self.side.brain.fetched.load(std::sync::atomic::Ordering::Relaxed), self.side.brain.wanted.load(std::sync::atomic::Ordering::Relaxed));
         // The first copy of the app is coming over: the Mac answered, and only the time it takes is left.
         let copying = paired && !forgotten && wanted > 0 && fetched < wanted;
         // A desktop installed as a window of another computer's Spaces says so in its own words.
@@ -1222,9 +1254,11 @@ impl Kernel {
             .justify_center()
             .px(px(32.))
             .bg(paper)
-            // The app's icon, which the bundle carries (`ios/Info.plist`): there is no app to draw it with yet.
+            // Working on it: the ring, turning (a bar under it while the first copy comes over).
+            .children((busy || copying).then(|| div().pb(px(if title.is_empty() { 0. } else { 24. })).child(self.ring(fg, cx))))
+            // Else the app's icon, which the bundle carries (`ios/Info.plist`): there is no app to draw it with yet.
             .children(
-                (!title.is_empty() || busy)
+                (!title.is_empty() && !busy && !copying)
                     .then(|| std::env::current_exe().ok()?.parent().map(|bundle| bundle.join("AppIcon60x60@3x.png")))
                     .flatten()
                     .filter(|icon| icon.is_file())
@@ -1234,7 +1268,6 @@ impl Kernel {
             .children((!title.is_empty()).then(|| {
                 div().pt(px(10.)).max_w(px(340.)).text_size(px(15.)).line_height(relative(1.45)).text_center().text_color(muted).child(words)
             }))
-            .children(busy.then(|| div().pt(px(if title.is_empty() { 0. } else { 24. })).child(Spinner::new().color(muted.into()))))
             .children(copying.then(|| {
                 let done = fetched as f32 / wanted as f32;
                 v_flex()
@@ -1258,7 +1291,54 @@ impl Kernel {
             .children((!desk).then(|| self.scan_problem.clone()).flatten().map(|problem| {
                 div().pt(px(12.)).max_w(px(320.)).text_size(px(13.)).text_center().text_color(muted).child(problem)
             }))
+            // Any other Spaces this window has is a press away: its own, or another paired computer's.
+            .children(self.others(dark, cx))
             .into_any_element()
+    }
+
+    /// The ring of a wait (`ring.rs`), which goes on turning while it is drawn.
+    fn ring(&mut self, color: Rgba, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let since = *self.waiting_since.get_or_insert_with(std::time::Instant::now);
+        self.turning = true;
+        crate::ring::ring(since, 84., color, cx.reduce_motion())
+    }
+
+    /// This computer's own Spaces is starting: nothing for a moment, then the ring in the middle of the glass.
+    fn starting(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let dark = matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
+        let fg = Paper::of(dark).fg;
+        div().size_full().flex().items_center().justify_center().child(self.ring(fg, cx)).into_any_element()
+    }
+
+    /// The window's other sides, under a wait: a way out of a computer that does not answer, in place.
+    fn others(&self, dark: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let others: Vec<Arc<Side>> = sides::all().into_iter().filter(|side| side.id != self.side.id && side.paired()).collect();
+        if others.is_empty() {
+            return None;
+        }
+        let Paper { fg, quiet, .. } = Paper::of(dark);
+        Some(
+            v_flex()
+                .pt(px(28.))
+                .gap(px(8.))
+                .items_center()
+                .children(others.into_iter().enumerate().map(|(index, side)| {
+                    let label = if side.here { "Show this computer's Spaces".to_owned() } else { format!("Show {}", side.name()) };
+                    div()
+                        .id(("other-side", index))
+                        .px(px(16.))
+                        .h(px(36.))
+                        .rounded(px(18.))
+                        .bg(quiet)
+                        .flex()
+                        .items_center()
+                        .text_size(px(14.))
+                        .text_color(fg)
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, window, cx| this.show_side(side.clone(), window, cx)))
+                }))
+                .into_any_element(),
+        )
     }
 
     /// A phone that has never been paired: what Spaces on an iPhone is, how to pair it, and the button that scans the
@@ -1390,22 +1470,19 @@ impl Kernel {
         };
         self.scan_problem = None;
         cx.notify();
-        let pairing = self.home.join("pairing.json");
+        let handle = cx.active_window().or_else(|| cx.windows().first().copied());
         cx.spawn(async move |this, cx| {
             let Ok(Some(link)) = answer.recv().await else { return };
-            let kept = crate::remote::Pairing::from_link(&link).map(|found| found.write(&pairing));
-            let _ = this.update(cx, |this, cx| {
-                match kept {
-                    Some(Ok(())) => {
-                        log::step("paired with a Mac by the scanner");
-                        let _ = std::fs::remove_file(this.home.join("pairing.forgotten.json"));
-                        crate::remote::drop_link();
-                        this.waiting_since = None;
+            let found = crate::remote::Pairing::from_link(&link);
+            let Some(handle) = handle else { return };
+            let _ = handle.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| match found {
+                    Some(pairing) => this.keep_pairing(pairing, window, cx),
+                    None => {
+                        this.scan_problem = Some("That is not a code of Spaces.".into());
+                        cx.notify();
                     }
-                    Some(Err(error)) => this.scan_problem = Some(format!("Could not keep the pairing: {error}").into()),
-                    None => this.scan_problem = Some("That is not a code of Spaces.".into()),
-                }
-                cx.notify();
+                })
             });
         })
         .detach();
@@ -1493,10 +1570,11 @@ impl Render for Kernel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The keyboard coming up or going down changes only the window's insets, which redraws the window.
         self.keep_safe_area(window, cx);
+        self.turning = false;
         // A phone the Mac forgot asks to be paired again, over whatever it showed.
         let body = match (&self.content, &self.problem) {
-            _ if crate::remote() && self.brain.forgotten() => self.waiting(cx).into_any_element(),
-            _ if self.stopped => self.stopped_screen(cx).into_any_element(),
+            _ if !self.side.here && self.side.brain.forgotten() => self.waiting(cx).into_any_element(),
+            _ if self.stopped && self.side.here => self.stopped_screen(cx).into_any_element(),
             // A copy loading anew is drawn too, hidden behind, so it has laid itself out when it takes over. Hidden,
             // it takes no pointer.
             (Some(content), _) => div()
@@ -1506,14 +1584,17 @@ impl Render for Kernel {
                 .children(
                     self.incoming
                         .as_ref()
-                        .map(|(incoming, _)| div().absolute().top_0().left_0().size_full().invisible().child(incoming.clone())),
+                        .map(|(incoming, _, _)| div().absolute().top_0().left_0().size_full().invisible().child(incoming.clone())),
                 )
                 .into_any_element(),
             (None, Some(problem)) => self.way_back(&problem.clone(), cx).into_any_element(),
             // Waiting for the brain: the empty glass window, or on a phone what it waits for.
-            (None, None) if !crate::remote() => div().into_any_element(),
+            (None, None) if self.side.here => self.starting(cx),
             (None, None) => self.waiting(cx).into_any_element(),
         };
+        if self.turning && !cx.reduce_motion() {
+            window.request_animation_frame();
+        }
         // Files dropped anywhere on the window are the app's to take.
         let dropped = cx.listener(|this, dropped: &ExternalPaths, _, cx| {
             let (brain, paths) = (this.brain.clone(), dropped.paths().to_vec());
@@ -1541,7 +1622,7 @@ impl Render for Kernel {
 /// key. `key!("alt-z")` is ⌥⌘Z on a Mac and Ctrl+Alt+Z on Windows.
 macro_rules! key {
     ($rest:literal) => {
-        if cfg!(windows) { concat!("ctrl-", $rest) } else { concat!("cmd-", $rest) }
+        if cfg!(target_vendor = "apple") { concat!("cmd-", $rest) } else { concat!("ctrl-", $rest) }
     };
 }
 
@@ -1556,7 +1637,7 @@ fn script(id: &'static str) -> gpui_shell::action::ShellAction {
 /// own actions (gpui-base's input), with the system's names so macOS greys them out where they do not apply.
 fn menus(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new(if cfg!(windows) { "alt-f4" } else { "cmd-q" }, Quit, None),
+        KeyBinding::new(if cfg!(windows) { "alt-f4" } else if cfg!(target_vendor = "apple") { "cmd-q" } else { "ctrl-q" }, Quit, None),
         KeyBinding::new(key!("alt-z"), UndoLastChange, None),
         KeyBinding::new(key!("alt-r"), ReloadApp, None),
         KeyBinding::new(key!("h"), Hide, None),
@@ -1574,8 +1655,12 @@ fn menus(cx: &mut App) {
         KeyBinding::new(key!("0"), script("zoom_reset"), None),
     ]);
     cx.on_action(|_: &About, _| about());
-    cx.on_action(|_: &Disconnect, cx| disconnect(cx));
-    cx.on_action(|_: &ConnectFromClipboard, cx| connect_from_clipboard(cx));
+    cx.on_action(|_: &Disconnect, _| {
+        if let Some(side) = sides::shown().filter(|side| !side.here) {
+            sides::ask(sides::Ask::Forget(side.id.clone()));
+        }
+    });
+    cx.on_action(|_: &ConnectFromClipboard, _| sides::ask(sides::Ask::Clipboard));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
@@ -1613,12 +1698,12 @@ fn fixed_menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Settings…", script("open_settings")),
                 MenuItem::separator(),
-                // A window of another computer's Spaces can go back to this one's; any other takes a link copied there.
-                if crate::remote() {
-                    MenuItem::action(format!("Disconnect from {}", connected_to().unwrap_or_else(|| "the Other Computer".to_owned())), Disconnect)
-                } else {
-                    MenuItem::action("Connect to Another Computer…", ConnectFromClipboard)
-                },
+                // Another computer's Spaces is paired from a link copied there; the one shown can be forgotten.
+                MenuItem::action("Connect to Another Computer…", ConnectFromClipboard),
+            ]
+            .into_iter()
+            .chain(connected_to().map(|name| MenuItem::action(format!("Disconnect from {name}"), Disconnect)))
+            .chain([
                 MenuItem::separator(),
                 MenuItem::os_submenu("Services", SystemMenuType::Services),
                 MenuItem::separator(),
@@ -1627,7 +1712,8 @@ fn fixed_menus() -> Vec<Menu> {
                 MenuItem::action("Show All", ShowAll),
                 MenuItem::separator(),
                 MenuItem::action("Quit Spaces", Quit),
-            ],
+            ])
+            .collect(),
             disabled: false,
         },
         Menu {
@@ -1696,7 +1782,7 @@ fn hand_over_link(home: &Path) {
         }
         std::process::exit(0);
     }
-    crate::links::opened(&link, "start", |pairing| drop(OPENED.0.try_send(pairing)));
+    crate::links::opened(&link, "start", |pairing| sides::ask(sides::Ask::Connect(pairing, true)));
 }
 
 /// Takes the links a later start left for this window (`hand_over_link`), once a second.
@@ -1707,29 +1793,10 @@ fn follow_handed(home: PathBuf, cx: &mut App) {
             let path = home.join(HANDED);
             let Ok(text) = std::fs::read_to_string(&path) else { continue };
             let _ = std::fs::remove_file(&path);
-            crate::links::opened(text.trim(), "handed", |pairing| drop(OPENED.0.try_send(pairing)));
+            crate::links::opened(text.trim(), "handed", |pairing| sides::ask(sides::Ask::Connect(pairing, true)));
         }
     })
     .detach();
-}
-
-/// Connects to the computer whose link is on the clipboard, or says how to get one. The menu's way, for a person who
-/// copied the link rather than opened it.
-pub fn connect_from_clipboard(cx: &mut App) {
-    let copied = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
-    if let Some(pairing) = crate::remote::Pairing::from_link(copied.trim()) {
-        return connect(pairing, true, cx);
-    }
-    let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else { return };
-    let _ = window.update(cx, |_, window, cx| {
-        drop(window.prompt(
-            PromptLevel::Info,
-            "Copy the link on the other computer first",
-            Some("On the computer with your spaces, open Spaces, then Settings › Devices, and choose Copy link. Open the link here, or choose this again."),
-            &[PromptButton::ok("OK")],
-            cx,
-        ));
-    });
 }
 
 /// The Mac's own About panel: the app's icon, name and version, from its bundle.
@@ -1741,43 +1808,23 @@ fn about() {
 }
 
 pub fn run(components: FrozenComponentRegistry) {
-    let home = home();
+    // The window's place, the links handed to it and its lock are this device's, whatever Spaces it shows.
+    let own = sides::own_home();
     if crate::DESKTOP {
-        take_pairing_link(&home);
-        crate::set_remote(paired(&home));
-        hand_over_link(&home);
+        hand_over_link(&own);
     }
-    let assets = Assets { app: AppAssets::new(dev_app().unwrap_or_else(|| home.join("live"))), uploads: home.join("uploads") };
-    let handed_home = home.clone();
+    let handed_home = own.clone();
 
     crate::log::step("opening the application");
-    let application = crate::app().with_assets(assets);
-    // A phone is paired by the link its Camera read from the QR code on the Mac, which opens Spaces with it, at
-    // launch or while it runs; the connection reads the pairing it is kept in (`brain.rs`).
-    // A desktop is connected by the same link, copied on the other computer and opened here (a browser, a message):
-    // after it asks, it starts again as a window of that computer's Spaces (`connect`).
-    if crate::DESKTOP {
-        application.on_open_urls(|links| {
-            // A pairing asks before it connects; any other link of Spaces is the app's (`links.rs`).
-            for link in links {
-                crate::links::opened(&link, "system", |pairing| drop(OPENED.0.try_send(pairing)));
-            }
-        });
-    }
-    if !crate::DESKTOP {
-        let pairing = home.join("pairing.json");
-        application.on_open_urls(move |links| {
-            for link in links {
-                crate::links::opened(&link, "system", |found| match found.write(&pairing) {
-                    Ok(()) => {
-                        log::step("paired with a Mac");
-                        crate::remote::drop_link();
-                    }
-                    Err(error) => eprintln!("could not keep the pairing: {error:#}"),
-                });
-            }
-        });
-    }
+    let application = crate::app().with_assets(Assets);
+    // A device is paired by the link another computer shows (its QR code read by a phone's Camera, or copied and
+    // opened on a desktop), which opens Spaces with it, at launch or while it runs. A desktop asks first; a phone's
+    // Camera already did. Any other link of Spaces is the app's (`links.rs`).
+    application.on_open_urls(|links| {
+        for link in links {
+            crate::links::opened(&link, "system", |pairing| sides::ask(sides::Ask::Connect(pairing, crate::DESKTOP)));
+        }
+    });
     application.run(move |cx| {
         crate::log::step("the application runs");
         gpui_shell::init_with_components(cx, &components);
@@ -1786,30 +1833,23 @@ pub fn run(components: FrozenComponentRegistry) {
         if crate::brain::resources().is_none() {
             crate::dock::show_icon();
         }
-        // Windows shows notifications and groups the taskbar under this identity.
-        #[cfg(windows)]
+        // Windows shows notifications and groups the taskbar under this identity; Linux names the app in its
+        // notifications.
+        #[cfg(not(target_vendor = "apple"))]
         cx.set_app_identity(IDENTITY, "Spaces");
 
-        let brain = match Brain::spawn(&home) {
-            Ok(brain) => brain,
+        // Every Spaces this window can show, each with its own brain or link, and the one to open with (`sides.rs`).
+        let side = match sides::open() {
+            Ok(side) => side,
             Err(error) => {
                 eprintln!("spaces: {error:#}");
                 std::process::exit(1);
             }
         };
-        crate::log::step("brain reached");
-        let _ = BRAIN.set(brain.clone());
-        if crate::DESKTOP && crate::remote() {
-            std::thread::spawn(hold_own_brain);
-        }
-        log::install(Some(brain.clone()));
-        module::export(Some(brain.clone()));
-        theme::export();
-        crate::bus::export();
-        crate::native::export();
-        crate::bus::follow(brain.clone(), cx);
+        log::install();
+        sides::show(&side);
+        crate::log::step("sides found");
         crate::local::follow(cx);
-        gpui_shell::set_storage_path(home.join("data").join("store.json"));
 
         let runtime = match ShellRuntime::new_with_components(cx, components.clone()) {
             Ok(runtime) => runtime,
@@ -1828,23 +1868,25 @@ pub fn run(components: FrozenComponentRegistry) {
         menus(cx);
 
         if crate::DESKTOP {
-            crate::appearance::at_start(&home);
+            crate::appearance::at_start(&side.home);
         }
         // The native spinners and shimmer stand still for a person who asked the system for less motion.
         cx.set_reduce_motion(crate::appearance::reduced_motion());
-        let (bounds, display) = crate::place::load(&home, cx);
+        let (bounds, display) = crate::place::load(&own, cx);
         let options = WindowOptions {
             window_bounds: Some(bounds),
             display_id: display,
             titlebar: Some(TitlebarOptions {
                 title: Some("Spaces".into()),
-                // On Windows the system's own title bar, with its buttons to move, size and close the window: the app
-                // draws none of its own there yet.
-                appears_transparent: cfg!(not(windows)),
+                // On Windows and Linux the system's own title bar, with its buttons to move, size and close the window:
+                // the app draws none of its own there yet.
+                appears_transparent: cfg!(target_os = "macos"),
                 traffic_light_position: Some(point(px(18.), px(15.))),
             }),
             window_background: WindowBackgroundAppearance::Blurred,
             window_min_size: Some(size(px(420.), px(360.))),
+            // Linux matches a window to its launcher and icon by this (`StartupWMClass` in the desktop entry).
+            app_id: Some(IDENTITY.to_owned()),
             ..Default::default()
         };
         let kernel: Rc<std::cell::OnceCell<WeakEntity<Kernel>>> = Rc::default();
@@ -1852,7 +1894,7 @@ pub fn run(components: FrozenComponentRegistry) {
         let window = cx
             .open_window(options, move |window, cx| {
                 theme::apply(cx);
-                let kernel = cx.new(|cx| Kernel::new(runtime, components, brain, home, window, cx));
+                let kernel = cx.new(|cx| Kernel::new(runtime, components, side, window, cx));
                 let _ = created.set(kernel.downgrade());
                 // Script dialogs, sheets and toasts live on the runtime's root; the component library's on its own.
                 let shell = cx.new(|cx| ShellRoot::new(kernel.into(), window, cx));
@@ -1871,9 +1913,10 @@ pub fn run(components: FrozenComponentRegistry) {
                 cx,
             );
         }
-        // The Spaces icon in the menu bar, which drops the notch (`tray.rs`). A window of another computer has none.
+        // The Spaces icon in the menu bar, which drops the notch (`tray.rs`): this computer's own Spaces, when it has
+        // been used.
         #[cfg(target_os = "macos")]
-        if crate::DESKTOP && !crate::remote() {
+        if sides::here().is_some_and(|here| here.brain.awake()) {
             crate::tray::install(|| drop(crate::tray::ASKS.0.try_send(crate::tray::Ask::Toggle)));
             let kernel = kernel.clone();
             cx.spawn(async move |cx| {
@@ -1896,9 +1939,14 @@ pub fn run(components: FrozenComponentRegistry) {
         }
         if crate::DESKTOP {
             follow_handed(handed_home.clone(), cx);
+        }
+        // What scripts, the menu and links ask about the window's sides, each after the turn that asked.
+        {
+            let kernel = kernel.clone();
             cx.spawn(async move |cx| {
-                while let Ok(pairing) = OPENED.1.recv().await {
-                    cx.update(|cx| connect(pairing, true, cx));
+                while let Ok(ask) = sides::ASKS.1.recv().await {
+                    let Some(entity) = kernel.get().and_then(|weak| weak.upgrade()) else { continue };
+                    let _ = window.update(cx, |_, window, cx| entity.update(cx, |kernel, cx| kernel.asked(ask, window, cx)));
                 }
             })
             .detach();
@@ -1919,7 +1967,7 @@ pub fn run(components: FrozenComponentRegistry) {
         cx.on_action(move |_: &ResetApp, cx| act(|kernel, window, cx| kernel.recover("app.reset", window, cx), cx));
         let act = way_back.clone();
         cx.on_action(move |_: &ShowIntroduction, cx| act(|kernel, _window, cx| kernel.introduce(cx), cx));
-        cx.on_action(move |_: &ReloadApp, cx| way_back(|kernel, window, cx| kernel.mount(None, window, cx), cx));
+        cx.on_action(move |_: &ReloadApp, cx| way_back(|kernel, window, cx| kernel.mount(kernel.side.clone(), None, window, cx), cx));
         cx.activate(true);
     });
 }
@@ -1940,7 +1988,8 @@ fn restart(cx: &mut App) {
     };
     #[cfg(not(windows))]
     let again = {
-        let bundle = exe.ancestors().nth(3).filter(|bundle| bundle.extension().is_some_and(|ext| ext == "app")).map(Path::to_path_buf);
+        // Linux has no bundle: the program itself starts again, as one run from `target/` does on a Mac.
+        let bundle = exe.ancestors().nth(3).filter(|_| cfg!(target_vendor = "apple")).filter(|bundle| bundle.extension().is_some_and(|ext| ext == "app")).map(Path::to_path_buf);
         match bundle {
             Some(bundle) => std::process::Command::new("sh").arg("-c").arg("sleep 1; open \"$0\"").arg(bundle).spawn(),
             None => std::process::Command::new("sh").arg("-c").arg("sleep 1; exec \"$0\"").arg(exe).spawn(),

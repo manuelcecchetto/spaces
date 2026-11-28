@@ -70,8 +70,19 @@ pub fn at_start(home: &Path) {
     }
 }
 
-/// Follows the choice as Settings changes it: the brain's `settings` topic carries it.
-pub fn follow(brain: Arc<Brain>, window: &mut Window, cx: &mut App) {
+/// What each Spaces the window can show chose, by its side's id.
+static CHOICES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Wears the choice of the side the window shows now, or the system's when it made none.
+pub fn wear(side: &crate::sides::Side) {
+    let choice = CHOICES.lock().unwrap().iter().find(|(id, _)| *id == side.id).map(|(_, choice)| choice.clone());
+    set(choice.as_deref().unwrap_or("system"));
+}
+
+/// Follows a side's choice as its Settings change it: its brain's `settings` topic carries it. The window wears the
+/// choice of the Spaces it shows (`sides.rs`), so one that is not shown only keeps its own for when it is.
+pub fn follow(side: Arc<crate::sides::Side>, window: &mut Window, cx: &mut App) {
+    let brain: Arc<Brain> = side.brain.clone();
     window
         .spawn(cx, async move |cx| {
             let mut rev = 0;
@@ -84,7 +95,14 @@ pub fn follow(brain: Arc<Brain>, window: &mut Window, cx: &mut App) {
                     continue;
                 }
                 // AppKit is touched on the main thread, where the window's tasks run.
-                let _ = cx.update(|_, _| set(&choice));
+                {
+                    let mut choices = CHOICES.lock().unwrap();
+                    choices.retain(|(id, _)| *id != side.id);
+                    choices.push((side.id.clone(), choice.clone()));
+                }
+                if side.shown() {
+                    let _ = cx.update(|_, _| set(&choice));
+                }
                 applied = Some(choice);
             }
         })

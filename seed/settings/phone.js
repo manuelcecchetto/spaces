@@ -7,7 +7,8 @@
 //
 // Another computer is paired with the same link, copied instead of scanned: opened there (from a message, a note, the
 // browser's address bar), it opens Spaces, which asks and then shows this computer's spaces. Its installer on Windows
-// takes it too. On a computer that is such a window, this section says where it is connected, and disconnects it.
+// takes it too. A device keeps any number of such pairings and swaps between them in place (the sidebar's menu);
+// this section lists them, shows or forgets one, and adds another, on whichever of them the window shows.
 //
 // Each device can be renamed, so two iPhones can be told apart. Every request the brain gets knows which device sent
 // it, and its `profile` holds whatever the app keeps about it (`remote.profile`); nothing here draws more than the name.
@@ -15,8 +16,10 @@
 import { PathBuilder, View, div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
 import { call } from "brain";
-import { connection, disconnect } from "host";
+import * as host from "host";
+import { connection, phone } from "host";
 import { follow } from "../lib/brain.js";
+import { away, computers, on } from "../lib/bus.js";
 import { ago } from "../lib/format.js";
 import { depth, radius, space, tone, type } from "../theme.js";
 import { button, dialog, dialogActions, dialogButton, page, setting, settingsGroup } from "../ui.js";
@@ -81,6 +84,7 @@ export default class PhoneSettings extends View {
       if (this.devices.some((device) => device.id === this.shown?.id && device.seen !== null)) this.shown = null;
       if (this.devices.some((device) => device.id === this.copied && device.seen !== null)) this.copied = null;
     });
+    on(cx, "computers", () => undefined);
     // "Last connected 5m ago" stays true.
     cx.timer.every(30_000, (cx) => cx.notify());
   }
@@ -149,30 +153,84 @@ export default class PhoneSettings extends View {
     cx.timer.after(60, () => window.focus_next());
   }
 
-  /** On a computer that is a window of another one: where, and the way back to its own spaces. @param {Context} cx */
-  connected(cx) {
-    const where = connection()?.name ?? "another computer";
-    return page(name, `This window shows the spaces of ${where}, while Spaces is open there.`, cx).child(
-      settingsGroup(
-        null,
-        [
-          setting(
-            {
-              title: `Connected to ${where}`,
-              words: "Disconnect to use the spaces of this computer again. Spaces starts again.",
-              control: button({ id: "devices-disconnect", label: "Disconnect", onClick: () => disconnect() }, cx),
-            },
-            cx,
-          ),
-        ],
+  /**
+   * The computers this window is paired with and swaps between (the sidebar's menu), each with a way to show it and
+   * to forget it, and the way to add one: a link copied on that computer, or on a phone its code. Shown on every
+   * side, since the pairings are this device's own.
+   * @param {Context} cx
+   */
+  computers(cx) {
+    const all = computers();
+    const others = (all?.list ?? []).filter((one) => one.kind === "there");
+    const onPhone = phone() !== null;
+    const add = setting(
+      {
+        title: others.length > 0 ? "Add another computer" : "Show another computer's spaces here",
+        words: onPhone
+          ? "On that computer, open Spaces, then Settings › Devices, and choose Pair iPhone. Scan the code it shows."
+          : "On that computer, open Spaces, then Settings › Devices, and choose Copy link. Then press Paste link here.",
+        control: onPhone
+          ? button({ id: "devices-scan", label: "Scan a code…", onClick: () => host.scanPairing?.() }, cx)
+          : button({ id: "devices-paste", label: "Paste link…", onClick: () => host.connectFromClipboard() }, cx),
+      },
+      cx,
+    );
+    // An older Spaces has no list to add to: it pairs by opening the link.
+    const rows = others.map((one, index) =>
+      setting(
+        {
+          title: one.name,
+          words: !one.paired
+            ? "It no longer knows this device. Pair it again, or forget it."
+            : one.id === all?.showing
+              ? "Shown in this window now"
+              : one.connected
+                ? "Connected"
+                : "Not reachable now. Spaces needs to be open there, on the same network or Tailscale.",
+          control: h_flex()
+            .gap(space.sm)
+            .when(one.id !== all?.showing, (el) => el.child(button({ id: `computer-show-${index}`, label: "Show", onClick: () => all?.show(one.id) }, cx)))
+            .child(button({ id: `computer-forget-${index}`, label: "Forget", onClick: (_event, cx) => this.forget(one, cx) }, cx)),
+        },
         cx,
       ),
     );
+    return settingsGroup(others.length > 0 ? "Computers this window shows" : null, typeof host.spaces === "function" || onPhone ? [...rows, add] : rows, cx);
+  }
+
+  /** Asks before a paired computer is forgotten: the copy of its spaces kept here goes with it. @param {{ id: string, name: string }} one @param {Context} cx */
+  forget(one, cx) {
+    const look = { colors: tone(cx), shadows: depth(cx) };
+    window.open_dialog(() =>
+      dialog(look, `Forget ${one.name}?`, "This window no longer shows its spaces. Nothing changes on that computer, and a new link or code pairs it again.").child(
+        dialogActions([
+          dialogButton(look, { id: "forget-computer-cancel", label: "Cancel", onClick: () => void window.close_dialog() }),
+          dialogButton(look, {
+            id: "forget-computer-go",
+            label: "Forget",
+            kind: "main",
+            onClick: () => {
+              window.close_dialog();
+              computers()?.forget(one.id);
+            },
+          }),
+        ]),
+      ),
+    );
+    cx.notify();
+  }
+
+  /** In a window showing another computer's spaces: which, and the computers this device is paired with. @param {Context} cx */
+  connected(cx) {
+    const all = computers();
+    const where = all?.list.find((one) => one.id === all.showing)?.name ?? connection()?.name ?? "another computer";
+    const own = all?.list.some((one) => one.kind === "here") ?? false;
+    return page(name, `This window shows the spaces of ${where}, while Spaces is open there.${own ? " Your own spaces here keep running: the sidebar's menu switches between them." : ""}`, cx).child(this.computers(cx));
   }
 
   /** @param {Context} cx */
   render(cx) {
-    if (connection() !== null) return this.connected(cx);
+    if (away()) return this.connected(cx);
     const colors = tone(cx);
     const paired = this.devices.filter((device) => device.seen !== null);
     return page(name, "Your spaces and the agent on your iPhone or another computer, while Spaces is open here. They talk directly, over your network or Tailscale.", cx)
@@ -248,6 +306,8 @@ export default class PhoneSettings extends View {
             cx,
           ),
         ),
-      );
+      )
+      // The other way round: computers whose spaces this window shows.
+      .when(phone() === null, (el) => el.child(this.computers(cx)));
   }
 }

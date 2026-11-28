@@ -1001,6 +1001,34 @@ A GPUI app whose whole interface is scripts that the app's own agent edits. Read
   > /tmp/base && git merge-file -p "<home>/app/<f>" /tmp/base seed/<f>`; exit 0 is a clean merge. Give it the base
   as a real file: with `<(git show …)` it reports conflicts that are not there. Evidence: 2026-11-16, `home.js`
   showed 2 conflicts through a process substitution and none through a file, the person's copy being the base.
+- Linux (2026-11-28, linux-port; tried on a ROG Ally running Bazzite 43, KDE Plasma on Wayland, over Tailscale). Linux is
+  "any Unix but Apple's" (`LINUX` in `src/paths.rs` and `brain/src/system.ts`): state in `$XDG_DATA_HOME/Spaces`
+  (`~/.local/share`), logs in `$XDG_STATE_HOME/Spaces/logs`, files opened with `xdg-open` (detached: some openers
+  wait), shown with the file manager's `org.freedesktop.FileManager1.ShowItems` over `gdbus` (folder opened if none
+  answers), pictures made smaller with ImageMagick (`magick`, else `convert`) in `brain/src/files.ts`, and the agent's
+  shell `$SHELL` or bash. The installed folder holds the program beside `brain/`, `seed/`, `node` and `bin/rg`, as on
+  Windows (`resources()` in `src/brain.rs`); restart and crash reopen run the program itself. Off a Mac the system
+  draws the title bar (`appears_transparent` only on macOS, `WINDOWS` in `seed/main.js` is "not macOS"), the shortcuts
+  are Ctrl (`key!` in `kernel.rs`; `secondary-` in scripts already is), and the hints say so (`keys()` in
+  `seed/ui.js`, "Ctrl+Alt+Z" for ⌥⌘Z, Windows too). Notifications are `notify_toast.rs` (GPUI's Linux notifications
+  over D-Bus), the window's app id is `dev.pigna.spaces` (the desktop entry's `StartupWMClass`). Two fixes were needed
+  to compile: `TCP_KEEPIDLE` for Apple's `TCP_KEEPALIVE` (`remote.rs`), and gpui-webview's page zoom, which only the
+  Mac's surface has (`vendor/gpui-webview/PATCH.md`). Bazzite is immutable: build in a Fedora distrobox with the
+  `-devel` packages of `scripts/linux/README.md`; the program then runs on the host, whose GTK 3, WebKitGTK 4.1 and
+  Vulkan libraries are there. Compiling with 16 jobs on its 11 GB froze the Ally (out of memory): `-j 6`. Over ssh,
+  `nohup` and `setsid` did not outlive the session there; `systemd-run --user` does, and is how a window is started
+  on the desktop from ssh. A whole-black picture from `spectacle` was the display asleep, not the app:
+  `kscreen-doctor --dpms on`. Tried: the introduction drew; paired with a scratch home on a Mac it showed that Mac's
+  spaces; as a brain of its own, a Mac paired with it and connected. Not tried: a space's web page (WebKitGTK is
+  X11-only in gpui-webview, so it runs under XWayland), notifications, the file dialog, `xdg-open` of a link, the
+  gamepad, Game Mode (gamescope) rather than the desktop, an ARM machine. Self-update is off (DMG only).
+- The waiting ring (2026-11-28): every wait the window draws itself (its own Spaces starting, reaching a paired
+  computer, the first copy coming over) is the introduction's ring, 84 wide with a thicker band, in a loop: nothing for 450 ms, drawn in
+  1.1 s, at rest 0.5 s, taken away from where it began in 0.8 s (`src/ring.rs`, a `canvas` that paints one path; the
+  kernel asks for the next frame while `turning`). The generic `Spinner` is gone from those screens, and the words of
+  a paired wait still come after four seconds. `seed/ring.js` is the same ring for a space (`ring(id, cx)`), matched
+  by its numbers, not shared code: the kernel's screens come before any copy of the app. With less motion asked of
+  the system both are the whole ring, still.
 - The icon is drawn in code by `scripts/icon.py` (Pillow only, no generated image): a white circle painted on a
   city pavement, a space marked out on the ground. The pavement is drawn flat from above and then seen through a
   camera (`DISTANCE`, `ELEVATION`, `TURN`), so the ring is a true circle in perspective; the tile has the bright
@@ -1469,29 +1497,42 @@ A GPUI app whose whole interface is scripts that the app's own agent edits. Read
   client's copies, ⌘P put Spending.pdf in the client's Downloads and none in the host's, a folder link was refused
   with its sentence. Not tried: the file dialog and a web page's save (nothing can press a system dialog here), a
   sign-in on a client, Windows, and a phone, which still cannot open a file (`open_with_system` does nothing on iOS).
-- A desktop is a window of another computer's Spaces when its client home (`<own home> Client`, `client_home` in
-  `kernel.rs`) holds a pairing; `home()` picks it at start and `crate::remote()` is then true, as on a phone. The
-  `spaces://pair#…` link reaches a desktop through `on_open_urls` (Mac, `CFBundleURLTypes` in `bundle.sh`) or as the
-  program's argument (Windows, the installer's `HKCU\Software\Classes\spaces`; `hand_over_link`). Every link asks
-  (`connect`, a system prompt) before the pairing is kept; only the first screen's field (`host.connect`), where the
-  person pasted it themselves, does not. Disconnect (`host.disconnect`, Settings › Devices) deletes the pairing and
-  restarts. A client window holds its home's lock too, so a second start finds it held. Tried 2026-11-22 with two
-  scratch homes on one Mac (`SPACES_REMOTE_PORT=47901` on the host): first screen → paste → restarted showing the
-  host's spaces; a link opened while running asked, Cancel kept nothing; Disconnect came back to its own spaces.
-  `scratch.sh look` pictures the host's window, not a client's (a client has no brain to ask): picture a client with
-  Cua Driver's `get_window_state` on its pid.
-- A desktop paired with another computer keeps its own Spaces too (2026-11-25, `switch_to` in `src/kernel.rs`): the
-  sidebar's first row (`switcher` in `seed/main.js`, from `host.sides()`) shows which side the window shows and switches
-  with `host.switchTo("here" | "there")`. Going there, this home's brain is asked to stay (`brain.stay` in
-  `brain/src/main.ts`) and the window lets go of its child (`Brain::release`), so updaters, the phone and agents go on;
-  a client window holds it (`brain.hold {pid}`, `hold_own_brain`) and it ends `GRACE` (30 s) after no holder runs, so
-  quitting the app ends it. Coming back, `Brain::spawn` finds the home's socket answering and takes that brain up instead
-  of starting another. The pairing stays, with an `aside` file in the client home saying the window shows this side
-  (`home()`); Disconnect still forgets it. A switch starts the other side beside the old window (`start_beside`), which
-  shows "Switching to …" (`switchingCover`) until the new one holds its home, then quits. Tried with two scratch homes
-  (`SPACES_REMOTE_PORT` 47901/47902, a `pairing.json` from `remote.pair` with host 127.0.0.1): there and back twice,
-  the same brain pid throughout, and it ended 30 s after the client was killed. Not tried: an installed bundle
-  (`open -n`), Windows (no socket pick-up: `#[cfg(unix)]`), the phone while switched.
+- A desktop is paired with another computer's Spaces by its link (2026-11-22): `spaces://pair#…` reaches it through
+  `on_open_urls` (Mac, `CFBundleURLTypes` in `bundle.sh`) or as the program's argument (Windows, the installer's
+  `HKCU\Software\Classes\spaces`; `hand_over_link`), or from the clipboard (the Spaces menu, Settings › Devices
+  "Paste link…"). Every link asks (`Kernel::connect`, a system prompt) before the pairing is kept; `host.connect`,
+  where the person pasted it themselves, does not. The installer's `pairing.link` is taken in at start
+  (`sides::take_pairing_link`). The program holds the lock of its own home and of each paired home.
+- One window, every Spaces it knows (2026-11-28, `src/sides.rs`, `docs/seamless-switch.md`; before, 2026-11-25, a
+  switch started a second app on the other home and quit the first, which the owner found too disruptive, and a
+  device held one pairing). A **side** is one Spaces a window can show: this computer's own ("here", a desktop) with
+  its brain a child of the program, and one for each paired computer, in `<own> Client`, `<own> Client 2`, … (a phone:
+  its home, then `<home> 2`), each with its sealed link (`Brain::paired`) connected from the start and its copy of
+  that app mirrored there. Everything a copy of an app reaches is its side's: a `Policy` per side (gpui-shell
+  PATCH.md, "Two applications' files") holds its `brain`, `host`, `bus` and `native` modules, its `localStorage`
+  (`<home>/data/store.json`), its `sessionStorage` (kept while the program runs, which is how a side comes back on the
+  space it was left on) and the `@<side>/` prefix of its file paths, which `Assets` in `kernel.rs` strips. Load or
+  mount anything of a side inside `sides::under(side, …)`, never bare, or it gets the shown side's modules.
+  `Kernel::show_side` loads the other side hidden as `incoming` and `take_over` swaps it in on `host.ready("window")`,
+  as a publish does; `Kernel::shown` then moves what is the window's (theme tokens and backdrop kept per side in
+  `theme.rs`, appearance, menus, `bus::show`, `log::route`, `host.active`, the file `<own home>/side`).
+  `crate::remote()` now means "the side shown is a paired one" and changes at a swap: code that has a side or a brain
+  asks `side.here` or `brain.away()`. The own brain starts at launch only when its home has `app/` or is the side
+  shown (`Brain::own`, `wake`), so a computer installed only as a client starts none until asked. `host.spaces()`,
+  `show(id)`, `forget(id)`, `scanPairing()` are the script's side of it (`computers()` in `seed/lib/bus.js`, the
+  sidebar's `switcher`, Settings › Devices); `sides()`, `switchTo`, `connection()`, `disconnect()` stay for a paired
+  computer's older `main.js`. `brain.stay`/`brain.hold` are no longer called (an older Spaces' staying brain is still
+  taken up at `wake`). Tried with three scratch homes on one Mac (`SPACES_REMOTE_PORT` 47901/47902, pairings with
+  host 127.0.0.1, `dev.input {"type":"link","url":…}` to open a pairing link without the system's question): own →
+  A → C → A → own in one process, Settings left open on C was there on return, C forgotten while shown fell back to
+  own, paired again from its link while running, and a restart opened on the side shown last. `scratch.sh look`
+  pictures whatever the window shows (the own brain answers), so a paired side can now be pictured too.
+  The same three-way swap was tried on the Windows PC (a release build started in the desktop session with a
+  scheduled task `/IT`, driven by `brain\bin\call.ts dev.input`) and on the ROG Ally (Bazzite, `systemd-run --user`),
+  each paired with two scratch Macs: one process throughout, and back to its own Spaces, which Windows could never do
+  before. The iPhone compiles (`cargo check --target aarch64-apple-ios`) and was not run: a phone build is of main.
+  Not tried: a notification's click opening another side, a phone with two pairings, a paired computer running an
+  older Spaces whose `main.js` only knows `host.sides()`.
 - The iOS keyboard needs the text field to report its length: gpui-base's `InputBaseState` did not implement
   `text_length_utf16`, so the hidden UIKit text view never became first responder (`vendor/gpui-base/PATCH.md`).
   The keyboard's height is `host.phone().keyboard`; the kernel runs every view's script again when it or the safe

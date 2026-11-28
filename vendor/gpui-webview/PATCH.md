@@ -24,3 +24,10 @@ does not land on the page itself gives the keyboard back. The listener acts in t
 Tried in a scratch window with a page logging its `keydown`s and real clicks: click in the page, then in the notch's
 field, type "a b": before, the page logged the space and the field showed "ab"; after, the field showed "a b" and the
 page logged only what was typed while it was clicked. Remove when gpui-webview hit-tests overlays itself.
+
+## The window's zoom on Linux
+
+`prepaint` in `src/lib.rs` matched the page's zoom to the window's through `NativeWebViewSurface::set_zoom`, which only
+the Mac's surface (`composition.rs`) has, so the crate did not build for Linux (2026-11-28, Spaces' Linux port). On
+Linux the window's zoom is already part of its scale factor, which `linux::match_scale_factor` hands WebKitGTK, so the
+Linux branch only passes the scale factor on. Remove it with the zoom patch of gpui-fast.

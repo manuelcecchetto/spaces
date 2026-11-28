@@ -12,6 +12,7 @@ import { back } from "./lib/bus.js";
 import { agent, files, updates } from "./lib/brain.js";
 import { ago } from "./lib/format.js";
 import { phone } from "host";
+import { platform } from "os";
 // The system's own menu on a phone (`host.menu`). A namespace, so a copy of the app on an older phone app, which has
 // none, still loads and draws its own.
 import * as host from "host";
@@ -132,10 +133,23 @@ export const text = (value, cx) => div().text_size(type.body).text_color(tone(cx
 /** Secondary text. @param {string} value @param {Context} cx */
 export const muted = (value, cx) => div().text_size(type.ui).text_color(tone(cx).muted).child(value);
 
-/** A keyboard shortcut beside the thing it does, such as "⌘N". @param {string} keys @param {Context} cx */
-export const shortcut = (keys, cx) =>
+/**
+ * A shortcut written as a Mac writes it ("⌘N", "⌥⌘Z"), as the keyboard in front of the person says it: unchanged on a
+ * Mac, "Ctrl+N" and "Ctrl+Alt+Z" on Windows and Linux, where the app binds Ctrl for ⌘ (`secondary-`).
+ * @param {string} mac
+ */
+export const keys = (mac) => {
+  if (platform() === "macos") return mac;
+  const names = { "⌃": "Ctrl", "⌘": "Ctrl", "⌥": "Alt", "⇧": "Shift" };
+  const held = new Set([...mac].filter((one) => one in names).map((one) => names[one]));
+  const key = [...mac].filter((one) => !(one in names)).join("");
+  return ["Ctrl", "Alt", "Shift"].filter((name) => held.has(name)).concat(key).join("+");
+};
+
+/** A keyboard shortcut beside the thing it does, such as "⌘N". @param {string} mac @param {Context} cx */
+export const shortcut = (mac, cx) =>
   // A phone has no keyboard to press them on.
-  phone() !== null ? div() : div().flex_none().text_size(type.small).text_color(tone(cx).faint).child(keys);
+  phone() !== null ? div() : div().flex_none().text_size(type.small).text_color(tone(cx).faint).child(keys(mac));
 
 /** How tall a row of a navigation list is: taller on a phone, where a finger chooses it. */
 export const ROW = phone() === null ? 32 : 40;
@@ -664,12 +678,12 @@ export const freshness = (id, state, cx, options) => {
       .tooltip(tip)
       .child(icon("refresh-cw", 12))
       .child(words);
-  const keys = phone() === null ? "  ⌘R" : "";
+  const hint = phone() === null ? `  ${keys("⌘R")}` : "";
   if (state.error === null)
     return row.child(
       now(
         state.okAt === null ? "Update now" : ago(state.okAt) === "now" ? "Updated just now" : `Updated ${ago(state.okAt)} ago`,
-        `${state.cadence === null ? "Update now" : `Update now. It updates ${state.cadence}.`}${keys}`,
+        `${state.cadence === null ? "Update now" : `Update now. It updates ${state.cadence}.`}${hint}`,
       ),
     );
   const stale = state.okAt === null ? "Not updating" : `Not updated for ${ago(state.okAt)}`;
@@ -680,7 +694,7 @@ export const freshness = (id, state, cx, options) => {
       { shown: "Fix the update" },
     );
   if (options?.compact)
-    return row.text_color(colors.warn).child(now(stale, `${firstLine(state.error)}\nTry again${keys}`).text_color(colors.warn));
+    return row.text_color(colors.warn).child(now(stale, `${firstLine(state.error)}\nTry again${hint}`).text_color(colors.warn));
   return h_flex()
     .flex_wrap()
     .items_center()

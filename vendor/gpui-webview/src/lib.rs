@@ -505,13 +505,19 @@ impl Element for WebViewElement {
         if let Some(surface) = &parent.composition {
             surface.set_scale_factor(window.scale_factor());
         }
-        #[cfg(all(feature = "gpui-fast", any(target_os = "macos", target_os = "linux")))]
+        #[cfg(all(feature = "gpui-fast", target_os = "macos"))]
         if let Some(surface) = &parent.composition {
             surface.set_scale_factor(window.scale_factor());
             // The window's zoom reaches the page as WebKit's own page zoom, so it reflows as the window does.
             if surface.set_zoom(window.zoom()) {
                 let _ = parent.webview.zoom(parent.zoom.get() * f64::from(window.zoom()));
             }
+        }
+        // On Linux the window's zoom is already in its scale factor (the display's times the zoom), which
+        // `match_scale_factor` below hands to WebKitGTK as the page's zoom.
+        #[cfg(all(feature = "gpui-fast", target_os = "linux"))]
+        if let Some(surface) = &parent.composition {
+            surface.set_scale_factor(window.scale_factor());
         }
         #[cfg(target_os = "linux")]
         if parent.scale_factor.replace(window.scale_factor()) != window.scale_factor() {

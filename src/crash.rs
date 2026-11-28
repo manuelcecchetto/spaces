@@ -59,16 +59,16 @@ fn reopens() -> bool {
         && STARTED.get().is_some_and(|started| started.elapsed() >= SETTLED)
 }
 
-/// Opens the bundle this program runs from as a new instance; this one is about to end. On Windows the program
-/// itself is started again.
-#[cfg(windows)]
+/// Opens the bundle this program runs from as a new instance; this one is about to end. On Windows and Linux the
+/// program itself is started again.
+#[cfg(not(target_vendor = "apple"))]
 fn reopen() {
     if let Ok(exe) = std::env::current_exe() {
         let _ = std::process::Command::new(exe).spawn();
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_vendor = "apple")]
 fn reopen() {
     let Some(bundle) = std::env::current_exe()
         .ok()

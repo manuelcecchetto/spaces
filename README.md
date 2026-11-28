@@ -20,8 +20,9 @@ agent read both spaces' data and wrote the blocks the Calendar space draws.
 ![A day planned from the to-do space, drawn by the calendar space](docs/calendar.jpg)
 
 Status: an early working slice on two experimental runtimes ([gpui-shell](https://gpui-kit.com/shell) and
-[Pi Durable](https://earendil.com/posts/pi-durable/)). It runs on a Mac with Apple silicon and on Windows; an
-iPhone, or another computer, connects to it as a window of its own.
+[Pi Durable](https://earendil.com/posts/pi-durable/)). It runs on a Mac with Apple silicon, on Windows and on Linux
+(x86_64; built and tried on KDE Plasma under Wayland, `scripts/linux/README.md`); an iPhone, or another computer,
+connects to it as a window of its own.
 
 Open source under the [Apache License 2.0](LICENSE). Built in public by one person: [CONTRIBUTING.md](CONTRIBUTING.md)
 says how to help, [SECURITY.md](SECURITY.md) how to report a flaw.

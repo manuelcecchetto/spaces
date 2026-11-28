@@ -42,6 +42,7 @@
 //   hotkey      { id } (src/native.rs)                                                    a shortcut of native.hotkeys, from any app
 //   tray-menu   { id } (src/tray.rs)                                                      an item of native.trayMenu chosen
 //   notification { space, chat, action, reply?, tag? } (src/notify.rs)                    a notification's button or reply
+//   computers   null (src/kernel.rs)                                                      the Spaces this window can show changed (`computers()`)
 //
 // So a space can open its notch with the keyboard in it (`emit("notch", "type")`), hand the person's files to the
 // agent there (`emit("attach", { to: "notch", files })`), or take a dropped file itself (`drops` and `attach`).
@@ -60,6 +61,31 @@ import * as host from "host";
  * computer, so nothing pressed here ever pops up there.
  */
 export const away = () => (typeof host.away === "function" ? host.away() : host.phone() !== null || (host.connection?.() ?? null) !== null);
+
+/**
+ * Every Spaces this window can show and swap between in place: this computer's own (`kind` "here") and each computer
+ * it is paired with ("there"), `showing` the id of the one in sight, and `show(id)` to swap to another. `null` when
+ * there is nothing to choose. A Spaces from before several pairings knows two sides only (`host.sides`), and is asked
+ * that way.
+ * @returns {{ showing: string, list: { id: string, name: string, kind: "here" | "there", connected: boolean, paired: boolean }[], show: (id: string) => void, forget: (id: string) => void } | null}
+ */
+export function computers() {
+  if (typeof host.spaces === "function") {
+    const { showing, list } = host.spaces();
+    return { showing, list, show: (id) => host.show(id), forget: (id) => host.forget(id) };
+  }
+  const sides = typeof host.sides === "function" ? host.sides() : null;
+  if (sides === null || sides.there === null) return null;
+  return {
+    showing: sides.showing,
+    list: [
+      { id: "here", name: "This computer", kind: "here", connected: true, paired: true },
+      { id: "there", name: sides.there, kind: "there", connected: true, paired: true },
+    ],
+    show: (id) => host.switchTo(id === "here" ? "here" : "there"),
+    forget: () => host.disconnect(),
+  };
+}
 
 /** @param {string} name @param {any} [value] */
 export function emit(name, value) {

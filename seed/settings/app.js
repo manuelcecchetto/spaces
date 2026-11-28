@@ -9,7 +9,7 @@ import { picker, pickerState, segmented } from "../parts.js";
 import { away, emit } from "../lib/bus.js";
 import { depth, tone } from "../theme.js";
 import { ZOOMS } from "../layout.js";
-import { button, dialog, dialogActions, dialogButton, page, setting, settingsGroup } from "../ui.js";
+import { button, dialog, dialogActions, dialogButton, keys, page, setting, settingsGroup } from "../ui.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 
@@ -150,7 +150,7 @@ export default class AppSettings extends View {
                   setting(
                     {
                       title: "Zoom",
-                      words: "Everything in the window bigger or smaller. ⌘= and ⌘− change it, ⌘0 goes back to 100%.",
+                      words: `Everything in the window bigger or smaller. ${keys("⌘=")} and ${keys("⌘−")} change it, ${keys("⌘0")} goes back to 100%.`,
                       control: picker(
                         "app-zoom",
                         this.zoomMenu,

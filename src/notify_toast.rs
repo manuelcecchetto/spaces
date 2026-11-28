@@ -1,4 +1,4 @@
-//! Notifications on Windows: the brain's `host/notify` items (`notify.rs` says what they are) posted as toast
+//! Notifications on Windows and Linux (the desktop's notification service over D-Bus): the brain's `host/notify` items (`notify.rs` says what they are) posted as toast
 //! notifications through GPUI, under the app's own identity (`set_app_identity`, given once at start in `kernel.rs`),
 //! so they carry the name Spaces and a click opens the space or conversation they are about. Windows asks nothing
 //! before the first one; the person turns them off in the system's Settings › Notifications, which the app cannot
@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 
 use crate::brain::Brain;
 
-pub fn follow(brain: Arc<Brain>, window: &mut Window, cx: &mut App) {
+pub fn follow(side: Arc<crate::sides::Side>, window: &mut Window, cx: &mut App) {
+    let brain: Arc<Brain> = side.brain.clone();
     // Each toast's tag, with the space and conversation a click opens.
     let posted: Arc<Mutex<HashMap<String, (String, String)>>> = Arc::default();
     let known = posted.clone();

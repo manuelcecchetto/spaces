@@ -40,9 +40,12 @@ const ASK: usize = (1 << 2) | (1 << 1);
 
 /// What the person did with a notification: its space and conversation (empty for none), the action chosen (empty for
 /// a plain click), what they typed for a reply, and the notification's `tag`.
-type Answer = (String, String, String, String, String);
+/// Last, the side whose brain sent it (`sides.rs`): the window shows that Spaces before it opens anything in it.
+type Answer = (String, String, String, String, String, String);
 /// Each notification answered, for the window to open or pass on.
-static CLICKED: OnceLock<async_channel::Sender<Answer>> = OnceLock::new();
+static CLICKED: std::sync::LazyLock<(async_channel::Sender<Answer>, async_channel::Receiver<Answer>)> = std::sync::LazyLock::new(async_channel::unbounded);
+/// The notification center is set up, and its answers followed, once, whichever side asks first.
+static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// `UNNotificationDefaultActionIdentifier`: a click on the notification itself.
 const DEFAULT_ACTION: &str = "com.apple.UNNotificationDefaultActionIdentifier";
@@ -51,18 +54,18 @@ const DISMISS_ACTION: &str = "com.apple.UNNotificationDismissActionIdentifier";
 /// What macOS allows the app, each time it is looked at, for the brain.
 static STATUS: OnceLock<async_channel::Sender<&'static str>> = OnceLock::new();
 
-pub fn follow(brain: Arc<Brain>, window: &mut Window, cx: &mut App) {
-    run(brain, None, window, cx);
+pub fn follow(side: Arc<crate::sides::Side>, window: &mut Window, cx: &mut App) {
+    run(side, false, window, cx);
 }
 
 /// A window of another computer's brain (a phone, a desktop client) posts the notifications aimed at it: those of
 /// `notifications/all` whose `device` is its own id (`me`, its pairing's) or `"all"`. A plain notification, with no
 /// aim, stays the brain's computer's, as it always was: an app file (`seed/brain/alerts.mjs`, an updater) aims one at
 /// a device by asking. Only while the app runs: a phone's closed app gets nothing (that would need a push relay).
-/// `pairing` is the file holding this window's pairing, whose `id` it is known by; it is read once the brain answers,
-/// since a phone pairs after its window opened.
-pub fn follow_device(brain: Arc<Brain>, pairing: std::path::PathBuf, window: &mut Window, cx: &mut App) {
-    run(brain, Some(pairing), window, cx);
+/// The side's pairing holds the `id` this device is known by there; it is read once the brain answers, since a phone
+/// pairs after its window opened. A device paired with several computers follows each of them.
+pub fn follow_device(side: Arc<crate::sides::Side>, window: &mut Window, cx: &mut App) {
+    run(side, true, window, cx);
 }
 
 /// Whether a notification of `notifications/all` is for the device `me`.
@@ -74,15 +77,20 @@ pub fn aimed_at(item: &Value, me: &str) -> bool {
     }
 }
 
-fn run(brain: Arc<Brain>, device: Option<std::path::PathBuf>, window: &mut Window, cx: &mut App) {
-    let (clicked, opened) = async_channel::unbounded::<Answer>();
+fn run(side: Arc<crate::sides::Side>, device: bool, window: &mut Window, cx: &mut App) {
+    let brain: Arc<Brain> = side.brain.clone();
+    let device = device.then(|| side.pairing());
+    let whose = side.id.clone();
     let (status, statuses) = async_channel::unbounded::<&'static str>();
     // What the system allows is told to the brain by its own computer's window only: it is that computer's setting.
     let here = device.is_none();
-    let posting = bundled() && CLICKED.set(clicked).is_ok() && (!here || STATUS.set(status.clone()).is_ok());
+    let first = !STARTED.swap(true, std::sync::atomic::Ordering::Relaxed);
+    let posting = bundled() && (!here || STATUS.set(status.clone()).is_ok() || STATUS.get().is_some());
     if posting {
-        // SAFETY: the main thread, once.
-        unsafe { set_up() };
+        if first {
+            // SAFETY: the main thread, once.
+            unsafe { set_up() };
+        }
         if here {
             check();
         }
@@ -102,28 +110,43 @@ fn run(brain: Arc<Brain>, device: Option<std::path::PathBuf>, window: &mut Windo
             }
         })
         .detach();
-    let answering = brain.clone();
+    if first {
     window
-        .spawn(cx, async move |_| {
-            while let Ok((space, chat, action, reply, tag)) = opened.recv().await {
+        .spawn(cx, async move |cx| {
+            while let Ok((space, chat, action, reply, tag, from)) = CLICKED.1.recv().await {
+                // The Spaces that sent it; one forgotten since is nobody's.
+                let Some(side) = crate::sides::get(&from) else { continue };
                 // A button or a reply of the notification: told to this window's views (`notification` on the bus)
                 // and to the brain (`notifications/answered`), for an addition to act on. Nothing opens by itself.
                 if !action.is_empty() && action != DEFAULT_ACTION {
                     let answer = json!({ "space": space, "chat": chat.parse::<u64>().ok(), "action": action, "reply": (!reply.is_empty()).then_some(reply), "tag": (!tag.is_empty()).then_some(tag) });
-                    crate::bus::post("notification".into(), answer.clone());
-                    drop(answering.call("host.notificationAnswered", answer).await);
+                    side.bus.post("notification".into(), answer.clone());
+                    drop(side.brain.call("host.notificationAnswered", answer).await);
                     continue;
+                }
+                // It opens in the Spaces it is of: the window shows that one first (`Kernel::show_side`), and its
+                // views hear the message once they are there.
+                if !side.shown() {
+                    crate::sides::ask(crate::sides::Ask::Show(side.id.clone()));
+                    for _ in 0..150 {
+                        if side.shown() {
+                            break;
+                        }
+                        cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                    }
+                    cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
                 }
                 // A click on this computer's notification opens it in this window alone: sent through the brain
                 // (`ui.emit`) it opened in every window of the brain, a phone's and another computer's too.
                 match chat.parse::<u64>() {
-                    Ok(chat) => crate::bus::post("visit".into(), json!({ "chat": chat })),
+                    Ok(chat) => side.bus.post("visit".into(), json!({ "chat": chat })),
                     Err(_) if space.is_empty() => continue,
-                    Err(_) => crate::bus::post("open".into(), json!({ "space": space })),
+                    Err(_) => side.bus.post("open".into(), json!({ "space": space })),
                 }
             }
         })
         .detach();
+    }
     window
         .spawn(cx, async move |_| {
             let topic = if device.is_some() { "notifications/all" } else { "host/notify" };
@@ -155,7 +178,8 @@ fn run(brain: Arc<Brain>, device: Option<std::path::PathBuf>, window: &mut Windo
                     let (space, title, subtitle, body) = (text("space"), text("title"), text("subtitle"), text("body"));
                     let chat = item["chat"].as_u64().map(|chat| chat.to_string()).unwrap_or_default();
                     if posting {
-                        let extra = Extra::of(item);
+                        let mut extra = Extra::of(item);
+                        extra.side = whose.clone();
                         // SAFETY: the main thread; the notification center was set up above.
                         unsafe { post(&space, &chat, &title, &subtitle, &body, extra) };
                     } else {
@@ -279,7 +303,8 @@ extern "C" fn did_receive(_: &Object, _: Sel, _center: *mut Object, response: *m
         let space: *mut Object = msg_send![info, objectForKey: nsstring("space")];
         let chat: *mut Object = msg_send![info, objectForKey: nsstring("chat")];
         let tag: *mut Object = msg_send![info, objectForKey: nsstring("tag")];
-        let (space, chat, tag) = (string(space), string(chat), string(tag));
+        let side: *mut Object = msg_send![info, objectForKey: nsstring("side")];
+        let (space, chat, tag, side) = (string(space), string(chat), string(tag), string(side));
         let action = string(msg_send![response, actionIdentifier]);
         // A reply's words, when the action was a text field (`UNTextInputNotificationResponse`).
         let typed: bool = msg_send![response, respondsToSelector: sel!(userText)];
@@ -287,9 +312,8 @@ extern "C" fn did_receive(_: &Object, _: Sel, _center: *mut Object, response: *m
         let plain = action.is_empty() || action == DEFAULT_ACTION;
         if action != DISMISS_ACTION
             && (!plain || !space.is_empty() || !chat.is_empty())
-            && let Some(clicked) = CLICKED.get()
         {
-            let _ = clicked.try_send((space, chat, action, reply, tag));
+            let _ = CLICKED.0.try_send((space, chat, action, reply, tag, side));
         }
         (*(handler as *mut Block<(), ()>)).call(());
     }
@@ -305,6 +329,8 @@ struct Extra {
     level: Option<usize>,
     actions: Vec<(String, String, bool, bool)>,
     tag: Option<String>,
+    /// The side whose brain sent it, which its answer comes back with.
+    side: String,
 }
 
 impl Extra {
@@ -332,7 +358,7 @@ impl Extra {
                 Some((id, title, action["reply"].as_bool() == Some(true), action["destructive"].as_bool() == Some(true)))
             })
             .collect();
-        Self { sound, thread: text("thread"), level, actions, tag: text("tag") }
+        Self { sound, thread: text("thread"), level, actions, tag: text("tag"), side: String::new() }
     }
 
     /// The category its buttons are registered under: one per set of buttons, named by them.
@@ -426,6 +452,7 @@ unsafe fn add(space: &str, chat: &str, title: &str, subtitle: &str, body: &str, 
         let _: () = msg_send![info, setObject: nsstring(space) forKey: nsstring("space")];
         let _: () = msg_send![info, setObject: nsstring(chat) forKey: nsstring("chat")];
         let _: () = msg_send![info, setObject: nsstring(extra.tag.as_deref().unwrap_or_default()) forKey: nsstring("tag")];
+        let _: () = msg_send![info, setObject: nsstring(&extra.side) forKey: nsstring("side")];
         let _: () = msg_send![content, setUserInfo: info];
         let uuid: *mut Object = msg_send![class!(NSUUID), UUID];
         let identifier: *mut Object = msg_send![uuid, UUIDString];

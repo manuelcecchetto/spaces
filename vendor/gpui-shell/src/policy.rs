@@ -106,6 +106,9 @@ pub struct Policy {
     /// process. Shared across copies of a policy for the same reason the other
     /// two are: one application, one storage.
     session: Rc<RefCell<Option<Storage>>>,
+    /// Spaces: what the paths of this application's own files are told apart by (`PATCH.md`, "Two applications'
+    /// files"). `None` for a host that runs one application, whose asset source has one root.
+    assets: Option<Rc<str>>,
 }
 
 impl Default for Policy {
@@ -124,6 +127,24 @@ impl Policy {
             modules: Rc::new(RefCell::new(Rc::new(HostModules::default()))),
             store: Rc::new(RefCell::new(None)),
             session: Rc::new(RefCell::new(Some(Storage::in_memory()))),
+            assets: None,
+        }
+    }
+
+    /// Spaces: puts `prefix` before the path of every file this application's scripts name (`image`, `svg`), so a
+    /// host that runs two applications at once can tell whose `assets/logo.png` is asked for in its `AssetSource`,
+    /// and GPUI, which keeps a picture by its path, keeps the two apart.
+    pub fn with_asset_prefix(mut self, prefix: impl AsRef<str>) -> Self {
+        self.assets = Some(Rc::from(prefix.as_ref()));
+        self
+    }
+
+    /// The path a script named, as the host's asset source is asked for it.
+    pub(crate) fn asset(&self, path: String) -> String {
+        match &self.assets {
+            // An address (`https:`, `data:`, `file:`) is not a file of the application.
+            Some(prefix) if !path.contains(':') => format!("{prefix}{path}"),
+            _ => path,
         }
     }
 
@@ -254,6 +275,13 @@ pub fn set_default(policy: Policy) {
     DEFAULT.with(|current| *current.borrow_mut() = Rc::new(policy));
 }
 
+/// Spaces: makes a policy the host kept the default again, as it is: a host that runs several applications in turn
+/// (`PATCH.md`, "Two applications' files") loads each under its own, and what it grants meanwhile
+/// ([`update_default`]) lands on that one's modules and store.
+pub fn use_default(policy: Rc<Policy>) {
+    DEFAULT.with(|current| *current.borrow_mut() = policy);
+}
+
 /// Edits the default in place, for the host entry points that grant one thing.
 pub fn update_default(edit: impl FnOnce(Policy) -> Policy) {
     DEFAULT.with(|current| {
@@ -291,6 +319,7 @@ impl Policy {
             modules: self.modules.clone(),
             store: self.store.clone(),
             session: self.session.clone(),
+            assets: self.assets.clone(),
         }
     }
 }

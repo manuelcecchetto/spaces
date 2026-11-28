@@ -7,15 +7,14 @@
 //!
 //! The app's files are fetched first and written together at the end: a phone opens with the copy it has while
 //! this brings it up to date, and a copy half old and half new could load a module that asks another for what it
-//! does not have yet. `FETCHED` and `WANTED` say how far it has come, for the waiting screen of a first copy.
+//! does not have yet. The brain's `fetched` and `wanted` say how far it has come, for the waiting screen of a first copy.
+//!
+//! A window paired with several computers keeps a copy of each one's app, in that pairing's own home (`sides.rs`).
 
 use std::{
     collections::HashMap,
     path::{Component, Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, atomic::Ordering},
 };
 
 use anyhow::{Context, anyhow};
@@ -31,19 +30,10 @@ const BATCH: usize = 32;
 /// make, which waited behind 32 of them at once, and the app looked frozen for the minute the uploads took.
 const PICTURES_BATCH: usize = 2;
 
-/// The phone's link to the Mac, for an upload fetched when it is first shown (`upload`).
-static LINK: std::sync::OnceLock<Arc<Brain>> = std::sync::OnceLock::new();
-
-/// Remembers the link to the Mac, on a phone, so a picture the copy does not have yet can be fetched when it is shown.
-pub fn link(brain: Arc<Brain>) {
-    let _ = LINK.set(brain);
-}
-
 /// The upload `path` (under `uploads/`) fetched from the Mac and kept in `into`, for a picture the copy does not
 /// have yet: one a conversation made after the uploads were last copied (the agent's screenshots, a picture a tool
 /// read), which showed as an empty frame. Blocks: the window's images load off the main thread.
-pub fn upload(into: &Path, path: &str) -> Option<Vec<u8>> {
-    let brain = LINK.get()?;
+pub fn upload(brain: &Brain, into: &Path, path: &str) -> Option<Vec<u8>> {
     let file = within(into, path).ok()?;
     let content = block_on(brain.call("remote.file", json!({ "root": "uploads", "path": path }))).ok()?;
     let bytes = base64::engine::general_purpose::STANDARD.decode(content.as_str()?).ok()?;
@@ -76,10 +66,6 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
     }
 }
 
-/// How many of the app's files the copy being brought up to date has fetched, and of how many.
-pub static FETCHED: AtomicUsize = AtomicUsize::new(0);
-pub static WANTED: AtomicUsize = AtomicUsize::new(0);
-
 /// Brings `into` up to date with the Mac's `root` ("live" or "uploads"). Returns how many files were fetched.
 pub async fn mirror(brain: Arc<Brain>, root: &'static str, into: PathBuf) -> anyhow::Result<usize> {
     let app = root == "live";
@@ -96,8 +82,8 @@ pub async fn mirror(brain: Arc<Brain>, root: &'static str, into: PathBuf) -> any
     let wanted: Vec<&(String, u64, u64)> =
         remote.iter().filter(|(path, size, stamp)| !same(manifest.get(path), *size, *stamp) || !into.join(path).is_file()).collect();
     if app {
-        FETCHED.store(0, Ordering::Relaxed);
-        WANTED.store(wanted.len(), Ordering::Relaxed);
+        brain.fetched.store(0, Ordering::Relaxed);
+        brain.wanted.store(wanted.len(), Ordering::Relaxed);
     }
     let write = |file: &Path, bytes: &[u8]| -> anyhow::Result<()> {
         if let Some(parent) = file.parent() {
@@ -113,7 +99,7 @@ pub async fn mirror(brain: Arc<Brain>, root: &'static str, into: PathBuf) -> any
             let content = call.await.map_err(|error| anyhow!("{path}: {error}"))?;
             let bytes = base64::engine::general_purpose::STANDARD.decode(content.as_str().unwrap_or_default())?;
             if app {
-                FETCHED.fetch_add(1, Ordering::Relaxed);
+                brain.fetched.fetch_add(1, Ordering::Relaxed);
                 fetched.push((file, bytes, path.clone(), (*size, *time)));
             } else {
                 write(&file, &bytes)?;

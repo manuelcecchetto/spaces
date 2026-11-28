@@ -19,7 +19,7 @@ import { frame, mono, radius, space, tone, type } from "./theme.js";
 import { phone } from "host";
 import { COLUMN } from "./layout.js";
 import { stepDrawing, toolOf } from "./steps.js";
-import { MENU_BUTTON, attachments, fieldInset, backLink, icon, pressed, sheetFoot } from "./ui.js";
+import { MENU_BUTTON, attachments, fieldInset, backLink, icon, keys, pressed, sheetFoot } from "./ui.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {ReturnType<typeof tone>} Colors */
@@ -1059,7 +1059,7 @@ export default class Chat extends View {
             .hover((style) => style.bg(colors.raised).text_color(colors.fg))
             .active(pressed)
             .disabled(this.undoing)
-            .tooltip("Take back what this changed  ⌥⌘Z")
+            .tooltip(`Take back what this changed  ${keys("⌥⌘Z")}`)
             .on_click((_event, cx) => {
               this.undoing = true;
               cx.notify();

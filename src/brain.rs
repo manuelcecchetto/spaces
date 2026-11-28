@@ -67,19 +67,37 @@ pub struct Brain {
     forgotten: std::sync::atomic::AtomicBool,
     /// The last of each `KEPT` request, sent again to a brain started after the first (`supervised`).
     kept: Mutex<HashMap<&'static str, Value>>,
+    /// The brain of another computer, reached over a pairing (`paired`), not this computer's own.
+    away: bool,
+    /// The connection to that computer while there is one, so a new pairing can end it (`drop_link`).
+    link: Mutex<Option<std::net::TcpStream>>,
+    /// Its pairing was forgotten (`close`): the connection ends and is not made again.
+    closed: std::sync::atomic::AtomicBool,
+    /// The port of this computer's server for that computer's pages, once one was asked for (`pages_proxy.rs`).
+    pub proxy: std::sync::OnceLock<u16>,
+    /// How many of the app's files the copy being brought up to date has fetched, and of how many (`mirror.rs`).
+    pub fetched: std::sync::atomic::AtomicUsize,
+    pub wanted: std::sync::atomic::AtomicUsize,
+    /// This computer's own brain: the home it runs on, and whether it was started (`wake`).
+    home: Option<PathBuf>,
+    awake: std::sync::atomic::AtomicBool,
 }
 
 /// What the window tells the brain once and the brain keeps: a new brain is told again.
 const KEPT: [&str; 2] = ["host.window", "host.notifier"];
 
 /// What the installed app carries beside its program: the bundle's `Contents/Resources` on a Mac
-/// (`scripts/bundle.sh`), the folder of `Spaces.exe` on Windows (`scripts/windows/package.ps1`), when it holds the
+/// (`scripts/bundle.sh`), the folder of `Spaces.exe` on Windows (`scripts/windows/package.ps1`) or of `spaces` on Linux
+/// (`scripts/linux/package.sh`), when it holds the
 /// brain. A binary run from `target/` has none, and uses the repository and the `node` on the PATH.
 pub fn resources() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     #[cfg(windows)]
     let resources = exe.parent()?.to_path_buf();
-    #[cfg(not(windows))]
+    // On Linux the installed folder holds the program beside its brain, as on Windows (`scripts/linux/package.sh`).
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    let resources = exe.canonicalize().ok()?.parent()?.to_path_buf();
+    #[cfg(target_vendor = "apple")]
     let resources = exe.canonicalize().ok()?.parent().filter(|dir| dir.ends_with("Contents/MacOS"))?.parent()?.join("Resources");
     resources.join("brain").is_dir().then_some(resources)
 }
@@ -109,49 +127,79 @@ fn node() -> std::ffi::OsString {
 }
 
 impl Brain {
-    /// Starts the brain on the state in `home`, or reaches the one already serving `SPACES_BRAIN_SOCK`: a phone runs
-    /// no brain of its own and is a window of the Mac's.
-    pub fn spawn(home: &Path) -> anyhow::Result<Arc<Self>> {
-        #[cfg(unix)]
-        if let Some(path) = std::env::var_os("SPACES_BRAIN_SOCK") {
-            let stream = std::os::unix::net::UnixStream::connect(&path)
-                .map_err(|error| anyhow::anyhow!("could not reach the brain at {path:?}: {error}"))?;
-            let reader = stream.try_clone()?;
-            return Self::over(Box::new(stream), Box::new(reader), None);
+    fn new(link: Link, child: Option<Child>, away: bool) -> Self {
+        Self {
+            stdin: Mutex::new(link),
+            pending: Arc::default(),
+            next: AtomicU64::new(1),
+            child: Mutex::new(child),
+            forgotten: false.into(),
+            kept: Mutex::default(),
+            away,
+            link: Mutex::new(None),
+            closed: false.into(),
+            proxy: std::sync::OnceLock::new(),
+            fetched: 0.into(),
+            wanted: 0.into(),
+            home: None,
+            awake: false.into(),
         }
-        // A phone, or a desktop installed as a window of another computer, reaches the brain it was paired with
-        // (`remote.rs`), once it is.
-        if crate::remote() {
-            // A desktop window of another computer holds its home as a window with its own brain does: two of them
-            // would mirror that computer's app into the same files.
-            if crate::DESKTOP {
-                match crate::home_lock::hold(home) {
-                    Ok(Some(lock)) => std::mem::forget(lock),
-                    Ok(None) => anyhow::bail!("Spaces is already open on {}", home.display()),
-                    Err(error) => eprintln!("could not lock {}: {error}; going on without", home.display()),
+    }
+
+    /// This computer's own brain on the state in `home`, not started yet: requests wait until `wake` starts it. A
+    /// window that opens on another computer's Spaces starts its own only when its own Spaces was used before, or
+    /// when the person first shows it (`sides.rs`).
+    pub fn own(home: &Path) -> Arc<Self> {
+        let mut brain = Self::new(Link::Waiting(Vec::new()), None, false);
+        brain.home = Some(home.to_owned());
+        Arc::new(brain)
+    }
+
+    /// Starts the own brain, once, or reaches the one already serving `SPACES_BRAIN_SOCK`. The home is held by the
+    /// window before (`kernel::run`, `home_lock.rs`). What was asked while it slept is sent to it.
+    pub fn wake(self: &Arc<Self>) -> anyhow::Result<()> {
+        let Some(home) = self.home.clone() else { return Ok(()) };
+        if self.awake.swap(true, Ordering::Relaxed) {
+            return Ok(());
+        }
+        #[cfg(unix)]
+        {
+            // A scratch window on a brain already running; or a brain an older Spaces left running on this home
+            // while its window showed another computer's (it switched by starting a second app): this window takes it
+            // up over its socket instead of starting a second one, and holds it.
+            let asked = std::env::var_os("SPACES_BRAIN_SOCK").map(PathBuf::from);
+            let stayed = asked.is_none();
+            let path = asked.clone().unwrap_or_else(|| home.join("brain.sock"));
+            match std::os::unix::net::UnixStream::connect(&path) {
+                Ok(stream) => {
+                    let reader = stream.try_clone()?;
+                    self.attach(Box::new(stream));
+                    self.over(Box::new(reader))?;
+                    if stayed {
+                        drop(self.call("brain.hold", json!({ "pid": std::process::id() })));
+                        eprintln!("took up the brain that stayed on {}", home.display());
+                    }
+                    return Ok(());
                 }
+                Err(error) if asked.is_some() => anyhow::bail!("could not reach the brain at {path:?}: {error}"),
+                Err(_) => {}
             }
-            return Ok(Self::remote(home.join("pairing.json")));
         }
-        // One window and brain per home (`home_lock.rs`): this one leaves a home another window already runs.
-        match crate::home_lock::hold(home) {
-            // Held for as long as the program runs; the system lets it go when it ends.
-            Ok(Some(lock)) => std::mem::forget(lock),
-            Ok(None) => anyhow::bail!("Spaces is already open on {}", home.display()),
-            Err(error) => eprintln!("could not lock {}: {error}; going on without", home.display()),
+        let (child, stdin, stdout) = start(&home)?;
+        self.attach(Box::new(stdin));
+        *self.child.lock().unwrap() = Some(child);
+        self.supervised(home, stdout);
+        Ok(())
+    }
+
+    /// Requests go to `stdin` from now on, after what was asked while there was nowhere to send it.
+    fn attach(&self, mut stdin: Box<dyn Write + Send>) {
+        let mut link = self.stdin.lock().unwrap();
+        if let Link::Waiting(buffer) = &*link {
+            let _ = stdin.write_all(buffer);
         }
-        // This home's brain stayed while the window showed another computer's Spaces (`kernel::switch_to`): this
-        // window takes it up again over its socket instead of starting a second one, and holds it.
-        #[cfg(unix)]
-        if let Ok(stream) = std::os::unix::net::UnixStream::connect(home.join("brain.sock")) {
-            let reader = stream.try_clone()?;
-            let brain = Self::over(Box::new(stream), Box::new(reader), None)?;
-            drop(brain.call("brain.hold", json!({ "pid": std::process::id() })));
-            eprintln!("took up the brain that stayed on {}", home.display());
-            return Ok(brain);
-        }
-        let (child, stdin, stdout) = start(home)?;
-        Ok(Self::supervised(home.to_owned(), child, stdin, stdout))
+        let _ = stdin.flush();
+        *link = Link::Up(stdin);
     }
 
     /// The brain this window started, started again when it ends while the window still runs: after a storage error
@@ -159,17 +207,9 @@ impl Brain {
     /// the ones waiting for an answer fail, and the views follow their topics again (`seed/lib/brain.js`). A brain
     /// that keeps ending is left stopped after `RESTARTS` starts within `RESTART_WINDOW`, and one that found another
     /// brain on its home (`ANOTHER`) is not started again.
-    fn supervised(home: PathBuf, child: Child, stdin: std::process::ChildStdin, stdout: std::process::ChildStdout) -> Arc<Self> {
-        let pending: Pending = Arc::default();
-        let brain = Arc::new(Self {
-            stdin: Mutex::new(Link::Up(Box::new(stdin))),
-            pending: pending.clone(),
-            next: AtomicU64::new(1),
-            child: Mutex::new(Some(child)),
-            forgotten: false.into(),
-            kept: Mutex::default(),
-        });
-        let weak = Arc::downgrade(&brain);
+    fn supervised(self: &Arc<Self>, home: PathBuf, stdout: std::process::ChildStdout) {
+        let pending = self.pending.clone();
+        let weak = Arc::downgrade(self);
         let spawned = std::thread::Builder::new().name("brain-replies".into()).spawn(move || {
             let mut stdout = stdout;
             let mut starts: Vec<std::time::Instant> = Vec::new();
@@ -242,31 +282,21 @@ impl Brain {
         if let Err(error) = spawned {
             eprintln!("could not follow the brain: {error}");
         }
-        brain
     }
 
-    /// Speaks to the brain over a pair of streams: a child's stdio, or a socket.
-    fn over(stdin: Box<dyn Write + Send>, stdout: Box<dyn std::io::Read + Send>, child: Option<Child>) -> anyhow::Result<Arc<Self>> {
-        let pending: Pending = Arc::default();
-        let replies = pending.clone();
-        let brain = Arc::new(Self {
-            stdin: Mutex::new(Link::Up(stdin)),
-            pending,
-            next: AtomicU64::new(1),
-            child: Mutex::new(child),
-            forgotten: false.into(),
-            kept: Mutex::default(),
-        });
-        let weak = Arc::downgrade(&brain);
+    /// Reads the answers of a brain reached over a socket, which is not this window's to start again.
+    #[cfg(unix)]
+    fn over(self: &Arc<Self>, stdout: Box<dyn std::io::Read + Send>) -> anyhow::Result<()> {
+        let replies = self.pending.clone();
+        let weak = Arc::downgrade(self);
         std::thread::Builder::new().name("brain-replies".into()).spawn(move || {
             read_replies(stdout, &replies, &|_| {});
-            // A brain reached over a socket is not this window's to start again.
             if let Some(brain) = weak.upgrade() {
                 *brain.stdin.lock().unwrap() = Link::Down;
             }
             replies.lock().unwrap().clear();
         })?;
-        Ok(brain)
+        Ok(())
     }
 
     /// A phone's brain, on the Mac it was paired with: reached in the background, so the window opens at once (iOS
@@ -278,31 +308,41 @@ impl Brain {
     /// a phone follows the Mac to a new address. A Mac that answers twice in a row that it does not know this phone forgot it: the pairing is
     /// set aside (`pairing.forgotten.json`) and the window asks for a new one. Twice, so a Mac that went away in the
     /// middle of an answer does not undo a pairing.
-    fn remote(pairing: PathBuf) -> Arc<Self> {
-        let pending: Pending = Arc::default();
-        let brain = Arc::new(Self {
-            stdin: Mutex::new(Link::Waiting(Vec::new())),
-            pending: pending.clone(),
-            next: AtomicU64::new(1),
-            child: Mutex::new(None),
-            forgotten: false.into(),
-            kept: Mutex::default(),
-        });
+    ///
+    /// A window keeps one of these for each computer it is paired with (`sides.rs`), connected whether or not it is
+    /// the one shown. `close` ends it for good, when its pairing is forgotten.
+    pub fn paired(pairing: PathBuf) -> Arc<Self> {
+        let brain = Arc::new(Self::new(Link::Waiting(Vec::new()), None, true));
+        let pending = brain.pending.clone();
         let weak = Arc::downgrade(&brain);
         let spawned = std::thread::Builder::new().name("brain-link".into()).spawn(move || {
             let mut failures = 0u32;
             let mut refusals = 0u32;
+            // Whether the pairing was forgotten: no brain answers again (`Link::Down`), and this thread ends.
+            let closed = || match weak.upgrade() {
+                Some(brain) if brain.closed() => {
+                    *brain.stdin.lock().unwrap() = Link::Down;
+                    brain.pending.lock().unwrap().clear();
+                    true
+                }
+                Some(_) => false,
+                None => true,
+            };
             loop {
+                if closed() {
+                    return;
+                }
                 let Ok(paired) = crate::remote::Pairing::read(&pairing) else {
-                    if weak.strong_count() == 0 {
-                        return;
-                    }
                     std::thread::sleep(std::time::Duration::from_millis(500));
                     continue;
                 };
                 match crate::remote::connect(&paired) {
-                    Ok((mut sealed, opened)) => {
+                    Ok((mut sealed, opened, stream)) => {
                         let Some(brain) = weak.upgrade() else { return };
+                        *brain.link.lock().unwrap() = stream;
+                        if brain.closed() {
+                            continue;
+                        }
                         {
                             let mut link = brain.stdin.lock().unwrap();
                             if let Link::Waiting(buffer) = &*link
@@ -314,7 +354,7 @@ impl Brain {
                         }
                         brain.forgotten.store(false, Ordering::Relaxed);
                         drop(brain);
-                        crate::log::step("connected to the Mac");
+                        crate::log::step("connected to a paired computer");
                         failures = 0;
                         refusals = 0;
                         read_replies(Box::new(opened), &pending, &|message| crate::remote::moved(&pairing, &paired.id, message));
@@ -344,9 +384,6 @@ impl Brain {
                         }
                         failures += 1;
                     }
-                }
-                if weak.strong_count() == 0 {
-                    return;
                 }
                 // A Mac that wakes or a network that comes back is found within two seconds.
                 std::thread::sleep(std::time::Duration::from_secs(failures.clamp(1, 2) as u64));
@@ -381,9 +418,39 @@ impl Brain {
         }
     }
 
-    /// Lets the brain this window started outlive it: it is not stopped when the window ends (`kernel::switch_to`).
-    pub fn release(&self) {
-        drop(self.child.lock().unwrap().take());
+    /// The brain of another computer, not this one's own: that computer answers the agent's pictures and its
+    /// notifications, and its files are not this computer's.
+    pub fn away(&self) -> bool {
+        self.away
+    }
+
+    /// Whether requests reach a brain now: a paired computer's that is connected, or this computer's while it runs.
+    pub fn connected(&self) -> bool {
+        matches!(*self.stdin.lock().unwrap(), Link::Up(_))
+    }
+
+    /// Ends the connection to the paired computer, if there is one: it is made again at once, reading the pairing
+    /// anew. After a new pairing, and when a phone comes back from sleep with a connection that may have died.
+    pub fn drop_link(&self) {
+        crate::remote::hang_up(&self.link);
+    }
+
+    /// Ends the connection for good: the pairing was forgotten. Every call waiting fails, and `gone` is true.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Relaxed);
+        self.drop_link();
+        *self.stdin.lock().unwrap() = Link::Down;
+        self.pending.lock().unwrap().clear();
+    }
+
+    /// Whether a brain is there to ask: this computer's own once it was started (`wake`), a paired one always (what
+    /// is asked while it is out of reach waits for it).
+    pub fn awake(&self) -> bool {
+        self.home.is_none() || self.awake.load(Ordering::Relaxed)
+    }
+
+    pub fn closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
     }
 
     /// A phone's Mac does not know this phone any more, until it is paired again.

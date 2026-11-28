@@ -30,6 +30,9 @@ use serde_json::Value;
 use crate::brain::Brain;
 
 pub fn follow_input(brain: Arc<Brain>, window: &mut Window, cx: &mut App) {
+    // Two computers on one Mac are tried with `{ "window": "client" | "host" }`: the first is played only by the window
+    // that reached this brain over a pairing, the second only by the brain's own.
+    let away = brain.away();
     window
         .spawn(cx, async move |cx| {
             // What the topic holds now was played by an earlier window.
@@ -42,6 +45,11 @@ pub fn follow_input(brain: Arc<Brain>, window: &mut Window, cx: &mut App) {
                 if next.again {
                     continue;
                 }
+                match next.value["window"].as_str() {
+                    Some("client") if !away => continue,
+                    Some("host") if away => continue,
+                    _ => {}
+                }
                 if cx.update(|window, cx| play(&next.value, window, cx)).is_err() {
                     return;
                 }
@@ -52,11 +60,6 @@ pub fn follow_input(brain: Arc<Brain>, window: &mut Window, cx: &mut App) {
 
 /// Plays one input into `window`, as the platform would. The agent's look plays its steps into a stage with it.
 pub fn play(event: &Value, window: &mut Window, cx: &mut App) {
-    match event["window"].as_str() {
-        Some("client") if !crate::remote() => return,
-        Some("host") if crate::remote() => return,
-        _ => {}
-    }
     let number = |name: &str| event[name].as_f64().unwrap_or(0.) as f32;
     let position = point(px(number("x")), px(number("y")));
     let modifiers = Modifiers::default();
@@ -143,6 +146,11 @@ pub fn play(event: &Value, window: &mut Window, cx: &mut App) {
         // focus stays where it was (`handle_keyboard_dismiss_touch` in gpui-ios), which a played touch does not do.
         "dismiss-keyboard" => window.dismiss_virtual_keyboard(),
         "paste" => paste(event["text"].as_str().unwrap_or_default()),
+        // A `spaces://` link as the system would open it: a pairing is kept without the question (a system dialog,
+        // which input cannot answer), any other goes to the app.
+        "link" => crate::links::opened(event["url"].as_str().unwrap_or_default(), "system", |pairing| {
+            crate::sides::ask(crate::sides::Ask::Connect(pairing, false))
+        }),
         "key" => {
             let keys = event["keystroke"].as_str().unwrap_or_default();
             match Keystroke::parse_with_os(keys, cx.platform_info().os) {

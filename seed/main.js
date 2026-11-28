@@ -23,7 +23,7 @@ import Question from "./question.js";
 import { knowSpaces } from "./answer.js";
 import Settings, { SECTIONS, sectionOf, spaceSection } from "./settings.js";
 import { app, chats, commands, data, follow, local, updates, writtenHere } from "./lib/brain.js";
-import { away, emit, on } from "./lib/bus.js";
+import { away, computers, emit, on } from "./lib/bus.js";
 import { route } from "./lib/links.js";
 import { ago, period } from "./lib/format.js";
 import { REFRESH_PULL, RefreshPull } from "./lib/pull-refresh.js";
@@ -33,7 +33,7 @@ import { call } from "brain";
 import { looks } from "./lib/page.js";
 import { arrived, enter, hold, motion, moving, restage } from "./motion.js";
 import { depth, frame, installTheme, radius, space, tone, type, wear } from "./theme.js";
-import { MENU_BUTTON, Pan, afloat, ROW, sheetFoot, backLink, dialog, dialogActions, dialogButton, icon, iconButton, menu, freshness, menuItem, menuLabel, navLabel, navRow, pressed, rule, setFresh, setSheet, setWayBack, shortcut, solid } from "./ui.js";
+import { MENU_BUTTON, Pan, afloat, ROW, sheetFoot, backLink, dialog, dialogActions, dialogButton, icon, iconButton, menu, freshness, menuItem, menuLabel, navLabel, navRow, pressed, rule, setFresh, setSheet, setWayBack, keys, shortcut, solid } from "./ui.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /**
@@ -64,11 +64,12 @@ const HELD = 0;
 /** How far in from the screen's left edge a pan that pulls the drawer out starts, in points. */
 const EDGE = 28;
 /**
- * Windows draws its own title bar above the window's content, with its buttons on the right, so there are no traffic
+ * Windows and Linux draw their own title bar above the window's content, with its buttons, so there are no traffic
  * lights to keep clear of and nothing to drag the window by in the content: a drag area there is a caption to the
- * system, which takes the clicks of what lies over it (`window_control_area`), the sidebar's button among them.
+ * system, which takes the clicks of what lies over it (`window_control_area`), the sidebar's button among them. Only a
+ * Mac's window is drawn under a see-through title bar.
  */
-const WINDOWS = platform() === "windows";
+const WINDOWS = platform() !== "macos";
 /** Where the traffic lights end: the sidebar's button stands after them. */
 const LIGHTS = WINDOWS ? 12 : 80;
 /** The glass left around the sheet. */
@@ -239,10 +240,8 @@ export default class Window extends View {
     this.unread = new Set();
     /** The conversation whose menu is open. @type {number | undefined} */
     this.menuFor = undefined;
-    /** Whether the menu of the Spaces this window shows (`switcher`) is open, and the side it switches to. */
+    /** Whether the menu of the Spaces this window shows (`switcher`) is open. */
     this.sidesOpen = false;
-    /** @type {string | undefined} */
-    this.switching = undefined;
     /** The space whose menu is open, from a right click on its row. @type {string | undefined} */
     this.spaceMenu = undefined;
     /** The press on "Hold to delete" under way: which space, and which press. @type {{ space: string, n: number } | undefined} */
@@ -332,6 +331,8 @@ export default class Window extends View {
       for (const model of value?.models ?? []) if (!seen.has(model.provider)) seen.set(model.provider, model.providerName ?? model.provider);
       this.accounts = [...seen].map(([id, name]) => ({ id, name }));
     });
+    // A computer was paired or forgotten: the switcher's list is read again.
+    on(cx, "computers", () => undefined);
     on(cx, "onboarding", (what, cx) => (what === "close" ? this.unintroduce(cx) : this.introduce(cx)));
     /** Why a new version of the app is waiting, while one is: Settings › General says so, and its rows carry a dot. @type {string | null} */
     this.behind = null;
@@ -1397,8 +1398,7 @@ export default class Window extends View {
             .when(current?.notch !== "top-left" && current?.notch !== "top-right", (el) => el.justify_center())
             .child(this.notch),
         ),
-      )
-      .when(this.switching !== undefined, (el) => el.child(this.switchingCover(cx)));
+      );
   }
 
   /**
@@ -1683,7 +1683,7 @@ export default class Window extends View {
       .gap(2)
       .child(
         iconButton("toggle-sidebar", "panel-left", (_event, cx) => this.toggle(cx), cx).tooltip(
-          this.rail ? "Show the sidebar  ⌘B" : "Hide the sidebar  ⌘B",
+          this.rail ? `Show the sidebar  ${keys("⌘B")}` : `Hide the sidebar  ${keys("⌘B")}`,
         ),
       );
   }
@@ -2670,26 +2670,18 @@ export default class Window extends View {
   }
 
   /**
-   * Which Spaces the window shows, when this computer was connected to another one's (Settings › Devices): this
-   * Mac's own, or the other's, picked from a menu at the top of the sidebar. Switching starts the window again on
-   * the other side; this Mac's own Spaces keeps running meanwhile (its updaters, phone and agents), so nothing of it
-   * stops while the window shows the other. Nothing is drawn while there is no other side.
+   * Which Spaces the window shows, when this device knows more than one (Settings › Devices): this computer's own,
+   * or any computer it is paired with, picked from a menu at the top of the sidebar. The window swaps in place: the
+   * other Spaces loads behind this one and takes the window once it has drawn, where it was left (`host.show`). This
+   * computer's own Spaces keeps running whatever the window shows. Nothing is drawn while there is only one.
    * @param {boolean} rail @param {Context} cx
    */
   switcher(rail, cx) {
-    const sides = typeof host.sides === "function" ? host.sides() : null;
-    if (sides === null || sides.there === null) return div();
+    const all = computers();
+    if (all === null || all.list.length < 2) return div();
     const colors = tone(cx);
-    const there = sides.there;
-    const showing = sides.showing === "there" ? there : "This Mac";
-    const pick = (/** @type {"here" | "there"} */ side) => (/** @type {unknown} */ _event, /** @type {Context} */ cx) => {
-      this.sidesOpen = false;
-      if (side !== sides.showing) {
-        this.switching = side === "there" ? there : "This Mac";
-        host.switchTo(side);
-      }
-      cx.notify();
-    };
+    const shown = all.list.find((one) => one.id === all.showing);
+    const glyph = (/** @type {{ kind: string }} */ one) => (one.kind === "here" ? "laptop" : "monitor-smartphone");
     return Popover.new("sides-menu")
       .open(this.sidesOpen)
       .on_open_change((open, cx) => {
@@ -2699,48 +2691,34 @@ export default class Window extends View {
       .anchor("top_left")
       .trigger(
         navRow(
-          {
-            id: "sides",
-            glyph: sides.showing === "there" ? "monitor-smartphone" : "laptop",
-            label: this.switching !== undefined ? `Switching to ${this.switching}…` : showing,
-            rail,
-            trailing: this.switching !== undefined ? Spinner.new().size("xsmall").color(colors.muted) : icon("chevrons-up-down", 14).text_color(colors.faint),
-            onClick: () => undefined,
-          },
+          { id: "sides", glyph: glyph(shown ?? all.list[0]), label: shown?.name ?? "Spaces", rail, trailing: icon("chevrons-up-down", 14).text_color(colors.faint), onClick: () => undefined },
           cx,
         ),
       )
       .content(
         menu(cx, { id: "sides", open: this.sidesOpen })
-          .w(220)
+          .w(240)
           .mt(space.xs)
           .child(menuLabel("Show the Spaces of", cx))
-          .child(menuItem({ id: "side-here", glyph: "laptop", label: "This Mac", chosen: sides.showing === "here", onClick: pick("here") }, cx))
-          .child(menuItem({ id: "side-there", glyph: "monitor-smartphone", label: there, chosen: sides.showing === "there", onClick: pick("there") }, cx)),
-      );
-  }
-
-  /** While the window switches to the other Spaces: the whole window says so, until it starts again there. @param {Context} cx */
-  switchingCover(cx) {
-    const colors = tone(cx);
-    return v_flex()
-      .absolute()
-      .top_0()
-      .left_0()
-      .size_full()
-      .items_center()
-      .justify_center()
-      .gap(space.md)
-      // Opaque: the window's tint is see-through, and what it covers would show through it.
-      .bg(colors.menu)
-      .map(solid)
-      .child(Spinner.new().color(colors.muted))
-      .child(div().text_size(type.body).text_color(colors.fg).child(`Switching to ${this.switching}…`))
-      .child(
-        div()
-          .text_size(type.ui)
-          .text_color(colors.muted)
-          .child(this.switching === "This Mac" ? "Your own spaces, as you left them." : "Your own spaces keep running here meanwhile."),
+          .children(
+            all.list.map((one, index) =>
+              menuItem(
+                {
+                  id: `side-${index}`,
+                  glyph: glyph(one),
+                  // One that does not answer now says so: picking it shows what it needs.
+                  label: one.connected || one.kind === "here" ? one.name : `${one.name} (not reachable)`,
+                  chosen: one.id === all.showing,
+                  onClick: (_event, cx) => {
+                    this.sidesOpen = false;
+                    if (one.id !== all.showing) all.show(one.id);
+                    cx.notify();
+                  },
+                },
+                cx,
+              ),
+            ),
+          ),
       );
   }
 

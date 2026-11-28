@@ -5,10 +5,13 @@
 //! through `cx.theme()`, and the native controls (text editing, markdown, charts) draw from them too.
 
 use gpui_kit::component::{Theme, ThemeMode, ThemeToken};
-use gpui_kit::{App, Global, Hsla, Rgba, Window, WindowAppearance};
+use std::sync::Arc;
+
+use gpui_kit::{App, Hsla, Rgba, Window, WindowAppearance};
 use gpui_shell::{HostError, HostModule, HostValue};
 
 use crate::module::to_json;
+use crate::sides::Side;
 
 const DECLARATIONS: &str = r#"
     /** One appearance's semantic tokens. Colours are `#rrggbb` or `#rrggbbaa`. Anything left out keeps its default. */
@@ -160,10 +163,28 @@ const DECLARATIONS: &str = r#"
      */
     export function sides(): { showing: "here" | "there"; there: string | null } | null;
     /**
-     * Shows the other side in this window, starting it again there. This computer's own Spaces keeps running while
-     * the window shows the other one.
+     * Shows the other side in this window, in place. This computer's own Spaces keeps running while the window shows
+     * another one. With several computers paired, "there" is the first; `show(id)` names one.
      */
     export function switchTo(side: "here" | "there"): void;
+    /**
+     * Every Spaces this window can show: this computer's own (`kind` "here", on a desktop) and each computer it is
+     * paired with ("there"), by the name its link gave. `showing` is the id of the one this copy of the app is of.
+     * `connected` says whether that computer answers now; `paired` is false for one that forgot this device.
+     */
+    export function spaces(): {
+      showing: string;
+      list: { id: string; name: string; kind: "here" | "there"; connected: boolean; paired: boolean }[];
+    };
+    /**
+     * Shows another of `spaces()` in this window, in place: its app loads behind what is shown and takes the window
+     * once it has drawn, where the person left it. Nothing restarts.
+     */
+    export function show(id: string): void;
+    /** Forgets a paired computer of `spaces()`: its connection ends and the copy of its app goes. */
+    export function forget(id: string): void;
+    /** On a phone, opens the camera to read another computer's code (Settings › Devices there) and pairs with it. */
+    export function scanPairing(): void;
 "#;
 
 /// The app's tokens for each appearance, as the `{ "tokens": … }` documents the theme reads, and the colour behind
@@ -176,7 +197,32 @@ struct Palettes {
     dark_selection: Option<Hsla>,
 }
 
-impl Global for Palettes {}
+thread_local! {
+    /// What each Spaces the window can show asked for, by its side's id ("" for a run with no sides, a check): the
+    /// window wears the tokens of the one in sight, and keeps the others' for when they are (`shown_changed`).
+    static PALETTES: std::cell::RefCell<std::collections::HashMap<String, Palettes>> = Default::default();
+    /// The backdrop each side asked for last, the same way.
+    static BACKDROPS: std::cell::RefCell<std::collections::HashMap<String, (Option<String>, Option<String>, Option<crate::backdrop::Area>)>> = Default::default();
+}
+
+/// The id a side's tokens and backdrop are kept under.
+fn key(side: &Option<Arc<Side>>) -> String {
+    side.as_ref().map(|side| side.id.clone()).unwrap_or_default()
+}
+
+/// Whether what a copy of this side asks of the window applies now: it is the one in sight, or there are no sides.
+fn in_sight(side: &Option<Arc<Side>>) -> bool {
+    side.as_ref().is_none_or(|side| side.shown() || crate::sides::shown().is_none())
+}
+
+/// The window shows another side: it wears that side's tokens and backdrop, and every view is drawn again.
+pub fn shown_changed(cx: &mut App) {
+    apply(cx);
+    gpui_shell::repaint_scripts(cx);
+    let id = key(&crate::sides::shown());
+    let (url, retheme, area) = BACKDROPS.with_borrow(|kept| kept.get(&id).cloned()).unwrap_or_default();
+    crate::backdrop::set(url, retheme, area, cx);
+}
 
 fn document(palettes: &HostValue, appearance: &str) -> Option<String> {
     let tokens = to_json(palettes.get(appearance)?);
@@ -198,9 +244,14 @@ pub fn apply(cx: &mut App) {
     // A phone's clock and battery stand on the app: light on the dark appearance, dark on the light one.
     #[cfg(target_os = "ios")]
     gpui_ios::ios::set_status_bar_style(if dark { gpui_ios::StatusBarContentStyle::Light } else { gpui_ios::StatusBarContentStyle::Dark });
-    let Some(palettes) = cx.try_global::<Palettes>() else { return };
-    let Some(document) = (if dark { palettes.dark.clone() } else { palettes.light.clone() }) else { return };
-    let selection = if dark { palettes.dark_selection } else { palettes.light_selection };
+    let id = key(&crate::sides::shown());
+    let Some((document, selection)) = PALETTES.with_borrow(|kept| {
+        let palettes = kept.get(&id)?;
+        let document = if dark { palettes.dark.clone() } else { palettes.light.clone() }?;
+        Some((document, if dark { palettes.dark_selection } else { palettes.light_selection }))
+    }) else {
+        return;
+    };
     Theme::update(cx, |theme| {
         if let Err(error) = theme.apply_semantic_config_str(&document) {
             tracing::error!(target: "gpui_kit::shell::script", "host.theme was given tokens it cannot read: {error}");
@@ -213,9 +264,17 @@ pub fn apply(cx: &mut App) {
 }
 
 pub fn export() {
-    let module = HostModule::new("host")
+    gpui_shell::export_module(module(None)).expect("`host` is not a reserved module name");
+}
+
+/// The module for one of the Spaces a window can show (`sides.rs`): what a copy of that side's app asks of the window
+/// (its theme, its backdrop) applies while it is the one in sight. `None` is a run with no sides, such as a check.
+pub fn module(side: Option<Arc<Side>>) -> HostModule {
+    let (theming, behind, whose, linked, sided, switching, leaving, listed) =
+        (side.clone(), side.clone(), side.clone(), side.clone(), side.clone(), side.clone(), side.clone(), side.clone());
+    HostModule::new("host")
         .declarations(DECLARATIONS)
-        .function("theme", |arguments| {
+        .function("theme", move |arguments| {
             let palettes = arguments.value(0)?;
             let next = Palettes {
                 light: document(palettes, "light"),
@@ -223,8 +282,12 @@ pub fn export() {
                 light_selection: selection(palettes, "light"),
                 dark_selection: selection(palettes, "dark"),
             };
+            PALETTES.with_borrow_mut(|kept| kept.insert(key(&theming), next));
+            // A copy loading behind another side's keeps its tokens for when it takes the window.
+            if !in_sight(&theming) {
+                return Ok(HostValue::Null);
+            }
             gpui_shell::with_current_app(|cx| {
-                cx.set_global(next);
                 apply(cx);
                 // A space's look can differ from the last only in colours the scripts keep (`window`, `pane`), which
                 // no native token carries, so the views are told to draw again regardless.
@@ -233,7 +296,7 @@ pub fn export() {
             .ok_or_else(|| HostError::new("host.theme must be called from a script"))?;
             Ok(HostValue::Null)
         })
-        .function("backdrop", |arguments| {
+        .function("backdrop", move |arguments| {
             let url = to_json(arguments.value(0)?);
             let url = match url {
                 serde_json::Value::Null => None,
@@ -245,6 +308,10 @@ pub fn export() {
                 let side = |name: &str| area[name].as_f64().unwrap_or(0.).max(0.);
                 crate::backdrop::Area { left: side("left"), top: side("top"), right: side("right"), bottom: side("bottom"), radius: side("radius") }
             });
+            BACKDROPS.with_borrow_mut(|kept| kept.insert(key(&behind), (url.clone(), retheme.clone(), area)));
+            if !in_sight(&behind) {
+                return Ok(HostValue::Null);
+            }
             gpui_shell::with_current_app(|cx| crate::backdrop::set(url, retheme, area, cx))
                 .ok_or_else(|| HostError::new("host.backdrop must be called from a script"))?;
             Ok(HostValue::Null)
@@ -315,7 +382,7 @@ pub fn export() {
             let chosen = crate::photos::menu(at, items).map_err(HostError::new)?;
             Ok(async move { Ok(chosen.recv().await.ok().flatten().map(HostValue::Str).unwrap_or(HostValue::Null)) })
         })
-        .function("away", |_| Ok(HostValue::Bool(crate::remote())))
+        .function("away", move |_| Ok(HostValue::Bool(whose.as_ref().map_or(!crate::DESKTOP, |side| !side.here))))
         .async_function("save", |arguments| {
             use base64::Engine as _;
             let name = arguments.string(0)?.to_owned();
@@ -392,17 +459,16 @@ pub fn export() {
                 ))
             })
         })
-        .function("connection", |_| {
-            if !crate::DESKTOP || !crate::remote() {
-                return Ok(HostValue::Null);
-            }
-            let name = crate::kernel::connected_to().map_or(HostValue::Null, HostValue::Str);
-            Ok(HostValue::Object(vec![("name".into(), name), ("version".into(), HostValue::Str(env!("CARGO_PKG_VERSION").into()))]))
+        .function("connection", move |_| {
+            let Some(side) = linked.as_ref().filter(|side| crate::DESKTOP && !side.here) else { return Ok(HostValue::Null) };
+            Ok(HostValue::Object(vec![
+                ("name".into(), HostValue::Str(side.name())),
+                ("version".into(), HostValue::Str(env!("CARGO_PKG_VERSION").into())),
+            ]))
         })
         .function("connectFromClipboard", |_| {
-            // After the script's turn: the question is a window of the system's, which may not open inside it.
-            gpui_shell::with_current_app(|cx| cx.defer(crate::kernel::connect_from_clipboard))
-                .ok_or_else(|| HostError::new("host.connectFromClipboard must be called from a script"))?;
+            // Answered after the script's turn (`Kernel::asked`): the question is a window of the system's.
+            crate::sides::ask(crate::sides::Ask::Clipboard);
             Ok(HostValue::Null)
         })
         .function("connect", |arguments| {
@@ -411,31 +477,61 @@ pub fn export() {
                 .as_str()
                 .and_then(|link| crate::remote::Pairing::from_link(link.trim()))
                 .ok_or_else(|| HostError::new("That is not a Spaces link. It starts with spaces://pair#. Copy it again on the other computer."))?;
-            gpui_shell::with_current_app(|cx| cx.defer(move |cx| crate::kernel::connect(pairing, false, cx)))
-                .ok_or_else(|| HostError::new("host.connect must be called from a script"))?;
+            crate::sides::ask(crate::sides::Ask::Connect(pairing, false));
             Ok(HostValue::Null)
         })
-        .function("sides", |_| {
-            let Some((there, name)) = crate::kernel::sides() else { return Ok(HostValue::Null) };
+        // The two-sided switcher of a copy of the app from before `spaces()`: this computer's own, and one other.
+        .function("sides", move |_| {
+            let Some(side) = sided.as_ref().filter(|_| crate::DESKTOP) else { return Ok(HostValue::Null) };
+            let there = if side.here { crate::sides::all().into_iter().find(|one| !one.here) } else { Some(side.clone()) };
             Ok(HostValue::Object(vec![
-                ("showing".into(), HostValue::Str(if there { "there" } else { "here" }.into())),
-                ("there".into(), name.map_or(HostValue::Null, HostValue::Str)),
+                ("showing".into(), HostValue::Str(if side.here { "here" } else { "there" }.into())),
+                ("there".into(), there.map_or(HostValue::Null, |there| HostValue::Str(there.name()))),
             ]))
         })
-        .function("switchTo", |arguments| {
-            let there = match to_json(arguments.value(0)?).as_str() {
-                Some("there") => true,
-                Some("here") => false,
+        .function("switchTo", move |arguments| {
+            let to = match to_json(arguments.value(0)?).as_str() {
+                Some("here") => crate::sides::here(),
+                Some("there") => switching.clone().filter(|side| !side.here).or_else(|| crate::sides::all().into_iter().find(|one| !one.here)),
                 _ => return Err(HostError::new("host.switchTo takes \"here\" or \"there\"")),
             };
-            let brain = crate::kernel::BRAIN.get().cloned().ok_or_else(|| HostError::new("no brain to switch from"))?;
-            gpui_shell::with_current_app(|cx| cx.defer(move |cx| crate::kernel::switch_to(there, brain, cx)))
-                .ok_or_else(|| HostError::new("host.switchTo must be called from a script"))?;
+            if let Some(to) = to {
+                crate::sides::ask(crate::sides::Ask::Show(to.id.clone()));
+            }
             Ok(HostValue::Null)
         })
-        .function("disconnect", |_| {
-            gpui_shell::with_current_app(|cx| cx.defer(crate::kernel::disconnect))
-                .ok_or_else(|| HostError::new("host.disconnect must be called from a script"))?;
+        .function("disconnect", move |_| {
+            if let Some(side) = leaving.as_ref().filter(|side| !side.here) {
+                crate::sides::ask(crate::sides::Ask::Forget(side.id.clone()));
+            }
+            Ok(HostValue::Null)
+        })
+        .function("spaces", move |_| {
+            let list = crate::sides::all()
+                .into_iter()
+                .map(|side| {
+                    HostValue::Object(vec![
+                        ("id".into(), HostValue::Str(side.id.clone())),
+                        ("name".into(), HostValue::Str(side.name())),
+                        ("kind".into(), HostValue::Str(if side.here { "here" } else { "there" }.into())),
+                        ("connected".into(), HostValue::Bool(side.brain.connected())),
+                        ("paired".into(), HostValue::Bool(side.paired())),
+                    ])
+                })
+                .collect();
+            let showing = listed.as_ref().map(|side| side.id.clone()).or_else(|| crate::sides::shown().map(|side| side.id.clone())).unwrap_or_default();
+            Ok(HostValue::Object(vec![("showing".into(), HostValue::Str(showing)), ("list".into(), HostValue::Array(list))]))
+        })
+        .function("show", |arguments| {
+            crate::sides::ask(crate::sides::Ask::Show(arguments.string(0)?.to_owned()));
+            Ok(HostValue::Null)
+        })
+        .function("forget", |arguments| {
+            crate::sides::ask(crate::sides::Ask::Forget(arguments.string(0)?.to_owned()));
+            Ok(HostValue::Null)
+        })
+        .function("scanPairing", |_| {
+            crate::sides::ask(crate::sides::Ask::Scan);
             Ok(HostValue::Null)
         })
         .function("phone", |_| {
@@ -454,8 +550,7 @@ pub fn export() {
                 ("cornerBottom".into(), HostValue::Number(corner_bottom.into())),
                 ("keyboard".into(), HostValue::Number(keyboard.into())),
             ]))
-        });
-    gpui_shell::export_module(module).expect("`host` is not a reserved module name");
+        })
 }
 
 /// `UIInterfaceOrientationMask` for what `host.orientations` names: portrait 2, landscape right 8, landscape left 16.

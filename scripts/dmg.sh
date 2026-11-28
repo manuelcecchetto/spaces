@@ -24,12 +24,18 @@ if [ ! -x "$TOOLS/bin/dmgbuild" ]; then
 fi
 "$TOOLS/bin/dmgbuild" -s scripts/dmg_settings.py -D "app=$PWD/target/release/Spaces.app" -D "root=$PWD" Spaces "$OUT"
 if [ -n "${SPACES_SIGN_IDENTITY:-}" ]; then
-  set -- --keychain-profile "${SPACES_NOTARY_PROFILE:-spaces-notary}"
   if [ -n "${SPACES_SIGN_KEYCHAIN:-}" ]; then
     codesign --force --timestamp --sign "$SPACES_SIGN_IDENTITY" --keychain "$SPACES_SIGN_KEYCHAIN" "$OUT"
-    set -- "$@" --keychain "$SPACES_SIGN_KEYCHAIN"
   else
     codesign --force --timestamp --sign "$SPACES_SIGN_IDENTITY" "$OUT"
+  fi
+  # Apple's notary is asked with a stored profile, or, where there is no keychain to store one in (a build server),
+  # with an App Store Connect key: SPACES_NOTARY_KEY (the .p8 file), SPACES_NOTARY_KEY_ID and SPACES_NOTARY_ISSUER.
+  if [ -n "${SPACES_NOTARY_KEY:-}" ]; then
+    set -- --key "$SPACES_NOTARY_KEY" --key-id "$SPACES_NOTARY_KEY_ID" --issuer "$SPACES_NOTARY_ISSUER"
+  else
+    set -- --keychain-profile "${SPACES_NOTARY_PROFILE:-spaces-notary}"
+    if [ -n "${SPACES_SIGN_KEYCHAIN:-}" ]; then set -- "$@" --keychain "$SPACES_SIGN_KEYCHAIN"; fi
   fi
   # A refusal prints its id; `xcrun notarytool log <id> <profile>` says which file and why.
   xcrun notarytool submit "$OUT" "$@" --wait --timeout 1h | tee target/release/notarize.log

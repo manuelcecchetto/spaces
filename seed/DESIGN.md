@@ -204,6 +204,9 @@ moves as one.
   segmented choice, a tick filling its box, an attached file's tile, the dot of an unread conversation.
 - **Pressing.** Everything that can be pressed gives while it is held (`pressed`: 62% of its ink).
 - **Waiting.** Work in progress shimmers (`ShimmerText`) or spins (`Spinner`).
+  A wait that fills the window or a whole space is the app's ring (`ring` in `ring.js`, and the window's own before
+  the app has loaded): nothing for the first half second, then the ring draws itself round, rests, and is taken away
+  from where it began. Words come only once the wait is long. A button, a row or a step keeps the small spinner.
 - **Less motion.** When the person asked the system to reduce motion (`calm()` in `motion.js`), what comes in
   is simply there, a figure is at its value at once, and nothing moves by itself. The introduction
   (`onboarding.js`) is the one thing that turns by itself, a scene every few seconds, and only until the person

@@ -47,13 +47,19 @@ pub fn from_json(value: Value) -> HostValue {
 /// Registers the module. Without a brain (a check, or generating declarations) a call never resolves, which is what a
 /// script sees while it waits for a value anyway.
 pub fn export(brain: Option<Arc<Brain>>) {
-    let module = HostModule::new("brain").declarations(DECLARATIONS).async_function("call", move |arguments| {
+    gpui_shell::export_module(module(brain)).expect("`brain` is not a reserved module name");
+}
+
+/// The module for one brain: each Spaces a window can show has its own (`sides.rs`), so a copy of one computer's app
+/// only ever speaks to that computer.
+pub fn module(brain: Option<Arc<Brain>>) -> HostModule {
+    HostModule::new("brain").declarations(DECLARATIONS).async_function("call", move |arguments| {
         let method = arguments.string(0)?.to_owned();
         let params = arguments.get(1).map_or(Value::Null, to_json);
         let answer = brain.as_ref().map(|brain| brain.call(&method, params));
         // A window of another computer (a desktop client, a phone) shows that computer's pages from a server of its
         // own, on its own 127.0.0.1 (`pages_proxy.rs`).
-        let proxied = (crate::remote() && method == "pages.root").then(|| brain.clone()).flatten();
+        let proxied = brain.clone().filter(|brain| brain.away() && method == "pages.root");
         Ok(async move {
             match answer {
                 Some(answer) => {
@@ -68,6 +74,5 @@ pub fn export(brain: Option<Arc<Brain>>) {
                 None => std::future::pending().await,
             }
         })
-    });
-    gpui_shell::export_module(module).expect("`brain` is not a reserved module name");
+    })
 }

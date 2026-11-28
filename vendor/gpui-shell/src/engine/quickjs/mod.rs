@@ -7849,8 +7849,9 @@ impl ShellRuntime {
                     )))
                 }),
             )?;
-            text_constructor(&globals, "__svg", runtime.clone(), Component::Svg)?;
-            text_constructor(&globals, "__image", runtime.clone(), Component::Image)?;
+            // Spaces: a file a script names is its application's own (`Policy::with_asset_prefix`).
+            text_constructor(&globals, "__svg", runtime.clone(), |path| Component::Svg(crate::scope::policy().asset(path)))?;
+            text_constructor(&globals, "__image", runtime.clone(), |path| Component::Image(crate::scope::policy().asset(path)))?;
             text_constructor(
                 &globals,
                 "__accordion",
@@ -7884,7 +7885,7 @@ impl ShellRuntime {
                 &globals,
                 "__avatar_image",
                 runtime.clone(),
-                Component::AvatarImage,
+                |path| Component::AvatarImage(crate::scope::policy().asset(path)),
             )?;
             constructor(&globals, "__avatar_fallback", runtime.clone(), || {
                 Component::AvatarFallback

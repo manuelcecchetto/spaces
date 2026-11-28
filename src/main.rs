@@ -32,7 +32,9 @@ mod pointer;
 mod bindings_test;
 mod ready;
 mod remote;
+mod ring;
 mod scan;
+mod sides;
 mod telemetry;
 mod theme;
 #[cfg(target_os = "macos")]
@@ -102,7 +104,7 @@ fn main() {
     #[cfg(target_os = "ios")]
     {
         use std::os::fd::AsRawFd;
-        let home = kernel::home();
+        let home = sides::own_home();
         let _ = std::fs::create_dir_all(&home);
         if let Ok(log) = std::fs::OpenOptions::new().create(true).append(true).open(home.join("spaces.log")) {
             // SAFETY: both descriptors are open; stderr then writes to the file for as long as the app runs.
@@ -129,18 +131,11 @@ fn main() {
 /// A desktop (a Mac or Windows), not a phone: the app's own brain, file dialogs and notifications are only there.
 pub const DESKTOP: bool = cfg!(not(target_os = "ios"));
 
-static REMOTE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-
-/// Whether this window shows the brain of another computer instead of starting its own: always on a phone, and on a
-/// desktop whose home was paired with one (`kernel::home`, the installer's "Connect to Spaces on another computer").
-/// That computer then answers the agent's pictures, file dialogs and notifications, as it does for a phone.
+/// Whether the window shows the Spaces of another computer now, not this one's own: always on a phone, and on a
+/// desktop while the side shown is a paired one (`sides.rs`). It changes as the window swaps sides, so what belongs to
+/// one side asks that side (`Side::here`, `Brain::away`) instead.
 pub fn remote() -> bool {
-    !DESKTOP || REMOTE.get().copied().unwrap_or(false)
-}
-
-/// Says once, at the start, whether this desktop is a window of another computer's brain.
-pub fn set_remote(remote: bool) {
-    let _ = REMOTE.set(remote);
+    sides::shown().map_or(!DESKTOP, |side| !side.here)
 }
 
 /// The platform's application: desktop opens its own, a phone passes it in (gpui-kit leaves `application` out there).

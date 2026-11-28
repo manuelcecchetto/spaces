@@ -100,7 +100,7 @@ pub fn follow(cx: &mut App) {
 
 /// Where the copies of files opened from the other computer are kept, until the next start.
 fn opened() -> PathBuf {
-    crate::kernel::home().join("opened")
+    crate::sides::own_home().join("opened")
 }
 
 /// A file's own name out of what was asked: no folder, no leading dot, never empty.

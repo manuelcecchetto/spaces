@@ -274,3 +274,19 @@ crate's tests do not build from the workspace; it fails when one is taken out (t
 platform's file drag and can be let go in Finder, Mail or any app. Without `files` a drag is as before. `with_current`
 is exported beside `with_current_app`, so a host function sees the window its script runs in (Spaces' `host.phone()`
 answers as an iPhone in a phone stage only).
+
+## Two applications' files
+
+Spaces shows several applications in one window, one after the other: its own app and the app of each computer it is
+paired with (`docs/seamless-switch.md`). Each is loaded under a `Policy` of its own, so their host modules, their
+`localStorage` and their `sessionStorage` were already apart. Two things were missing:
+
+- `policy::use_default(Rc<Policy>)` makes a policy the host kept the default again, as it is (`set_default` takes a
+  new one by value), so the host loads and mounts each application under its own and `export_module`,
+  `set_capabilities` and `set_storage_path` meanwhile land on that one.
+- `Policy::with_asset_prefix(prefix)`: the path a script gives `image()`, `svg()`, `Image` and `Dissolve` is told to
+  the host's `AssetSource` with that prefix before it (`Policy::asset`, at the constructor, where the calling frame's
+  policy is known; an `http(s)` address is left alone). The host strips it and reads that application's folder. GPUI
+  keeps a decoded picture by its path, so without it the second application's `assets/logo.png` was the first's.
+
+A policy without a prefix behaves as before.

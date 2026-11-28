@@ -16,7 +16,7 @@
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
-    sync::{Arc, OnceLock},
+    sync::Arc,
 };
 
 use base64::Engine;
@@ -27,13 +27,12 @@ use crate::brain::Brain;
 /// The most a page sends at once, as the brain's own limit.
 const BODY_LIMIT: usize = 512 * 1024 * 1024;
 
-static PORT: OnceLock<u16> = OnceLock::new();
-
 /// The root a page is loaded from here, for the other computer's `root` (`http://127.0.0.1:<port>/<token>`): the same
 /// path on this computer's server. `None` when the server could not start.
 pub fn local_root(brain: &Arc<Brain>, root: &str) -> Option<String> {
     let path = root.strip_prefix("http://")?.split_once('/')?.1;
-    let port = *PORT.get_or_init(|| start(brain.clone()).unwrap_or(0));
+    // One server for each paired computer, since each answers for its own pages.
+    let port = *brain.proxy.get_or_init(|| start(brain.clone()).unwrap_or(0));
     (port != 0).then(|| format!("http://127.0.0.1:{port}/{path}"))
 }
 

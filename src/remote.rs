@@ -201,7 +201,7 @@ impl Read for Opened {
 }
 
 /// Connects to the first of the Mac's addresses that answers, and opens a session with it.
-pub fn connect(pairing: &Pairing) -> anyhow::Result<(Sealed, Opened)> {
+pub fn connect(pairing: &Pairing) -> anyhow::Result<(Sealed, Opened, Option<TcpStream>)> {
     let key = base64::engine::general_purpose::STANDARD.decode(&pairing.key).context("the pairing's key")?;
     let mut tried = Vec::new();
     let mut addresses = Vec::new();
@@ -242,18 +242,20 @@ fn keep_alive(stream: &TcpStream) {
         libc::setsockopt(fd, level, name, (&value as *const libc::c_int).cast(), std::mem::size_of::<libc::c_int>() as libc::socklen_t)
     };
     set(libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1);
+    // The idle time before the first probe: `TCP_KEEPALIVE` on Apple's systems, `TCP_KEEPIDLE` on Linux.
+    #[cfg(target_vendor = "apple")]
     set(libc::IPPROTO_TCP, libc::TCP_KEEPALIVE, 20);
+    #[cfg(not(target_vendor = "apple"))]
+    set(libc::IPPROTO_TCP, libc::TCP_KEEPIDLE, 20);
     set(libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, 10);
     set(libc::IPPROTO_TCP, libc::TCP_KEEPCNT, 4);
 }
 
-/// The connection to the Mac while there is one, so a new pairing can end it (`drop_link`).
-static LINK: std::sync::Mutex<Option<TcpStream>> = std::sync::Mutex::new(None);
-
-/// Ends the connection to the Mac, if there is one: the phone was paired anew, and reaches the Mac of that pairing
-/// at once rather than when this connection happens to end (`brain.rs` connects again, reading the pairing anew).
-pub fn drop_link() {
-    if let Some(stream) = LINK.lock().unwrap().take() {
+/// Ends a connection to a paired computer, if there is one (`Brain::drop_link` keeps each brain's own): the device was
+/// paired anew, and reaches the computer of that pairing at once rather than when this connection happens to end
+/// (`brain.rs` connects again, reading the pairing anew).
+pub fn hang_up(link: &std::sync::Mutex<Option<TcpStream>>) {
+    if let Some(stream) = link.lock().unwrap().take() {
         let _ = stream.shutdown(std::net::Shutdown::Both);
     }
 }
@@ -296,7 +298,7 @@ impl std::fmt::Display for Forgotten {
 
 impl std::error::Error for Forgotten {}
 
-fn handshake(mut stream: TcpStream, id: &str, key: &[u8]) -> anyhow::Result<(Sealed, Opened)> {
+fn handshake(mut stream: TcpStream, id: &str, key: &[u8]) -> anyhow::Result<(Sealed, Opened, Option<TcpStream>)> {
     stream.set_nodelay(true)?;
     // A connection that died with no word (the Mac slept, the phone left the network) is found by TCP keepalive
     // within about a minute, instead of a read that waits for ever and a window that stands still.
@@ -331,10 +333,11 @@ fn handshake(mut stream: TcpStream, id: &str, key: &[u8]) -> anyhow::Result<(Sea
     let up = derive(key, &mine, &theirs, b"spaces c2s");
     let down = derive(key, &mine, &theirs, b"spaces s2c");
     let reader = stream.try_clone()?;
-    *LINK.lock().unwrap() = stream.try_clone().ok();
+    let link = stream.try_clone().ok();
     Ok((
         Sealed { stream, key: sealing_key(&up), counter: 0, line: Vec::new() },
         Opened { stream: reader, key: sealing_key(&down), counter: 0, pending: Vec::new(), at: 0 },
+        link,
     ))
 }
 
@@ -395,12 +398,12 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let phone = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (mut mac, _) = listener.accept().unwrap();
-        *super::LINK.lock().unwrap() = Some(phone);
-        drop_link();
+        let link = std::sync::Mutex::new(Some(phone));
+        hang_up(&link);
         mac.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         assert_eq!(mac.read(&mut [0u8; 1]).unwrap(), 0, "the Mac sees the phone leave");
-        assert!(super::LINK.lock().unwrap().is_none());
-        drop_link();
+        assert!(link.lock().unwrap().is_none());
+        hang_up(&link);
     }
 
     #[test]

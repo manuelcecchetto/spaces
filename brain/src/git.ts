@@ -47,7 +47,8 @@ function ownGit(dirs: readonly string[]): boolean {
 			continue;
 		}
 		if (!executable(join(dir, "git"))) continue;
-		return dir !== "/usr/bin" || developerTools();
+		// Only a Mac's /usr/bin/git is a stub that may have no tools behind it.
+		return dir !== "/usr/bin" || process.platform !== "darwin" || developerTools();
 	}
 	return false;
 }

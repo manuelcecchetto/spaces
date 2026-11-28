@@ -18,7 +18,7 @@ use tracing::{
 use crate::brain::Brain;
 
 struct Sink {
-    errors: Option<mpsc::Sender<String>>,
+    errors: Option<mpsc::Sender<(Option<Arc<Brain>>, String)>>,
 }
 
 impl Subscriber for Sink {
@@ -49,7 +49,7 @@ impl Subscriber for Sink {
             && metadata.target().contains("shell")
             && let Some(errors) = &self.errors
         {
-            let _ = errors.send(fields.0);
+            let _ = errors.send((ROUTE.lock().unwrap().clone(), fields.0));
         }
     }
 
@@ -75,19 +75,39 @@ impl Visit for Fields {
     }
 }
 
-/// Installs the sink. With a brain, script errors are sent to it in batches.
-pub fn install(brain: Option<Arc<Brain>>) {
-    let errors = brain.map(|brain| {
-        let (send, receive) = mpsc::channel::<String>();
+/// The brain script errors are sent to: the one whose app is being loaded, or else the one whose app is in sight.
+static ROUTE: std::sync::Mutex<Option<Arc<Brain>>> = std::sync::Mutex::new(None);
+
+/// Sends script errors to `brain` from now on, and gives back where they went before.
+pub fn route(brain: Option<Arc<Brain>>) -> Option<Arc<Brain>> {
+    std::mem::replace(&mut *ROUTE.lock().unwrap(), brain)
+}
+
+/// Installs the sink. Script errors are sent in batches to the brain `route` names.
+pub fn install() {
+    let errors = Some(()).map(|()| {
+        let (send, receive) = mpsc::channel::<(Option<Arc<Brain>>, String)>();
         let forward = move || {
-            while let Ok(first) = receive.recv() {
+            let mut held = None;
+            while let Some((brain, first)) = held.take().or_else(|| receive.recv().ok()) {
                 let mut lines = vec![first];
-                // A failing render usually reports several lines at once; send them together.
-                while let Ok(next) = receive.recv_timeout(Duration::from_millis(50)) {
-                    lines.push(next);
+                // A failing render usually reports several lines at once; send them together, those of one brain.
+                while let Ok((next, line)) = receive.recv_timeout(Duration::from_millis(50)) {
+                    let same = match (&brain, &next) {
+                        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    if !same {
+                        held = Some((next, line));
+                        break;
+                    }
+                    lines.push(line);
                 }
                 // The request is written by `call`; nothing needs the answer.
-                drop(brain.call("host.errors", json!({ "lines": lines })));
+                if let Some(brain) = brain {
+                    drop(brain.call("host.errors", json!({ "lines": lines })));
+                }
             }
         };
         std::thread::Builder::new().name("script-errors".into()).spawn(forward).expect("a thread can be started");

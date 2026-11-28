@@ -226,7 +226,7 @@ pub(super) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryE
                 |arguments| match arguments {
                     [ComponentArgument::String(key), ComponentArgument::String(src)] => Ok(ComponentPayload::new(DissolvePayload {
                         key: key.clone().into(),
-                        src: src.clone().into(),
+                        src: crate::scope::policy().asset(src.clone()).into(),
                     })),
                     _ => Err("Dissolve expects a key, and the path of a picture of the window".into()),
                 },

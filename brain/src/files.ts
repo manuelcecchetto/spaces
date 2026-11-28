@@ -15,16 +15,26 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { HOME } from "./home.ts";
 import { onlyHere } from "./device.ts";
-import { WINDOWS } from "./system.ts";
+import { LINUX, WINDOWS } from "./system.ts";
 import { publish } from "./topics.ts";
 
 const run = promisify(execFile);
 
 /**
  * Pictures made smaller, cut or turned into JPEG: by `sips` on a Mac, by .NET's System.Drawing through PowerShell on
- * Windows, which every Windows has. `side`: the longest side at most; `square`: the middle square, that many across.
+ * Windows, which every Windows has, by ImageMagick on Linux. `side`: the longest side at most; `square`: the middle square, that many across.
  */
 async function picture(from: string, to: string, change: { side?: number; square?: number }): Promise<void> {
+	if (LINUX) {
+		// ImageMagick, which most Linux desktops ship (Bazzite, Fedora, Ubuntu); `magick` is 7, `convert` the older one.
+		const first = `${from}[0]`;
+		const shape = change.square !== undefined
+			? ["-resize", `${change.square}x${change.square}^`, "-gravity", "center", "-extent", `${change.square}x${change.square}`]
+			: change.side === undefined ? [] : ["-resize", `${change.side}x${change.side}>`];
+		const args = [first, "-auto-orient", "-background", "white", "-flatten", ...shape, "-quality", "88", `jpeg:${to}`];
+		await run("magick", args, { timeout: 30_000 }).catch(() => run("convert", args, { timeout: 30_000 }));
+		return;
+	}
 	if (!WINDOWS) {
 		if (change.square !== undefined) {
 			const { stdout } = await run("/usr/bin/sips", ["-g", "pixelWidth", "-g", "pixelHeight", from], { timeout: 15_000 });

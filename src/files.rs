@@ -39,7 +39,7 @@ pub fn pasted(item: &ClipboardItem) -> Option<(Vec<PathBuf>, Option<PathBuf>)> {
 /// they are; the brain of another computer (this desktop is its window) cannot, since the paths are this computer's,
 /// so they are sent with their bytes and kept there as a phone's photos are (`files.receive`).
 pub async fn hand_over(brain: &Brain, paths: &[PathBuf]) {
-    let kept = if crate::remote() {
+    let kept = if brain.away() {
         let sent: Vec<Value> = crate::local::read(paths).into_iter().map(|(name, data)| json!({ "name": name, "data": data })).collect();
         if sent.is_empty() {
             return;

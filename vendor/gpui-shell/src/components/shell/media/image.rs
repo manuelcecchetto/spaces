@@ -59,7 +59,7 @@ pub(super) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryE
             "Image",
             vec![ArgumentDescriptor::new("path", ArgumentSchema::String)],
             |args| match args {
-                [ComponentArgument::String(path)] => asset_path(path).map(Source).map(ComponentPayload::new),
+                [ComponentArgument::String(path)] => asset_path(path).map(|path| Source(crate::scope::policy().asset(path))).map(ComponentPayload::new),
                 _ => Err("Image expects one application-relative asset path".into()),
             },
         )])
