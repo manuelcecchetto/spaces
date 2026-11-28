@@ -1,0 +1,75 @@
+[package]
+name = "spaces"
+version = "0.1.25"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+# `test-support` brings the renderer's drawing of a frame into an image (`Window::render_to_image`), which is how the
+# agent's look pictures a window without reading the screen (src/look.rs). It adds functions; the app runs as before.
+gpui-kit = { version = "=0.9.1", features = ["gpui-fast", "test-support"] }
+gpui-shell = { version = "=0.9.1" }
+anyhow = "1"
+raw-window-handle = "0.6"
+async-channel = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The pictures the agent looks at are written as JPEG; WebKit's pictures of web pages are read as PNG.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+tracing = "0.1"
+# A phone's sealed connection to the Mac's brain (src/remote.rs) and its copy of the app (src/mirror.rs).
+ring = "0.17"
+base64 = "0.22"
+# Waiting on the brain's answer from a page request's own thread (src/pages_proxy.rs).
+pollster = "0.4"
+libc = "0.2"
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+# The window's own number and whether it is covered, for the pictures the agent looks at (src/look.rs).
+objc = "0.2"
+# The answer of WebKit's picture of a space's web page, which the window's renderer does not draw (src/look.rs).
+block = "0.1"
+
+[target.'cfg(windows)'.build-dependencies]
+# The program's icon and version in Explorer and the taskbar (build.rs).
+winresource = "0.1"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+gpui_platform = { package = "gpui-fast-platform", version = "=0.1.15" }
+# The status bar's light or dark content, which follows the appearance (src/theme.rs).
+gpui_ios = { package = "gpui-fast-ios", path = "vendor/gpui-ios" }
+# The icons and fonts gpui-kit carries, in the binary also in a debug build: a phone cannot read them off the Mac.
+rust-embed = { version = "8", features = ["debug-embed"] }
+# The system's pickers for a phone's photos, camera and Files (src/photos.rs).
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSData", "NSDictionary", "NSEnumerator", "NSError", "NSItemProvider", "NSObject", "NSOperation", "NSProcessInfo", "NSProgress", "NSSet", "NSString", "NSURL"] }
+objc2-ui-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "objc2-uniform-type-identifiers", "UIAction", "UIApplication", "UIButton", "UIColor", "UIContextMenuInteraction", "UIControl", "UIGeometry", "UIDocumentPickerViewController", "UIMenu", "UIMenuElement", "UIImage", "UIImagePickerController", "UINavigationController", "UIResponder", "UIScene", "UIView", "UIViewController", "UIWindow", "UIWindowScene"] }
+objc2-uniform-type-identifiers = { version = "0.3.2", default-features = false, features = ["std", "UTCoreTypes", "UTType"] }
+
+# The UI stack is only pleasant optimized; our own crate stays quick to rebuild.
+[profile.dev.package."*"]
+opt-level = 2
+
+# The app bundle carries the binary without its debug symbols (`scripts/bundle.sh`).
+[profile.release]
+strip = true
+
+# gpui-shell with its JavaScript JIT kept off in release builds, as upstream keeps it in debug builds: with it on, the
+# window grew slower with every publish (vendor/gpui-shell/PATCH.md).
+[patch.crates-io]
+gpui-shell = { path = "vendor/gpui-shell" }
+# gpui-base with its text field reporting its length, which the iPhone keyboard needs (vendor/gpui-base/PATCH.md).
+gpui-base = { path = "vendor/gpui-base" }
+# gpui-webview framing a page on iOS, where wry does not (vendor/gpui-webview/PATCH.md).
+gpui-webview = { path = "vendor/gpui-webview" }
+# webview2-com not running GPUI's tasks while WebView2 starts, which aborted on Windows (vendor/webview2-com/PATCH.md).
+webview2-com = { path = "vendor/webview2-com" }
+# lb-wry able to draw a WebView2 page into a DirectComposition visual, under the window's overlays (vendor/lb-wry/PATCH.md).
+lb-wry = { path = "vendor/lb-wry" }
+# gpui-fast with a div painting only the children it prepainted in the same frame (vendor/gpui-fast/PATCH.md).
+gpui-fast = { path = "vendor/gpui-fast" }
+gpui-fast-platform = { path = "vendor/gpui-fast-platform" }
+gpui-fps = { path = "vendor/gpui-fps" }
+quickjs-jit-sys = { path = "vendor/quickjs-jit-sys" }

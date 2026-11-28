@@ -1,0 +1,93 @@
+// The app's own publish rules (`checks.json`, `hazards.ts`), and the gate's own checks, which no app file or addition
+// can turn off (`check` in app.ts). Run: `node --test brain/test/*.test.ts`.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+
+const home = mkdtempSync(join(tmpdir(), "checks-"));
+const host = join(home, "host.sh");
+// A stand-in for the host's check of the views: a view whose file says BROKEN fails to draw.
+writeFileSync(
+	host,
+	'#!/bin/sh\ndir=$2; shift 2\nfor entry in "$@"; do if grep -q BROKEN "$dir/$entry"; then printf \'{"entry":"%s","error":"it threw"}\\n\' "$entry"; else printf \'{"entry":"%s","error":null}\\n\' "$entry"; fi; done\n',
+);
+chmodSync(host, 0o755);
+process.env.SPACES_HOME = home;
+process.env.SPACES_HOST_EXE = host;
+const app = join(home, "app");
+mkdirSync(join(app, "spaces", "list"), { recursive: true });
+writeFileSync(join(app, "gpui-shell.json"), "{}\n");
+writeFileSync(join(app, "main.js"), "export default class Main extends View {}\n");
+writeFileSync(join(app, "theme.js"), "export const accent = '#ff0000';\n");
+writeFileSync(join(app, "spaces", "list", "main.js"), 'export const name = "List";\nexport const icon = "list";\nexport default class List extends View {}\n');
+const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: app, encoding: "utf8" }).trim();
+git("init", "--quiet");
+git("add", "-A");
+git("commit", "--quiet", "-m", "Start");
+
+const { publish } = await import("../src/app.ts");
+const { readChecks, ruleProblems } = await import("../src/hazards.ts");
+after(() => rmSync(home, { recursive: true, force: true }));
+
+const view = (body: string) => `export const name = "List";\nexport const icon = "list";\nexport default class List extends View {\n${body}\n}\n`;
+const STATE = "  render() { return div().group_hover(\"row\", (s) => s.flex()); }";
+
+test("with no checks.json, publishing is as before: the brain's rule holds and there are no others", async () => {
+	assert.deepEqual(readChecks(app), { off: [], rules: [], problems: [] });
+	writeFileSync(join(app, "spaces", "list", "main.js"), view(STATE));
+	await assert.rejects(publish("Show on hover", ["spaces/list"]), /must not change display/);
+	writeFileSync(join(app, "spaces", "list", "main.js"), view("  render() { return div().bg('#00ff00'); }"));
+	assert.ok(await publish("A colour", ["spaces/list"]));
+});
+
+test("checks.json adds a rule on the lines a publish adds, and turns the brain's rule off", async () => {
+	writeFileSync(
+		join(app, "checks.json"),
+		JSON.stringify({
+			off: ["display-in-state"],
+			rules: [{ name: "colours", files: "**/*.js", except: ["theme.js"], pattern: "#[0-9a-f]{6}\\b", flags: "i", message: "Colours come from theme.js." }],
+		}),
+	);
+	assert.ok(await publish("Rules of my own", ["checks.json"]), "the colour already there is not held against it");
+	writeFileSync(join(app, "spaces", "list", "main.js"), view("  render() { return div().bg('#00ff00'); }\n  other() { return '#ABCDEF'; }"));
+	await assert.rejects(publish("Another colour", ["spaces/list"]), /spaces\/list\/main\.js:5: Colours come from theme\.js\. \(colours, checks\.json\)/);
+	writeFileSync(join(app, "theme.js"), "export const accent = '#00ff00';\n");
+	assert.ok(await publish("Theme colour", ["theme.js"]), "except keeps theme.js out");
+	writeFileSync(join(app, "spaces", "list", "main.js"), view(STATE));
+	assert.ok(await publish("Show on hover", ["spaces/list"]), "the brain's rule is off");
+});
+
+test("a checks.json that is wrong says so, and nothing in it turns off the gate's own checks", async () => {
+	writeFileSync(join(app, "checks.json"), JSON.stringify({ off: ["views", "hints", "display-in-state"], rules: [{ pattern: "(" , message: "x" }] }));
+	await assert.rejects(publish("Turn the gate off", ["checks.json"]), (error: Error) => {
+		assert.match(error.message, /"views" is not a rule that can be turned off/);
+		assert.match(error.message, /"hints" is not a rule/);
+		assert.match(error.message, /rule 1: Invalid regular expression/);
+		return true;
+	});
+	writeFileSync(join(app, "checks.json"), JSON.stringify({ off: ["display-in-state"] }));
+	assert.ok(await publish("Only the hover rule off", ["checks.json"]));
+	// The views must still load and draw, and where a space works must exist.
+	writeFileSync(join(app, "spaces", "list", "main.js"), view("  // BROKEN"));
+	await assert.rejects(publish("A view that throws", ["spaces/list"]), /it threw/);
+	writeFileSync(join(app, "spaces", "list", "main.js"), view(""));
+	writeFileSync(join(app, "spaces", "list", "SPACE.md"), "---\ndescription: x\nfolder: ~/no-such-folder-anywhere-7f3a\n---\n");
+	await assert.rejects(publish("A folder that is not there", ["spaces/list"]), /no-such-folder/);
+	rmSync(join(app, "spaces", "list", "SPACE.md"));
+	assert.equal(ruleProblems(app, new Map([["x.js", new Set([1])]]), { off: [], rules: [], problems: [] }).length, 0);
+});
+
+test("an addition has no way to the gate: the brain it is given offers nothing that checks or skips a publish", () => {
+	const additions = readFileSync(new URL("../src/additions.ts", import.meta.url), "utf8");
+	const given = /export type Addition = \{([\s\S]*?)\n\};/.exec(additions)?.[1] ?? "";
+	assert.ok(given.includes("method("), "the type was found");
+	for (const word of ["publish", "check", "gate", "hazard", "skip"]) assert.ok(!new RegExp(`^\\s*${word}\\w*\\(`, "m").test(given), word);
+	// The checks run in check() in app.ts, for every publish, in this order, none behind a setting.
+	const gate = readFileSync(new URL("../src/app.ts", import.meta.url), "utf8");
+	const body = /async function check\([\s\S]*?\n\}\n/.exec(gate)?.[0] ?? "";
+	for (const call of ["checkViews(directory", "hintProblems(directory", "commandProblems(directory", "checkAddition(join", "describe(updater)"])
+		assert.ok(body.includes(call), call);
+});

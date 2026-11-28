@@ -1,0 +1,27 @@
+{
+  "name": "spaces-brain",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "The Pi Durable process behind Spaces: conversations, space data, and the tools the agent builds spaces with.",
+  "scripts": {
+    "postinstall": "patch-package",
+    "start": "node src/main.ts",
+    "typecheck": "npx -y tsc-ts -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@earendil-works/chord": "^1.7.0",
+    "@earendil-works/pi-ai": "^1.7.0",
+    "@earendil-works/pi-claude-code": "github:earendil-works/pi-claude-code#d5b5e04c314d3452d357174d16d10dda34daa2d2",
+    "@earendil-works/pi-codemode": "^1.7.0",
+    "@earendil-works/pi-coding-agent": "^1.7.0",
+    "@earendil-works/pi-durable": "^1.7.0",
+    "@earendil-works/pi-mcp": "^1.7.0",
+    "@earendil-works/pi-schema": "^1.7.0",
+    "jiti": "2.7.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "patch-package": "^8.0.1"
+  }
+}

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="0 0 72 72">
+<defs><filter id="sh" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="2.5" stdDeviation="2.5" flood-color="#b03060" flood-opacity=".28"/></filter></defs>
+<g filter="url(#sh)">
+<path d="M36 8c2 14 6 20 22 24-16 4-20 10-22 26-2-16-6-22-22-26 16-4 20-10 22-24z" fill="#f7c64a" stroke="#ffffff" stroke-width="6" stroke-linejoin="round" paint-order="stroke"/>
+<path d="M57 10c.8 5 2.2 7 7 8-4.8 1-6.2 3-7 8-.8-5-2.2-7-7-8 4.8-1 6.2-3 7-8z" fill="#f7a8c8" stroke="#ffffff" stroke-width="6" stroke-linejoin="round" paint-order="stroke"/>
+<path d="M14 48c.6 4 1.8 5.5 5.5 6.2-3.7.8-4.9 2.2-5.5 6.3-.6-4.1-1.8-5.5-5.5-6.3 3.7-.7 4.9-2.2 5.5-6.2z" fill="#b89be8" stroke="#ffffff" stroke-width="6" stroke-linejoin="round" paint-order="stroke"/></g></svg>

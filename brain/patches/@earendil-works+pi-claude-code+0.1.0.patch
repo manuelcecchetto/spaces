@@ -1,0 +1,209 @@
+diff --git a/node_modules/@earendil-works/pi-claude-code/src/claude-cli.ts b/node_modules/@earendil-works/pi-claude-code/src/claude-cli.ts
+index b883a3f..d22b89b 100644
+--- a/node_modules/@earendil-works/pi-claude-code/src/claude-cli.ts
++++ b/node_modules/@earendil-works/pi-claude-code/src/claude-cli.ts
+@@ -885,10 +885,37 @@ export function rewriteInitialRequest(
+     normalizeLeadingSystemCache(payload.system);
+   }
+   if (initialSystemMessages?.length || nativeSystemInjections) setReplayCacheBreakpoints(messages!);
++  limitCacheBreakpoints(payload);
+ 
+   return Buffer.from(JSON.stringify(payload));
+ }
+ 
++/** Anthropic rejects a request with more cache breakpoints than this. */
++const MAX_CACHE_BREAKPOINTS = 4;
++
++/**
++ * Keep the last four cache breakpoints in prompt order (tools, system, messages) and drop the earlier ones.
++ * Claude Code marks blocks differently across versions and models, and the replay adds its own markers after
++ * restored and injected system history, so only the finished request can be held to the limit.
++ */
++function limitCacheBreakpoints(payload: { tools?: unknown; system?: unknown; messages?: unknown }): void {
++  const marked: Array<Record<string, unknown>> = [];
++  const collect = (value: unknown): void => {
++    if (Array.isArray(value)) {
++      for (const child of value) collect(child);
++      return;
++    }
++    if (!value || typeof value !== "object") return;
++    const record = value as Record<string, unknown>;
++    if (record.cache_control !== undefined) marked.push(record);
++    for (const [key, child] of Object.entries(record)) if (key !== "cache_control") collect(child);
++  };
++  collect(payload.tools);
++  collect(payload.system);
++  collect(payload.messages);
++  for (const record of marked.slice(0, -MAX_CACHE_BREAKPOINTS)) delete record.cache_control;
++}
++
+ const CLAUDE_PROCESS_MAX_AGE_MS = 5 * 60 * 1_000;
+ const MAX_CACHED_CLAUDE_PROCESSES = 2;
+ 
+diff --git a/node_modules/@earendil-works/pi-claude-code/src/provider.ts b/node_modules/@earendil-works/pi-claude-code/src/provider.ts
+index e15020d..fc2b13c 100644
+--- a/node_modules/@earendil-works/pi-claude-code/src/provider.ts
++++ b/node_modules/@earendil-works/pi-claude-code/src/provider.ts
+@@ -31,7 +31,44 @@ export function claudeCodeEnv(): Record<string, string | undefined> {
+   return { ...process.env, ...lastProviderEnv };
+ }
+ 
+-export function createClaudeCodeProvider() {
++/**
++ * One Claude Code login to make a provider for. Without one, the provider is the default login (`claude-code`).
++ * With `configDir`, it is the login kept in that folder (Claude Code's `CLAUDE_CONFIG_DIR`, whose credentials it
++ * keeps in a Keychain entry of their own), under its own `id` and `name`, so several logins can be used side by side.
++ */
++export type ClaudeCodeAccount = { id?: string; name?: string; configDir?: string; cwdOf?: CwdOf };
++
++/**
++ * The working directory of the conversation a request belongs to, by its Pi session id, or undefined for the
++ * process's own. Claude Code tells the model the directory it was started in ("Primary working directory"), and
++ * a host whose own directory is not the conversation's (an app started from `/`) would have it told the wrong one.
++ */
++export type CwdOf = (sessionId: string | undefined) => string | undefined;
++
++export function createClaudeCodeProvider(account: ClaudeCodeAccount = {}) {
++  const id = account.id ?? PROVIDER_ID;
++  const own = id === PROVIDER_ID;
++  // Each provider remembers its own environment: two logins must never look at each other's folder.
++  let accountEnv: ProviderEnv | undefined;
++  const withFolder = (env: ProviderEnv | undefined): ProviderEnv | undefined => {
++    if (!account.configDir) return env;
++    const next: ProviderEnv = { ...env, CLAUDE_CONFIG_DIR: account.configDir };
++    delete next.PI_CLAUDE_CODE_CONFIG_DIR;
++    return next;
++  };
++  const remember = (env: ProviderEnv | undefined) => {
++    accountEnv = withFolder(env);
++    if (own) lastProviderEnv = accountEnv;
++  };
++  const cliEnv = (): Record<string, string | undefined> => {
++    const env: Record<string, string | undefined> = { ...process.env, ...accountEnv };
++    if (account.configDir) {
++      env.CLAUDE_CONFIG_DIR = account.configDir;
++      delete env.PI_CLAUDE_CODE_CONFIG_DIR;
++    }
++    return env;
++  };
++  const tag = <M extends { provider: string }>(model: M): M => (own ? model : { ...model, provider: id });
+   let discoveredIds: Set<string> | undefined;
+   const externalOAuthMarker = () => ({
+     type: "oauth" as const,
+@@ -40,8 +77,8 @@ export function createClaudeCodeProvider() {
+     expires: Date.now() + 365 * 24 * 60 * 60 * 1_000,
+   });
+   return createProvider({
+-    id: PROVIDER_ID,
+-    name: "Claude Code Subscription (Experimental)",
++    id,
++    name: account.name ?? "Claude Code Subscription (Experimental)",
+     baseUrl: "process://claude-code",
+     auth: {
+       apiKey: {
+@@ -50,9 +87,8 @@ export function createClaudeCodeProvider() {
+         // Pi can label list-price accounting as "(sub)". Requests still resolve
+         // through this ambient method; credentials remain owned by Claude Code.
+         async check({ ctx, signal }) {
+-          const providerEnv = await providerEnvironment(ctx);
+-          lastProviderEnv = providerEnv;
+-          const status = await getClaudeStatus(claudeCodeEnv(), signal);
++          remember(await providerEnvironment(ctx));
++          const status = await getClaudeStatus(cliEnv(), signal);
+           // Only report the provider as configured when Claude Code is
+           // installed and logged in, so Pi hides its models otherwise.
+           if (!status.available || !status.loggedIn) return undefined;
+@@ -63,11 +99,10 @@ export function createClaudeCodeProvider() {
+         },
+         async resolve({ ctx, signal }) {
+           signal.throwIfAborted();
+-          const providerEnv = await providerEnvironment(ctx);
+-          lastProviderEnv = providerEnv;
++          remember(await providerEnvironment(ctx));
+           return {
+             auth: { apiKey: "external-process" },
+-            env: providerEnv,
++            env: accountEnv,
+             source: "Claude Code CLI",
+           };
+         },
+@@ -85,7 +120,7 @@ export function createClaudeCodeProvider() {
+           );
+         },
+         async refresh(_credential, signal) {
+-          const status = await getClaudeStatus(claudeCodeEnv(), signal);
++          const status = await getClaudeStatus(cliEnv(), signal);
+           if (!status.subscription) throw new Error(status.detail ?? LOGIN_HINT);
+           return externalOAuthMarker();
+         },
+@@ -94,9 +129,9 @@ export function createClaudeCodeProvider() {
+         },
+       },
+     },
+-    models: CLAUDE_CODE_MODELS,
++    models: CLAUDE_CODE_MODELS.map(tag),
+     async fetchModels({ signal }) {
+-      const models = (await discoverClaudeModels(claudeCodeEnv(), signal)).map(modelFromDiscovery);
++      const models = (await discoverClaudeModels(cliEnv(), signal)).map(modelFromDiscovery).map(tag);
+       discoveredIds = new Set(models.map((model) => model.id));
+       return models;
+     },
+@@ -105,8 +140,8 @@ export function createClaudeCodeProvider() {
+       return ids ? models.filter((model) => ids.has(model.id)) : models;
+     },
+     api: {
+-      stream: streamClaudeCode,
+-      streamSimple: streamClaudeCode,
++      stream: (model, context, options) => streamClaudeCode(model, context, options, account.cwdOf),
++      streamSimple: (model, context, options) => streamClaudeCode(model, context, options, account.cwdOf),
+     },
+   });
+ }
+diff --git a/node_modules/@earendil-works/pi-claude-code/src/stream.ts b/node_modules/@earendil-works/pi-claude-code/src/stream.ts
+index a80889e..ff6b3d7 100644
+--- a/node_modules/@earendil-works/pi-claude-code/src/stream.ts
++++ b/node_modules/@earendil-works/pi-claude-code/src/stream.ts
+@@ -331,6 +331,7 @@ export function streamClaudeCode(
+   model: Model<any>,
+   sourceContext: TranscriptContext,
+   options?: SimpleStreamOptions,
++  cwdOf?: (sessionId: string | undefined) => string | undefined,
+ ): AssistantMessageEventStream {
+   const stream = createAssistantMessageEventStream();
+   const output: AssistantMessage = {
+@@ -372,7 +373,7 @@ export function streamClaudeCode(
+       stream.push({ type: "start", partial: output });
+       const response = await runClaudeRequest({
+         model: nativeModel(model.id),
+-        cwd: process.cwd(),
++        cwd: cwdOf?.(options?.sessionId) ?? process.cwd(),
+         frames,
+         systemPrompt,
+         manifest: preparedTools.manifest,
+diff --git a/node_modules/@earendil-works/pi-claude-code/src/transcript.ts b/node_modules/@earendil-works/pi-claude-code/src/transcript.ts
+index 8dd5f88..f693bb2 100644
+--- a/node_modules/@earendil-works/pi-claude-code/src/transcript.ts
++++ b/node_modules/@earendil-works/pi-claude-code/src/transcript.ts
+@@ -145,14 +145,14 @@ function userContent(content: string | (TextContent | ImageContent)[]): unknown[
+ }
+ 
+ function toolResultContent(message: ToolResultMessage): string | unknown[] {
+-  const hasImages = message.content.some((block) => block.type === "image");
+-  if (!hasImages) {
+-    return sanitizeSurrogates(
+-      message.content
+-        .filter((block): block is TextContent => block.type === "text")
+-        .map((block) => block.text)
+-        .join("\n"),
+-    );
++  const images = message.content.filter((block) => block.type === "image").length;
++  // Anthropic takes only text in an error result, and Claude Code drops its images: say so instead of sending them.
++  if (!images || message.isError) {
++    const text = message.content
++      .filter((block): block is TextContent => block.type === "text")
++      .map((block) => block.text);
++    if (images) text.push(`[${images === 1 ? "An image" : `${images} images`} of this result left out: an error result carries text only]`);
++    return sanitizeSurrogates(text.join("\n"));
+   }
+   return message.content.map((block) =>
+     block.type === "text" ? { type: "text", text: sanitizeSurrogates(block.text) } : imageBlock(block),

@@ -1,0 +1,37 @@
+//! A copy of the app saying it has loaded: `host.ready(what)` from a script.
+//!
+//! A copy is mounted before it has anything to show: its spaces, conversations and the place that was open load
+//! afterwards, one request at a time. The kernel waits for it to say it is ready before it is shown: a copy a
+//! publish loads anew is drawn hidden behind the one the person sees until then (`Kernel::mount`), and the stage
+//! the agent's look draws a space in is pictured only then (`Kernel::pictures`).
+
+use std::collections::HashMap;
+
+use gpui_kit::{App, Global};
+
+/// Who waits for which copy: "window" for the copy that will take the window's place, "stage" for a look.
+#[derive(Default)]
+struct Waiting(HashMap<String, Box<dyn FnOnce(&mut App)>>);
+
+impl Global for Waiting {}
+
+/// Runs `then` once a copy says `what` is ready. A newer wait for the same `what` replaces this one.
+pub fn wait(what: &str, then: impl FnOnce(&mut App) + 'static, cx: &mut App) {
+    cx.default_global::<Waiting>().0.insert(what.to_owned(), Box::new(then));
+}
+
+/// Forgets a wait that was settled another way.
+pub fn forget(what: &str, cx: &mut App) {
+    cx.default_global::<Waiting>().0.remove(what);
+}
+
+/// What a script's `host.ready(what)` does. The waiting side runs after the script's own work.
+pub fn signal(what: &str, cx: &mut App) {
+    // Links that opened the app before its scripts listened are passed on once the window's copy can hear them.
+    if what == "window" {
+        crate::links::ready();
+    }
+    if let Some(then) = cx.default_global::<Waiting>().0.remove(what) {
+        cx.defer(then);
+    }
+}

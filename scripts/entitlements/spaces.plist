@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- The script runtime compiles JavaScript to machine code (QuickJS's JIT maps its code with MAP_JIT). -->
+  <key>com.apple.security.cs.allow-jit</key><true/>
+  <!-- The hardened runtime refuses the camera and the microphone unless they are named here (a space's web page). -->
+  <key>com.apple.security.device.camera</key><true/>
+  <key>com.apple.security.device.audio-input</key><true/>
+</dict>
+</plist>

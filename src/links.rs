@@ -1,0 +1,121 @@
+//! `spaces://` links other than a pairing, handed to the app's scripts.
+//!
+//! The bundle claims the scheme (`scripts/bundle.sh`, the Windows installer's registry keys), so a browser, Shortcuts,
+//! Raycast or a bookmarklet can open `spaces://…`. A pairing link (`spaces://pair#…`) stays the kernel's own: it asks
+//! before it connects (`kernel::connect`). Any other is posted on the bus as `link`, `{ url, from }`, for `main.js` to
+//! route (`seed/lib/links.js`). Any web page can fire such a link, so it is untrusted input: the kernel only checks its
+//! shape and length, and the app decides what, if anything, it does.
+//!
+//! A link that opens the app arrives before the app's scripts listen. Links are kept until the window's copy says it
+//! is ready (`host.ready("window")`), then posted in the order they came.
+
+use std::sync::Mutex;
+
+use serde_json::json;
+
+/// The longest link passed on, in bytes: a clip of a page fits, a megabyte of it does not.
+pub const LONGEST: usize = 8 * 1024;
+
+/// What a link opened from outside is.
+#[derive(Debug, PartialEq)]
+pub enum Opened {
+    /// A pairing, the kernel's to ask about.
+    Pairing(crate::remote::Pairing),
+    /// Any other link of the scheme, the app's to route.
+    Link(String),
+    /// Not a link of Spaces, or too long, or holding control characters: dropped.
+    Foreign,
+}
+
+/// Sorts a link opened from outside.
+pub fn classify(link: &str) -> Opened {
+    let link = link.trim();
+    if let Some(pairing) = crate::remote::Pairing::from_link(link) {
+        return Opened::Pairing(pairing);
+    }
+    let scheme = link.get(..9).is_some_and(|start| start.eq_ignore_ascii_case("spaces://"));
+    // A pairing link that did not parse is a broken pairing, not something for the app.
+    let pairing = link.get(..13).is_some_and(|start| start.eq_ignore_ascii_case("spaces://pair"));
+    if !scheme || pairing || link.len() > LONGEST || link.chars().any(char::is_control) {
+        return Opened::Foreign;
+    }
+    Opened::Link(link.to_owned())
+}
+
+struct Waiting {
+    ready: bool,
+    links: Vec<(String, &'static str)>,
+}
+
+static WAITING: Mutex<Waiting> = Mutex::new(Waiting { ready: false, links: Vec::new() });
+
+/// Passes a link to the app, now or once it is ready. `from` says how it came: "system" (the Mac or the phone opened
+/// it), "start" (the program was started with it) or "handed" (a later start left it for this window).
+pub fn receive(link: String, from: &'static str) {
+    let mut waiting = WAITING.lock().unwrap();
+    if waiting.ready {
+        drop(waiting);
+        post(&link, from);
+    } else if waiting.links.len() < 32 {
+        waiting.links.push((link, from));
+    }
+}
+
+/// The window's copy said it is ready: what waited is posted.
+pub fn ready() {
+    let links = {
+        let mut waiting = WAITING.lock().unwrap();
+        waiting.ready = true;
+        std::mem::take(&mut waiting.links)
+    };
+    for (link, from) in links {
+        post(&link, from);
+    }
+}
+
+fn post(link: &str, from: &str) {
+    crate::bus::post("link".into(), json!({ "url": link, "from": from }));
+}
+
+/// Sorts what the system opened: a pairing goes to `pairing`, any other link of Spaces to the app.
+pub fn opened(link: &str, from: &'static str, pairing: impl FnOnce(crate::remote::Pairing)) {
+    match classify(link) {
+        Opened::Pairing(found) => pairing(found),
+        Opened::Link(link) => receive(link, from),
+        Opened::Foreign => eprintln!("not a link of Spaces: {}", link.split(['#', '?']).next().unwrap_or_default()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pairing_stays_the_kernels_and_any_other_link_of_spaces_goes_to_the_app() {
+        assert_eq!(classify("spaces://space/diet"), Opened::Link("spaces://space/diet".into()));
+        assert_eq!(classify("  SPACES://add?text=milk  "), Opened::Link("SPACES://add?text=milk".into()));
+        assert_eq!(classify("https://example.com"), Opened::Foreign);
+        assert_eq!(classify("spaces:/space/diet"), Opened::Foreign);
+        // A broken pairing is never handed to the app as a link.
+        assert_eq!(classify("spaces://pair#p=1"), Opened::Foreign);
+        assert_eq!(classify("spaces://space/diet\u{0}x"), Opened::Foreign);
+        assert_eq!(classify(&format!("spaces://clip?text={}", "a".repeat(LONGEST))), Opened::Foreign);
+    }
+
+    #[test]
+    fn links_wait_for_the_app_and_then_come_in_order() {
+        let _alone = crate::bus::SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let seen = || {
+            let snapshot = crate::bus::recent_for_tests();
+            snapshot.into_iter().filter(|(name, _)| name == "link").map(|(_, value)| value["url"].as_str().unwrap_or_default().to_owned()).collect::<Vec<_>>()
+        };
+        receive("spaces://one".into(), "start");
+        receive("spaces://two".into(), "system");
+        assert!(!seen().contains(&"spaces://one".to_owned()), "nothing is posted before the app is ready");
+        ready();
+        receive("spaces://three".into(), "handed");
+        let posted = seen();
+        let at = |url: &str| posted.iter().position(|one| one == url).unwrap_or(usize::MAX);
+        assert!(at("spaces://one") < at("spaces://two") && at("spaces://two") < at("spaces://three"), "{posted:?}");
+    }
+}

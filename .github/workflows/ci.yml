@@ -1,0 +1,39 @@
+# What a change must pass: the brain's types and tests, the kernel's build and tests, and every view of the
+# original app loaded and drawn once, as a publish checks it. Actions are pinned to a commit.
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Brain packages
+        run: npm --prefix brain ci
+      - name: Brain types
+        run: npm --prefix brain run typecheck
+      - name: Brain tests
+        run: node --test brain/test/*.test.ts
+      - name: Kernel
+        run: cargo build --locked
+      - name: Kernel tests
+        run: cargo test --locked --bin spaces
+      - name: Views
+        run: |
+          out=$(./target/debug/spaces check-views seed $(cd seed && grep -rlE '^export default class \w+ extends' --include='*.js' .))
+          echo "$out"
+          ! echo "$out" | grep -v '"error":null' | grep -q '"error"'
+      - name: Licences
+        run: node scripts/licenses.mjs "$RUNNER_TEMP/THIRD-PARTY-LICENSES.txt"

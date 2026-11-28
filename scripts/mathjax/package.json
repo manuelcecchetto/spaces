@@ -1,0 +1,1 @@
+{ "private": true, "type": "module", "dependencies": { "mathjax-full": "3.2.2" }, "devDependencies": { "esbuild": "0.25.12" } }

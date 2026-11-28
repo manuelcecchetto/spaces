@@ -1,0 +1,50 @@
+# gpui-base 0.9.1, patched
+
+A copy of gpui-base 0.9.1 from crates.io, used through `[patch.crates-io]` in the root `Cargo.toml`. Five changes.
+
+## The text field reports its length
+
+`InputBaseState` in `src/input/base/state.rs` implements `EntityInputHandler::text_length_utf16`. The iOS backend
+(`vendor/gpui-ios/src/ios/text_input.rs`, `document_range`) lets its hidden text view become first responder only when
+the handler reports the document's length or an editable range; without it a tapped field took focus and showed a caret
+but the keyboard never appeared (2026-11-18).
+
+Remove it when gpui-base implements `text_length_utf16` itself.
+
+## The retained text layouts are swept as the table grows
+
+`sweep_retained_layouts` in `src/text/inline.rs` walked the whole thread-local table of retained paragraph layouts
+whenever it held 4,096 entries or more, and it runs at every insert. With more live paragraphs than that (a long
+conversation with its work open: 570 steps, 6,000 paragraphs of thinking) no walk removed anything, so every paragraph
+drawn walked every other one: 3 to 5 seconds a frame, 80 % of the main thread in that walk (2026-11-19). The table is
+now swept for its size only once it has doubled since the last sweep (`SWEEP_AT_LEN`); a dropped state still sweeps at
+once. The same scroll takes about 32 ms a frame. A test is in `retained_layout_tests` (the crate is not in the
+workspace, so it runs only from a checkout of gpui-base). Report it upstream; remove it when gpui-base sweeps this way.
+
+## A text view out of sight is not drawn
+
+`TextView::prepaint` in `src/text/text_view.rs` skips its content's prepaint, and `paint` its content, when the view's
+bounds are wholly outside the visible clip and it holds no selection, no pending reveal and no line limit. A list
+row that holds a whole conversation turn (thousands of paragraphs of open work) drew every paragraph at every frame:
+300 to 430 ms a frame of a trackpad scroll before, paint 7.5 to 3.3 ms after (2026-11-19). Remove it when gpui-base
+culls off-screen text itself.
+
+The input's Cut, Copy, Paste and Select All are bound to `cmd` on iOS as on macOS, so the system edit menu's items (sent as ⌘ keys by gpui-ios) reach them (2026-11-22).
+
+## A popover on a touch screen leaves the keyboard in its field
+
+`PopoverState::transition_to` in `src/popover.rs` focuses the popover (or the handle it tracks) when it opens. On iOS
+and Android, when something already has focus and the popover tracks no handle of its own, it now leaves focus where
+it is: a phone has no keys to steer a popover with, and taking focus from the prompt field put the keyboard away when
+its model menu opened, and the field shrank to its one-line pill under the menu (2026-11-24). Dismissal is a press
+outside (`on_mouse_down_out`), which does not need focus. Remove it when gpui-base keeps focus on touch screens itself.
+
+## A plain field draws styles a script gives it, and says when its selection moved
+
+`InputBaseState::set_text_styles` / `text_styles` (`src/input/base/state.rs`) keep one list of `TextDecoration`s on every
+mode, plain inputs and textareas too; the code editor's decoration collections were the only styled ranges before. The
+renderer composes the list after the mode's own layers (`decoration_layers().chain([text_styles])` in `element.rs`),
+and every edit slides it as a decoration slides (`slide_text_styles` in `editor/decorations.rs`); `set_value` and a mask
+rewrite clear it. `InputEvent::Select` is emitted from prepaint when the active selection differs from the last frame's
+(`last_selected_range`), while events are on. Together they let a script build a rich composer (2026-11-27,
+text-styles). Not upstream; remove when gpui-base gives plain fields styled ranges and a selection event.

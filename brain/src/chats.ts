@@ -1,0 +1,913 @@
+// The app's conversations: which exist, what each is called, and their views as topics.
+//
+// A chat is a Pi Durable conversation plus a line in the `app.chats` document. The list is the `chats` topic, and
+// each conversation's view is the topic `chat/<id>`, kept current by a watch that starts the first time anyone asks.
+//
+// A space has conversations of its own: work started from the space runs in one, so the person stays on the space
+// while it does. They are on the list with the others, each with its `space`. Each space uses one at a time, the one
+// the person last started or picked there, else its latest; the `assistants` topic says which. A button of the
+// space writes to that one, and so does the notch at the top of it.
+//
+// A question the agent asks waits here for its answer. The `questions` topic holds the ones waiting, whichever
+// conversation asked, so the window can show one wherever the person is.
+import type { Context } from "@earendil-works/chord/context";
+import { randomBytes } from "node:crypto";
+import type { Message } from "@earendil-works/pi-ai";
+import {
+	type ContextEdit,
+	type AgentChange,
+	type CompactionSettings,
+	type Conversation,
+	type ConversationId,
+	ConversationTranscript,
+	type EntryId,
+	defineDoc,
+	type Harness,
+	type InputSubmissionDraft,
+	ResetEntry,
+	type Submission,
+	type TranscriptView,
+	UsageDoc,
+} from "@earendil-works/pi-durable";
+import { inputOf, outputOf, placed, reduce, SAID, type Said, type WindowOf } from "./chat.ts";
+import { deliverAnswer } from "./calls.ts";
+import { forModel, type Upload, upload } from "./files.ts";
+import type { Config } from "./home.ts";
+import { REPLAY_LIMIT } from "./data.ts";
+import { caller, type Json } from "./rpc.ts";
+import { Ledger, type Patch, type Viewed } from "./patches.ts";
+import { current, has, publish, seed } from "./topics.ts";
+import { whereIs } from "./ui.ts";
+import { beforeSend, chooseConversation, runEnded, titleFor } from "./additions.ts";
+
+// What the agent is told around a message (where it was sent from, where its files are) is the app's: `brain.beforeSend`,
+// whose default is `seed/brain/frame.mjs`. How a conversation is named is `brain.title` (`seed/brain/titles.mjs`), and
+// which conversation a message to a space goes to can be chosen with `brain.conversation`.
+
+/**
+ * A conversation as the app lists it. `model` is the model it runs on (`provider/id`), as last configured, which the
+ * prompt field shows; `chosen` the one the person picked in it, which beats the space's and an addition's, and
+ * `thinking` the level of thinking they picked in it, which beats the default.
+ */
+type Meta = {
+	id: number;
+	title: string;
+	createdAt: number;
+	updatedAt: number;
+	space?: string;
+	model?: string;
+	chosen?: string;
+	thinking?: Config["thinkingLevel"];
+	/** When it was archived: off the `chats` list, on `chat.archived`, brought back by `chat.restore`. */
+	archived?: number;
+};
+
+/**
+ * How a message meets a conversation that is working, as the engine takes it (`SubmissionDraft`): `steer` (the
+ * default) is read by the work under way when its step ends; `followUp` waits for the work to end and starts the next
+ * run, as a turn of its own; `reject` refuses it while busy. `whenIdle: "reject"` refuses it while idle, so it only ever
+ * joins work already under way. `onAbort: "keep"` keeps it queued when the person presses Stop (the next run answers
+ * it), for a message its sender cannot take back, such as another agent's.
+ */
+export type SendMode = { readonly whenBusy?: "steer" | "followUp" | "reject"; readonly whenIdle?: "reject"; readonly onAbort?: "keep" };
+
+/** What the person picked for one conversation in its prompt field. */
+export type Picked = { model?: string; thinkingLevel?: NonNullable<Config["thinkingLevel"]> };
+
+const modelName = (agent: AgentChoice): string | undefined => (agent.model === undefined ? undefined : `${agent.model.provider}/${agent.model.modelId}`);
+
+export type Question = {
+	readonly id: string;
+	readonly question: string;
+	/** Answers to pick from. The person can always write another. */
+	readonly options: readonly string[];
+	/** The answer is a secret: it is typed out of sight, and kept out of the conversation. */
+	readonly secret: boolean;
+};
+type Waiting = Question & { readonly answer: (text: string) => void; readonly cancel: (reason: string) => void };
+
+/** For each space, the conversation it uses when the person chose one: null for a new one, made by the next message. */
+type InUse = Record<string, number | null>;
+
+const Chats = defineDoc<{ chats: Meta[]; inUse?: InUse }>({
+	kind: "app.chats",
+	version: 1,
+	scope: "session",
+	initial: () => ({ chats: [] }),
+	// A full copy now and then, so listing the conversations does not replay every change ever made to the list.
+	checkpointWhen: (_value, _ops, { deltasSinceBase }) => deltasSinceBase >= REPLAY_LIMIT,
+});
+
+export type AgentChoice = {
+	model?: { provider: string; modelId: string };
+	thinkingLevel: NonNullable<Config["thinkingLevel"]>;
+	cwd: string;
+	/** Where a space works and what it keeps to there; null for none. */
+	instructions: string | null;
+	/**
+	 * The tools the conversation has (the engine's `tools`, by name: exactly these, or all but `remove`); null for all.
+	 * Each is `{ name }`, as the engine's change takes a tool and stores its name.
+	 */
+	tools: readonly { name: string }[] | { remove: readonly { name: string }[] } | null;
+	/** The tools offered to the model, when something chose them (the engine's `modelTools`); left as it is when absent. */
+	modelTools?: readonly { name: string }[] | { remove?: readonly { name: string }[]; add?: readonly { name: string }[] };
+	/** Tool rounds one run takes at most; left as it is when absent. */
+	maxTurns?: number;
+};
+
+/**
+ * An agent choice as the engine's change takes it. The engine stores a tool filter by the tools' names alone
+ * (`names()` in its agent.js), so a filter of `{ name }` is the change it would make of the tools themselves.
+ */
+export const asChange = (agent: AgentChoice): AgentChange => agent as unknown as AgentChange;
+
+/** What the agent is told about the files of a message. */
+export const attachedNote = (files: readonly Upload[]): string =>
+	`[Attached by the person and saved on this Mac. Read a file from its path with your tools. A space shows a picture ` +
+	`with image("uploads/…") and can keep that name in the app's data.]\n` +
+	files.map((file) => `- ${file.src} (${file.name}): ${file.path}`).join("\n");
+
+export class ChatStore {
+	private readonly harness: Harness;
+	private readonly context: Context;
+	/** What every conversation runs with, read at each use. */
+	private readonly agent: (space?: string, chat?: number, pick?: Picked) => Promise<AgentChoice>;
+	private metas: Meta[] = [];
+	private inUse: InUse = {};
+	private readonly watched = new Map<number, { busy: boolean; ledger: Ledger; show?: () => void; latest?: Parameters<typeof reduce>[0] }>();
+	/** What the person sent each conversation while the agent worked, until the agent reaches it. */
+	private readonly steering = new Map<number, { said: Said; at: number; submission?: Submission; keep?: boolean }[]>();
+	/** The question each conversation is waiting on. */
+	private readonly questions = new Map<number, Waiting>();
+	private readonly opening = new Map<number, Promise<void>>();
+	/** The agent choice last applied to a conversation, so it is only configured when the choice changed. */
+	private readonly applied = new Map<number, string>();
+
+	/** The most each model can hold, for how full a conversation's context is. */
+	private readonly windowOf: WindowOf;
+	/** Conversations the person stopped: the end of that run is theirs, and not told. */
+	private readonly stopping = new Set<number>();
+
+	constructor(harness: Harness, agent: (space?: string, chat?: number, pick?: Picked) => Promise<AgentChoice>, context: Context, windowOf: WindowOf = () => undefined) {
+		this.windowOf = windowOf;
+		this.harness = harness;
+		this.agent = agent;
+		this.context = context;
+	}
+
+	async load(): Promise<void> {
+		const stored = await this.harness.snapshot(Chats, this.context);
+		this.metas = structuredClone(stored?.chats ?? []) as Meta[];
+		this.inUse = structuredClone(stored?.inUse ?? {});
+		seed("chats", this.list());
+		seed("assistants", this.assistants());
+		seed("questions", []);
+		await this.retitle();
+	}
+
+	/**
+	 * A space once had a single conversation, named after the space. Now that a space has several, each of those is
+	 * named for the first thing said in it, as every conversation is.
+	 */
+	private async retitle(): Promise<void> {
+		let changed = false;
+		for (const meta of this.metas) {
+			if (meta.space === undefined || meta.title !== meta.space) continue;
+			const conversation = await this.harness.conversation(meta.id as ConversationId, this.context);
+			const first = (await conversation?.entries({ order: "ascending" }, 20, undefined, this.context))?.items.find(
+				(entry) => entry.kind === SAID,
+			);
+			const text = (first?.data as Said | undefined)?.text.trim().split("\n")[0].slice(0, 80);
+			if (text) ((meta.title = text), (changed = true));
+		}
+		if (changed) await this.save();
+	}
+
+	/** Whether there is any conversation yet. */
+	get any(): boolean {
+		return this.metas.length > 0;
+	}
+
+	/** Newest first, with whether the agent is working in each. A conversation of a space has its `space`. */
+	private list(): Json {
+		return this.metas
+			.filter((meta) => meta.archived === undefined)
+			.sort((a, b) => b.updatedAt - a.updatedAt)
+			.map((meta) => ({ ...meta, busy: this.watched.get(meta.id)?.busy ?? false }));
+	}
+
+	/** The conversation a space uses: the one the person last started or picked there, else its latest. */
+	private using(space: string): number | undefined {
+		const chosen = this.inUse[space];
+		if (chosen === null) return undefined;
+		if (chosen !== undefined && this.metas.some((meta) => meta.id === chosen && meta.space === space && meta.archived === undefined)) return chosen;
+		let latest: Meta | undefined;
+		for (const meta of this.metas) if (meta.space === space && meta.archived === undefined && (latest === undefined || meta.updatedAt > latest.updatedAt)) latest = meta;
+		return latest?.id;
+	}
+
+	/** The conversation each space uses, for the spaces that have one in use. */
+	private assistants(): Json {
+		const spaces = new Set(this.metas.flatMap((meta) => (meta.space === undefined ? [] : [meta.space])));
+		return Object.fromEntries(
+			[...spaces].flatMap((space) => {
+				const id = this.using(space);
+				return id === undefined ? [] : [[space, id]];
+			}),
+		);
+	}
+
+	/** The questions waiting for an answer, oldest first, each with who asks. */
+	private waiting(): Json {
+		return [...this.questions].map(([chat, { id, question, options, secret }]) => {
+			const meta = this.metas.find((meta) => meta.id === chat);
+			return { chat, id, question, options: [...options], secret, space: meta?.space ?? null, title: meta?.title ?? "" };
+		});
+	}
+
+	private async save(): Promise<void> {
+		const metas = this.metas;
+		const inUse = this.inUse;
+		await this.harness.commit(async (tx) => {
+			const doc = await tx.doc(Chats);
+			doc.chats = structuredClone(metas);
+			doc.inUse = structuredClone(inUse);
+		}, this.context);
+		publish("chats", this.list());
+		publish("assistants", this.assistants());
+	}
+
+	/**
+	 * A page of a conversation's raw history, as pi keeps it: every entry with its kind, its data and the messages the
+	 * model was given or gave, usage and all. `cursor` is the `next` of the page before.
+	 */
+	async entries(id: number, options: { order: "ascending" | "descending"; limit: number; cursor?: Json }): Promise<Json> {
+		const conversation = await this.conversation(id);
+		const page = await conversation.entries({ order: options.order }, options.limit, options.cursor as never, this.context);
+		return JSON.parse(JSON.stringify({ items: page.items, next: page.next ?? null })) as Json;
+	}
+
+	private async conversation(id: number): Promise<Conversation> {
+		const conversation = await this.harness.conversation(id as ConversationId, this.context);
+		if (conversation === undefined || !(this.metas.some((meta) => meta.id === id) || this.isRun(id))) throw new Error(`there is no chat ${id}`);
+		return conversation;
+	}
+
+	/**
+	 * The conversations of `agent.run`, which are read as chats are (`chat.entries`, `chat.watch`, `chat.output`) and
+	 * never listed with them; set by the brain.
+	 */
+	isRun: (id: number) => boolean = () => false;
+
+	/** Starts following a chat's view, once. After it resolves, the topic `chat/<id>` holds the view. */
+	open(id: number): Promise<void> {
+		let opening = this.opening.get(id);
+		if (opening === undefined) {
+			opening = this.follow(id);
+			this.opening.set(id, opening);
+			opening.catch(() => this.opening.delete(id));
+		}
+		return opening;
+	}
+
+	private async follow(id: number): Promise<void> {
+		const conversation = await this.conversation(id);
+		// A conversation from before the list kept its model shows the one it is configured with.
+		const meta = this.metas.find((meta) => meta.id === id);
+		if (meta !== undefined && meta.model === undefined) {
+			const model = (await conversation.agent(this.context)).model;
+			if (model !== undefined) {
+				meta.model = `${model.provider}/${model.modelId}`;
+				void this.save();
+			}
+		}
+		// The view's entries are a window, which drops its oldest once it holds 400 (to the newest 200): a long run
+		// pushed the turns before it, and the start of its own, out of what the person sees, and the window, whose
+		// turns grew fewer, started its list again at the bottom. The transcript keeps every entry the view had, and
+		// the earlier ones are loaded back to the newest reset, where the conversation the person sees starts.
+		const transcript = new ConversationTranscript((query, limit, context) => conversation.entries(query, limit, undefined, context), { pageSize: 200 });
+		const view = await conversation.watch(this.context, { min: 200, max: 400 });
+		let whole = transcript.merge(view.value);
+		while (whole.items[0]?.kind === "earlier" && !whole.items.some((item) => item.kind === "entry" && ResetEntry.is(item.entry)))
+			whole = await transcript.loadEarlier(this.context);
+		const state: { busy: boolean; ledger: Ledger; show?: () => void; latest?: Parameters<typeof reduce>[0] } = { busy: false, ledger: new Ledger() };
+		this.watched.set(id, state);
+		let latest: Parameters<typeof reduce>[0] = entriesOf(whole);
+		const topic = `chat/${id}`;
+		const show = (value: Parameters<typeof reduce>[0]) => {
+			latest = state.latest = value;
+			const waiting = this.questions.get(id);
+			const question = waiting && { id: waiting.id, question: waiting.question, options: [...waiting.options], secret: waiting.secret };
+			// A message the agent has reached is in the conversation and no longer waits beside it.
+			const reached = placed(value);
+			const waits = (this.steering.get(id) ?? []).filter(({ said }) => !reached.has(said.ref));
+			this.steering.set(id, waits);
+			const next = { ...reduce(value, waits.map(({ said, at }) => ({ ...said, at })), this.windowOf), question: question ?? null };
+			// The ledger says whether anything changed, and keeps what did for `patch`. A topic that is there is
+			// published, which counts one revision; one that is not yet is made at revision 1.
+			const there = has(topic);
+			if (state.ledger.update(next as unknown as Viewed, there ? current(topic).rev + 1 : 1)) {
+				if (there) publish(topic, next as unknown as Json);
+				else seed(topic, next as unknown as Json);
+			}
+			if (next.busy !== state.busy) {
+				state.busy = next.busy;
+				// The end of a run moves the chat to the top of the list, and is told to the app's additions
+				// (`brain.afterRun`, such as the agent's notifications), from here: the engine's own end of a run holds
+				// the run open while it is asked, and is not asked after a failure.
+				if (!next.busy) {
+					this.touch(id);
+					const last = next.turns.at(-1);
+					const stopped = this.stopping.delete(id);
+					// A run of `agent.run` ends where its caller waits for it, as before it could be followed.
+					if (!this.isRun(id)) runEnded(id, { answer: last?.answer?.text ?? null, error: last?.error ?? null, stopped });
+				}
+				publish("chats", this.list());
+			}
+		};
+		show(latest);
+		// A question comes and goes without the conversation changing.
+		state.show = () => show(latest);
+		// Entries the view skipped (after a stall, its changes came folded past its window) are a gap, loaded at once.
+		const filled = async (next: TranscriptView): Promise<TranscriptView> => {
+			for (let gap = next.items.find((item) => item.kind === "gap"); gap?.kind === "gap"; gap = next.items.find((item) => item.kind === "gap"))
+				next = await transcript.fillGap(gap, this.context);
+			return next;
+		};
+		view.start(async (call) => {
+			if (call.kind === "value") show(entriesOf(await filled(transcript.merge(call.value))));
+		});
+	}
+
+	/**
+	 * A tool call of a followed chat whole, as its step shows it opened: what it was called with and all it returned.
+	 * A step carries the start of each (`OUTPUT_LIMIT` in chat.ts), so a turn of long outputs stays small to send.
+	 */
+	async output(id: number, call: string): Promise<{ input: string; output: string } | null> {
+		await this.open(id);
+		const entries = this.watched.get(id)?.latest?.entries ?? [];
+		let input: string | undefined;
+		let output: string | undefined;
+		for (const entry of entries) {
+			const message = entry.model?.[0] as { role?: string; toolCallId?: string; content?: unknown } | undefined;
+			if (message?.role === "toolResult" && message.toolCallId === call) output = outputOf(message as never, entry.data);
+			if (message?.role === "assistant" && Array.isArray(message.content))
+				for (const part of message.content as { type: string; id?: string; name?: string; arguments?: Record<string, Json> }[])
+					if (part.type === "toolCall" && part.id === call) input = inputOf(part.name ?? "", part.arguments ?? {});
+		}
+		return input === undefined && output === undefined ? null : { input: input ?? "", output: output ?? "" };
+	}
+
+	/**
+	 * What changed in a chat's view after revision `since` of the brain's run `epoch` (`Ledger`): what the window is
+	 * sent, instead of the whole view. Its topic is at that revision or later.
+	 */
+	patch(id: number, since: number, epoch: string | undefined): Patch {
+		const state = this.watched.get(id);
+		if (state === undefined) throw new Error(`chat ${id} is not followed`);
+		return state.ledger.since(since, epoch);
+	}
+
+	private touch(id: number): void {
+		const meta = this.metas.find((meta) => meta.id === id);
+		if (meta === undefined) return;
+		meta.updatedAt = Date.now();
+		void this.save();
+	}
+
+	/**
+	 * Sends a message to a chat, or to a new one when `id` is undefined. With `space` and no `id`, the chat is the one
+	 * that space uses, made when it has none. Returns the chat's id.
+	 */
+	/**
+	 * @param files Uploads to attach, by their `src`.
+	 * @param shown What the conversation shows as the person's words, when `text` holds instructions a button
+	 * wrote for them.
+	 */
+	async send(
+		id: number | undefined,
+		text: string,
+		space?: string,
+		files: readonly string[] = [],
+		shown?: string,
+		pick: Picked = {},
+		reference?: string,
+		mode: SendMode = {},
+	): Promise<number> {
+		// Refused before anything is made: a new conversation is idle.
+		if (id === undefined && space === undefined && mode.whenIdle === "reject") throw new Error("A message that only joins work under way needs a conversation that works.");
+		const attached = files.flatMap((src) => upload(src) ?? []);
+		// Read before the first await: it is the request's, and the work below may be resumed by another.
+		const by = caller();
+		// A model picked in the field of a new chat is that chat's, from its first message: kept before its agent is chosen.
+		const pickedNow = pick.model !== undefined || pick.thinkingLevel !== undefined;
+		// A conversation is written to by its id: the one the person is looking at, whatever space is open. A
+		// conversation of a space stays that space's. Only with no id does the space name it: the one it uses, or a
+		// new one.
+		if (id === undefined && space !== undefined) {
+			id = this.using(space);
+			const chosen = await chooseConversation({
+				space,
+				using: id ?? null,
+				chats: this.metas
+					.filter((meta) => meta.space === space && meta.archived === undefined)
+					.sort((a, b) => b.updatedAt - a.updatedAt)
+					.map(({ id, title, createdAt, updatedAt }) => ({ id, title, createdAt, updatedAt })),
+				text: shown ?? text,
+				here: whereIs(by) as never,
+				by,
+			});
+			if (chosen === "new") id = undefined;
+			else if (chosen !== undefined) id = chosen;
+		} else if (id !== undefined) space = this.metas.find((meta) => meta.id === id)?.space;
+		if (id !== undefined && pickedNow) this.keepPick(id, pick);
+		// Work from a space runs where the space works, with what it keeps to there.
+		let agent = await this.agent(space, id);
+		let conversation: Conversation;
+		if (id === undefined) {
+			if (pickedNow) agent = await this.agent(space, undefined, pick);
+			conversation = await this.harness.createConversation({ ownership: { kind: "ownerless" }, agent: asChange(agent) }, this.context);
+			id = conversation.id as number;
+			const title = (await titleFor({ chat: id, space: space ?? null, text: shown ?? text, files: attached.map((file) => file.name), fork: null }))?.slice(0, 80);
+			const meta: Meta = {
+				id,
+				title: title ?? "New chat",
+				createdAt: Date.now(),
+				updatedAt: Date.now(),
+				model: modelName(agent),
+				...(pick.model === undefined ? {} : { chosen: pick.model }),
+				...(pick.thinkingLevel === undefined ? {} : { thinking: pick.thinkingLevel }),
+			};
+			this.metas.push(space === undefined ? meta : { ...meta, space });
+			// A new conversation of a space is the one it uses from now on.
+			if (space !== undefined) this.inUse[space] = id;
+			await this.save();
+		} else {
+			conversation = await this.conversation(id);
+			if (this.applied.get(id) !== JSON.stringify(agent)) await conversation.configure(asChange(agent), this.context);
+			const meta = this.metas.find((meta) => meta.id === id);
+			if (meta !== undefined) meta.model = modelName(agent);
+			this.touch(id);
+		}
+		this.applied.set(id, JSON.stringify(agent));
+		await this.open(id);
+		// What the model is told of the message is the app's to frame (`brain.beforeSend`): it cannot see where the
+		// message comes from, nor the files, unless it is told.
+		const words =
+			(await beforeSend({
+				chat: id,
+				space: space ?? null,
+				text,
+				files: attached.map((file) => ({ src: file.src, name: file.name, path: file.path, image: file.image })),
+				here: whereIs(by) as never,
+				by,
+			})) ?? text;
+		const pictures = await Promise.all(attached.filter((file) => file.image).map(forModel));
+		const content = pictures.length === 0 ? words : [{ type: "text" as const, text: words }, ...pictures];
+
+		// While the agent works, a message steers the work instead of waiting for it (unless the sender asked for it to
+		// follow the work, `mode`). The agent reads it when the step it is on ends; until then the message waits in
+		// sight, at the end of the work, or after it as a turn of its own.
+		const busy = this.watched.get(id)?.busy ?? false;
+		const whenBusy = mode.whenBusy ?? "steer";
+		const steer = busy && whenBusy === "steer";
+		const followUp = busy && whenBusy === "followUp";
+		const said: Said = {
+			text: shown ?? text,
+			ref: reference ?? randomBytes(6).toString("hex"),
+			by,
+			...(steer ? { steer } : {}),
+			...(followUp ? { followUp } : {}),
+			...(attached.length > 0 ? { files: attached.map((file) => file.src) } : {}),
+		};
+		const waits: { said: Said; at: number; submission?: Submission; keep?: boolean } = { said, at: Date.now(), ...(mode.onAbort === "keep" ? { keep: true } : {}) };
+		if (steer || followUp) {
+			this.steering.set(id, [...(this.steering.get(id) ?? []), waits]);
+			this.watched.get(id)?.show?.();
+		}
+		try {
+			const draft: InputSubmissionDraft = {
+				type: "input",
+				content,
+				whenBusy,
+				...(mode.whenIdle === "reject" ? { whenIdle: "reject" as const } : {}),
+				...(mode.onAbort === "keep" ? { onAbort: "keep" as const } : {}),
+				entry: { kind: SAID, data: said as unknown as Json },
+			};
+			waits.submission = await conversation.submit(draft, this.context);
+		} catch (error) {
+			this.steering.set(id, (this.steering.get(id) ?? []).filter((other) => other !== waits));
+			this.watched.get(id)?.show?.();
+			throw error;
+		}
+		return id;
+	}
+
+	/**
+	 * Stops the work. What still waited to steer or follow it is stopped with it, or it would start the work again, and
+	 * is given back: the person's words and files return to the field they were sent from instead of being lost. A
+	 * message sent with `onAbort: "keep"` stays queued for the next run, and is not given back.
+	 */
+	async stop(id: number): Promise<{ text: string; files: Upload[] }> {
+		if (this.watched.get(id)?.busy) this.stopping.add(id);
+		this.questions.get(id)?.cancel("The person stopped the work.");
+		const waits = this.steering.get(id) ?? [];
+		const kept = waits.filter((one) => one.keep === true);
+		if (kept.length > 0) this.steering.set(id, kept);
+		else this.steering.delete(id);
+		const unsent: Said[] = [];
+		for (const { said, submission, keep } of waits) {
+			if (keep === true) continue;
+			const outcome = await submission?.abort(this.context).catch(() => undefined);
+			if (outcome === "aborted") unsent.push(said);
+		}
+		await (await this.conversation(id)).abort(this.context);
+		this.watched.get(id)?.show?.();
+		return {
+			text: unsent.map((said) => said.text).filter((text) => text !== "").join("\n\n"),
+			files: unsent.flatMap((said) => (said.files ?? []).map(upload).filter((file) => file !== undefined)),
+		};
+	}
+
+	/** Puts a question to the person and resolves with their answer. One at a time for each conversation. */
+	ask(id: number, question: string, options: readonly string[], secret = false): Promise<string> {
+		this.questions.get(id)?.cancel("Another question replaced this one.");
+		return new Promise((resolve, reject) => {
+			const settle = () => {
+				this.questions.delete(id);
+				publish("questions", this.waiting());
+				this.watched.get(id)?.show?.();
+			};
+			this.questions.set(id, {
+				id: randomBytes(12).toString("hex"), // A reconnected window may still remember answers from before a restart.
+				question,
+				options,
+				secret,
+				answer: (text) => (settle(), resolve(text)),
+				cancel: (reason) => (settle(), reject(new Error(reason))),
+			});
+			publish("questions", this.waiting());
+			this.watched.get(id)?.show?.();
+		});
+	}
+
+	/**
+	 * Shows a question whose tool call is parked (`ask_question` without a secret): its answer, or its withdrawal, is
+	 * delivered to the call (`deliverAnswer`), which then runs again; the brain may restart meanwhile, and the question
+	 * is shown again from the parked call (`parkedQuestions`).
+	 */
+	park(id: number, asked: { id: string; task: number; question: string; options: readonly string[] }): void {
+		const before = this.questions.get(id);
+		if (before?.id === asked.id) return;
+		before?.cancel("Another question replaced this one.");
+		const deliver = (value: { text: string | null; reason?: string }) =>
+			void deliverAnswer(this.harness, asked.task, value, this.context)
+				.then((result) => result === "delivered" || result === "duplicate" || console.error(`the answer to chat ${id}'s question was not taken: ${result}`))
+				.catch((error: unknown) => console.error(`the answer to chat ${id}'s question could not be delivered: ${String(error)}`));
+		this.questions.set(id, {
+			id: asked.id,
+			question: asked.question,
+			options: asked.options,
+			secret: false,
+			answer: (text) => (this.unpark(id, asked.id), deliver({ text })),
+			cancel: (reason) => (this.unpark(id, asked.id), deliver({ text: null, reason })),
+		});
+		publish("questions", this.waiting());
+		this.watched.get(id)?.show?.();
+	}
+
+	/** The parked question is no longer waiting: answered, withdrawn, or its call stopped. */
+	unpark(id: number, question: string): void {
+		if (this.questions.get(id)?.id !== question) return;
+		this.questions.delete(id);
+		publish("questions", this.waiting());
+		this.watched.get(id)?.show?.();
+	}
+
+	/** Who wrote last in a conversation ("host", a device's id), from its messages; undefined for none. */
+	async lastWriter(id: number): Promise<string | undefined> {
+		const conversation = await this.harness.conversation(id as ConversationId, this.context);
+		const page = await conversation?.entries({ order: "descending" }, 200, undefined, this.context);
+		const said = page?.items.find((entry) => entry.kind === SAID && typeof (entry.data as Said | undefined)?.by === "string");
+		return (said?.data as Said | undefined)?.by;
+	}
+
+	/** The person's answer to the question a conversation is waiting on. */
+	answer(id: number, question: string, text: string): void {
+		const waiting = this.questions.get(id);
+		if (waiting === undefined || waiting.id !== question) throw new Error("That question is no longer waiting.");
+		waiting.answer(text);
+	}
+
+	/** The model and level of thinking the person picked in a conversation, where they did. */
+	chosenOf(id: number): Picked | undefined {
+		const meta = this.metas.find((meta) => meta.id === id);
+		if (meta === undefined) return undefined;
+		return { ...(meta.chosen === undefined ? {} : { model: meta.chosen }), ...(meta.thinking === undefined ? {} : { thinkingLevel: meta.thinking }) };
+	}
+
+	private keepPick(id: number, pick: Picked): void {
+		const meta = this.metas.find((meta) => meta.id === id);
+		if (meta === undefined) return;
+		if (pick.model !== undefined) meta.chosen = pick.model;
+		if (pick.thinkingLevel !== undefined) meta.thinking = pick.thinkingLevel;
+	}
+
+	/**
+	 * The person picked a model or a level of thinking in a conversation: it runs on it from its next step, also when
+	 * it is working now, and the prompt field shows it. Only that conversation: the default is Settings › Models.
+	 */
+	async choose(id: number, pick: Picked = {}): Promise<void> {
+		const meta = this.metas.find((meta) => meta.id === id);
+		if (meta === undefined) throw new Error(`there is no chat ${id}`);
+		this.keepPick(id, pick);
+		const agent = await this.agent(meta.space, id);
+		if (this.applied.get(id) !== JSON.stringify(agent)) {
+			await (await this.conversation(id)).configure(asChange(agent), this.context);
+			this.applied.set(id, JSON.stringify(agent));
+		}
+		meta.model = modelName(agent);
+		await this.save();
+	}
+
+	/** Sets what the engine keeps for one conversation beside its agent: its compaction settings and turn limit. */
+	async tune(id: number, change: { compaction?: CompactionSettings | null; maxTurns?: number | null }): Promise<void> {
+		await (await this.conversation(id)).configure(change, this.context);
+	}
+
+	async rename(id: number, title: string): Promise<void> {
+		const meta = this.metas.find((meta) => meta.id === id);
+		if (meta === undefined) throw new Error(`there is no chat ${id}`);
+		meta.title = title.trim().slice(0, 80) || meta.title;
+		await this.save();
+	}
+
+	/**
+	 * Chooses the conversation a space uses: the notch of the space shows it, and work started from the space
+	 * goes to it. With null the next message starts a new one.
+	 */
+	async use(space: string, id: number | null): Promise<void> {
+		if (id !== null && !this.metas.some((meta) => meta.id === id && meta.space === space))
+			throw new Error(`chat ${id} is not a conversation of the space "${space}"`);
+		this.inUse[space] = id;
+		await this.save();
+	}
+
+	/**
+	 * Puts a conversation in a space, as the conversation that space uses, or (`space` null) takes it out of its space.
+	 * When a conversation should move is the app's (`chat.place`; the default is `seed/brain/moves.mjs`).
+	 */
+	async place(id: number, space: string | null): Promise<void> {
+		const meta = this.metas.find((meta) => meta.id === id);
+		if (meta === undefined) throw new Error(`there is no chat ${id}`);
+		if ((meta.space ?? null) === space) return;
+		// The space it leaves, if it was using this one, uses none: its next message starts a new conversation. Falling
+		// back to its latest would put what the person drops there next into some older, unrelated conversation.
+		if (meta.space !== undefined && this.using(meta.space) === id) this.inUse[meta.space] = null;
+		if (space === null) delete meta.space;
+		else {
+			meta.space = space;
+			this.inUse[space] = id;
+		}
+		await this.save();
+	}
+
+	/** The space a conversation belongs to, if any. */
+	spaceOf(id: number): string | undefined {
+		return this.metas.find((meta) => meta.id === id)?.space;
+	}
+
+	/** Takes a chat off the list. Its transcript stays in storage. */
+	/**
+	 * A new conversation with this one's history up to `at` (an entry's id; its newest when not given), in the same
+	 * space and on the same model. Returns its id.
+	 */
+	async fork(id: number, at?: number, title?: string): Promise<number> {
+		const meta = this.metas.find((one) => one.id === id);
+		if (meta === undefined) throw new Error(`there is no chat ${id}`);
+		const conversation = await this.conversation(id);
+		const point = at ?? (await conversation.entries({ order: "descending" }, 1, undefined, this.context)).items[0]?.id;
+		if (point === undefined) throw new Error(`chat ${id} has nothing to fork yet`);
+		const agent = await this.agent(meta.space, id);
+		const fork = await conversation.fork(point as EntryId, { ownership: { kind: "ownerless" }, agent: asChange(agent) }, this.context);
+		const named = await titleFor({ chat: fork.id as number, space: meta.space ?? null, text: "", files: [], fork: { of: id, title: meta.title, asked: title ?? null } });
+		const forked: Meta = {
+			id: fork.id as number,
+			title: named?.slice(0, 80) ?? ((title ?? "").trim().slice(0, 80) || meta.title),
+			createdAt: Date.now(),
+			updatedAt: Date.now(),
+			model: modelName(agent),
+			...(meta.space === undefined ? {} : { space: meta.space }),
+			...(meta.chosen === undefined ? {} : { chosen: meta.chosen }),
+			...(meta.thinking === undefined ? {} : { thinking: meta.thinking }),
+		};
+		this.metas.push(forked);
+		this.applied.set(forked.id, JSON.stringify(agent));
+		await this.save();
+		return forked.id;
+	}
+
+	/** Starts a run on the conversation as it is, as after a failure: what it would have done next. Only while it is idle. */
+	async goOn(id: number): Promise<void> {
+		if (this.watched.get(id)?.busy) throw new Error(`chat ${id} is working`);
+		await this.open(id);
+		await (await this.conversation(id)).submit({ type: "continue" }, this.context);
+	}
+
+	/** Starts the conversation's context anew; `handoff` is what it carries over, as a message. While it works, at its next step. */
+	async reset(id: number, handoff?: string): Promise<void> {
+		await (await this.conversation(id)).reset(handoff, this.context);
+	}
+
+	/** Compacts the conversation's context now, with `instructions` for the summary. */
+	async compact(id: number, instructions?: string): Promise<void> {
+		await (await this.conversation(id)).compact(instructions, this.context);
+	}
+
+	/**
+	 * Writes an entry of the app's own kind into the conversation's history, which the model does not see and the
+	 * transcript does not show: a mark, a note, a record kept with the conversation. `kind` is the writer's
+	 * (`<name>.<what>`), never the engine's (`pi.`) or the app's (`app.`).
+	 */
+	/**
+	 * With `edits`, the note also changes what the model is given of earlier entries from then on: `{ target, action:
+	 * "omit" }` leaves an entry out, `{ target, action: "replace", messages }` gives these messages instead (user,
+	 * assistant or tool result; never system). The entries stay in the history and the transcript. A note with edits
+	 * changes the context, so the engine places it at the next step boundary while the conversation works, and the
+	 * prompt cache after the first edited entry is lost.
+	 */
+	async note(id: number, kind: string, data: Json, edits?: Json): Promise<number> {
+		if (!reservedFree(kind)) throw new Error(`"${kind}" is not a kind of note: name it <name>.<what>, not pi. or app.`);
+		const conversation = await this.conversation(id);
+		const checked = edits === undefined || edits === null ? undefined : await this.checkEdits(conversation, edits);
+		const submission = await conversation.submit({ type: "write", entry: { kind, data: data as never, ...(checked === undefined ? {} : { edits: checked }) } }, this.context);
+		const done = await submission.wait(this.context);
+		if (done.entry === undefined) throw new Error(`the note was not written to chat ${id}`);
+		return done.entry as number;
+	}
+
+	/** Edits of a note, checked: each names an entry of this conversation, and a replacement is plain messages. */
+	private async checkEdits(conversation: Conversation, edits: Json): Promise<ContextEdit[]> {
+		if (!Array.isArray(edits) || edits.length === 0 || edits.length > 200) throw new Error("edits is a list of 1 to 200 { target, action }");
+		const out: ContextEdit[] = [];
+		for (const edit of edits) {
+			if (edit === null || typeof edit !== "object" || Array.isArray(edit)) throw new Error("each edit is { target, action }");
+			const target = edit.target;
+			if (typeof target !== "number" || !Number.isInteger(target)) throw new Error("an edit's target is an entry's id");
+			const found = await conversation.entries({ order: "ascending", minEntryId: target as EntryId, maxEntryId: target as EntryId }, 1, undefined, this.context);
+			if (found.items[0]?.id !== target) throw new Error(`entry ${target} is not in chat ${conversation.id}`);
+			if (edit.action === "omit") out.push({ target: target as EntryId, action: "omit" });
+			else if (edit.action === "replace") {
+				const messages = edit.messages;
+				if (!Array.isArray(messages)) throw new Error("a replace edit gives messages");
+				for (const message of messages)
+					if (message === null || typeof message !== "object" || Array.isArray(message) || !["user", "assistant", "toolResult"].includes(String(message.role)))
+						throw new Error("a replacement message is a user, assistant or tool result message, never a system one");
+				out.push({ target: target as EntryId, action: "replace", messages: messages as unknown as Message[] });
+			} else throw new Error('an edit\'s action is "omit" or "replace"');
+		}
+		return out;
+	}
+
+	/** Moves the conversation to another model, as if the person picked it there (`brain.afterResponse`). */
+	async move(id: number, model: string): Promise<void> {
+		await this.choose(id, { model });
+	}
+
+	/**
+	 * What a conversation's own work cost, as the engine keeps it (`pi.usage`): by model (`provider/id`, replies and the
+	 * summaries of its compactions) and by tool (what tools spent themselves, such as an image model), each with its
+	 * tokens and cost in US dollars, and the total.
+	 */
+	async usage(id: number): Promise<Json> {
+		await this.conversation(id);
+		const state = await this.harness.snapshot(UsageDoc, id as ConversationId, this.context);
+		const models = (state?.models ?? {}) as Record<string, UsageLike>;
+		const tools = (state?.tools ?? {}) as Record<string, UsageLike>;
+		const total = [...Object.values(models), ...Object.values(tools)].reduce(addUp, emptyUsage());
+		return JSON.parse(JSON.stringify({ models, tools, total })) as Json;
+	}
+
+	/**
+	 * Conversations whose words hold `query` (every word of it, any case): the person's messages and the agent's
+	 * answers, narration and thinking, not tool output. Newest first, with up to three passages each. It reads each
+	 * conversation's entries through the engine, newest first, at most `PER_CHAT` of them and `limit` conversations,
+	 * with archived ones only when asked.
+	 */
+	async search(query: string, options: { limit?: number; archived?: boolean; space?: string } = {}): Promise<Json> {
+		const words = query.toLowerCase().split(/\s+/).filter((word) => word !== "");
+		if (words.length === 0) return [];
+		const limit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 20)));
+		const found: Json[] = [];
+		const metas = [...this.metas]
+			.filter((meta) => (options.archived === true || meta.archived === undefined) && (options.space === undefined || meta.space === options.space))
+			.sort((a, b) => b.updatedAt - a.updatedAt);
+		for (const meta of metas) {
+			if (found.length >= limit) break;
+			const passages: { entry: number; text: string }[] = [];
+			const title = meta.title.toLowerCase();
+			let cursor: Json | undefined;
+			let read = 0;
+			let all = title;
+			do {
+				const conversation = await this.harness.conversation(meta.id as ConversationId, this.context);
+				if (conversation === undefined) break;
+				const page = await conversation.entries({ order: "descending" }, 200, cursor as never, this.context);
+				for (const entry of page.items) {
+					const text = wordsOf(entry);
+					if (text === "") continue;
+					all += `\n${text.toLowerCase()}`;
+					const lower = text.toLowerCase();
+					if (passages.length < 3 && words.some((word) => lower.includes(word))) passages.push({ entry: entry.id as number, text: passage(text, words) });
+				}
+				read += page.items.length;
+				cursor = (page.next ?? undefined) as Json | undefined;
+			} while (cursor !== undefined && read < PER_CHAT);
+			if (words.every((word) => all.includes(word)))
+				found.push({ chat: meta.id, title: meta.title, updatedAt: meta.updatedAt, space: meta.space ?? null, archived: meta.archived !== undefined, passages });
+		}
+		return found;
+	}
+
+	/** Takes a conversation off the list without deleting it: its space no longer uses it, and `restore` brings it back. */
+	async archive(id: number): Promise<void> {
+		const meta = this.metas.find((one) => one.id === id);
+		if (meta === undefined) throw new Error(`there is no chat ${id}`);
+		if (meta.archived !== undefined) return;
+		if (this.watched.get(id)?.busy) await this.stop(id);
+		meta.archived = Date.now();
+		if (meta.space !== undefined && this.inUse[meta.space] === id) delete this.inUse[meta.space];
+		await this.save();
+	}
+
+	/** Brings an archived conversation back onto the list. */
+	async restore(id: number): Promise<void> {
+		const meta = this.metas.find((one) => one.id === id);
+		if (meta === undefined) throw new Error(`there is no chat ${id}`);
+		if (meta.archived === undefined) return;
+		delete meta.archived;
+		await this.save();
+	}
+
+	/** The archived conversations, newest archived first. */
+	archived(): Json {
+		return this.metas
+			.filter((meta) => meta.archived !== undefined)
+			.sort((a, b) => (b.archived ?? 0) - (a.archived ?? 0))
+			.map((meta) => ({ ...meta }));
+	}
+
+	async remove(id: number): Promise<void> {
+		await this.stop(id);
+		const space = this.metas.find((meta) => meta.id === id)?.space;
+		this.metas = this.metas.filter((meta) => meta.id !== id);
+		// The space goes back to its latest conversation.
+		if (space !== undefined && this.inUse[space] === id) delete this.inUse[space];
+		await this.save();
+	}
+}
+
+/**
+ * Whether a kind of entry is free to write: `<name>.<what>`, never the engine's (`pi.`) or the app's (`app.`). The
+ * transcript trusts `app.said` for what the person said and who said it, so a writer must never make one.
+ */
+export const reservedFree = (kind: string): boolean => /^[a-z][a-z0-9-]*\.[a-zA-Z0-9._-]+$/.test(kind) && !kind.startsWith("pi.") && !kind.startsWith("app.");
+
+/** How many entries of one conversation `search` reads at most. */
+const PER_CHAT = 2_000;
+
+type UsageLike = { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens?: number; reasoning?: number; cost?: { total?: number } };
+const emptyUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, reasoning: 0, cost: 0 });
+const addUp = (sum: ReturnType<typeof emptyUsage>, one: UsageLike) => ({
+	input: sum.input + (one.input ?? 0),
+	output: sum.output + (one.output ?? 0),
+	cacheRead: sum.cacheRead + (one.cacheRead ?? 0),
+	cacheWrite: sum.cacheWrite + (one.cacheWrite ?? 0),
+	totalTokens: sum.totalTokens + (one.totalTokens ?? 0),
+	reasoning: sum.reasoning + (one.reasoning ?? 0),
+	cost: sum.cost + (one.cost?.total ?? 0),
+});
+
+/** The words of an entry a search reads: the person's message, the agent's text and thinking; not tools' output. */
+function wordsOf(entry: { kind: string; data?: unknown; model?: readonly unknown[] }): string {
+	if (entry.kind === SAID) return (entry.data as Said | undefined)?.text ?? "";
+	const message = entry.model?.[0] as { role?: string; content?: unknown } | undefined;
+	if (message?.role !== "assistant" || !Array.isArray(message.content)) return "";
+	return (message.content as { type: string; text?: string; thinking?: string }[])
+		.flatMap((part) => (part.type === "text" ? [part.text ?? ""] : part.type === "thinking" ? [part.thinking ?? ""] : []))
+		.join("\n");
+}
+
+/** Up to 200 characters of `text` around the first word found. */
+function passage(text: string, words: readonly string[]): string {
+	const lower = text.toLowerCase();
+	const at = Math.min(...words.map((word) => lower.indexOf(word)).filter((index) => index >= 0));
+	const start = Math.max(0, at - 80);
+	const end = Math.min(text.length, start + 200);
+	return `${start > 0 ? "…" : ""}${text.slice(start, end).replace(/\s+/g, " ").trim()}${end < text.length ? "…" : ""}`;
+}
+
+/** A transcript as `reduce` reads a view: its entries, without the places where more could be loaded. */
+function entriesOf(view: TranscriptView): Parameters<typeof reduce>[0] {
+	return { docs: view.docs, entries: view.items.flatMap((item) => (item.kind === "entry" ? [item.entry] : [])) };
+}

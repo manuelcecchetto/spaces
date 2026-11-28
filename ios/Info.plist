@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The iPhone app's Info.plist. It claims the spaces:// links, which pair the phone with a Mac (src/remote.rs), says
+  why it reaches the local network (the Mac), and names its icon: the app icon's scene without the Mac tile's corners and
+  rim, which iOS draws itself (AppIcon60x60@2x.png and @3x.png beside this file, from scripts/icon.py's scene).
+  Every orientation is listed, and the window's controller allows only what the app asks for (host.orientations,
+  gpui-ios's set_orientations): portrait until a script says otherwise. UIRequiresFullScreen stays: an iPad's Split View
+  is a whole layout of its own, which a script cannot turn on at run time.
+  Documents is the app's folder in Files (UIFileSharingEnabled, LSSupportsOpeningDocumentsInPlace): what host.save
+  keeps "downloads" lands there, "On My iPhone › Spaces". NSAllowsLocalNetworking lets a space's web page load from
+  the phone's own 127.0.0.1, where src/pages_proxy.rs serves it from the Mac. Location is asked only when a script asks (host.location).
+  For the App Store (scripts/ipa.sh): arm64 is required of a 64-bit binary. ITSAppUsesNonExemptEncryption false spares
+  TestFlight's compliance question for each internal build; it is not yet decided for the App Store, where the link's
+  own ChaCha20-Poly1305 (src/remote.rs, not the system's) may need "yes" with the mass-market exemption.
+-->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Spaces</string>
+	<key>CFBundleExecutable</key>
+	<string>Spaces</string>
+	<key>CFBundleIdentifier</key>
+	<string>app.usespaces.phone</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Spaces</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.4</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>CFBundleIcons</key>
+	<dict>
+		<key>CFBundlePrimaryIcon</key>
+		<dict>
+			<key>CFBundleIconFiles</key>
+			<array>
+				<string>AppIcon60x60</string>
+			</array>
+		</dict>
+	</dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>app.usespaces.pair</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>spaces</string>
+			</array>
+		</dict>
+	</array>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>MinimumOSVersion</key>
+	<string>17.0</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Scan the pairing code on your Mac, and take photos to show its assistant.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Choose a photo to show the assistant on your Mac.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>A space you made asks where you are, such as to log a run or the weather here.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Spaces reaches your Mac to show your spaces.</string>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+		<key>UISceneConfigurations</key>
+		<dict>
+			<key>UIWindowSceneSessionRoleApplication</key>
+			<array>
+				<dict>
+					<key>UISceneConfigurationName</key>
+					<string>Default Configuration</string>
+					<key>UISceneDelegateClassName</key>
+					<string>GPUIIosSceneDelegate</string>
+				</dict>
+			</array>
+		</dict>
+	</dict>
+	<key>UILaunchScreen</key>
+	<dict/>
+	<key>UIRequiredDeviceCapabilities</key>
+	<array>
+		<string>arm64</string>
+	</array>
+	<key>UIRequiresFullScreen</key>
+	<true/>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+</dict>
+</plist>

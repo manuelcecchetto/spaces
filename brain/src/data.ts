@@ -1,0 +1,175 @@
+// App data: JSON values the app's views show and the agent edits, stored as Pi Durable documents so a change is
+// committed with the same guarantees as the transcript. Every writer goes through `setData`, which is what lets the
+// topic `data/<key>` carry each change to the views following it.
+import type { Context } from "@earendil-works/chord/context";
+import { defineDoc, defineDocFamily, type Harness } from "@earendil-works/pi-durable";
+import { caller, type Json } from "./rpc.ts";
+import { has, publish, seed } from "./topics.ts";
+
+/**
+ * How many small changes a document may pile on its last full copy. Reading a document replays every change since
+ * that copy, all of them in memory at once, so without a limit a value written every minute takes longer to read
+ * each day and, in the end, more memory than the brain has (2026-11-23: 4.6 GB of history behind one key).
+ */
+export const REPLAY_LIMIT = 64;
+
+/**
+ * One document per key, such as `todos/items`. The value is wrapped because a document is a JSON object.
+ * Every write is stored as a full copy: a write replaces the whole value, so a change is as big as a copy anyway,
+ * and the storage drops what came before a full copy. A key therefore costs its newest value, not its history.
+ */
+const Value = defineDocFamily<{ value: Json; by?: string; at?: number }, null>({
+	kind: "app.value",
+	version: 1,
+	scope: "session",
+	family: true,
+	initial: () => ({ value: null }),
+	checkpointWhen: () => true,
+});
+
+/** The keys that hold a value, because a family cannot be listed. */
+const Keys = defineDoc<{ keys: string[] }>({
+	kind: "app.keys",
+	version: 1,
+	scope: "session",
+	initial: () => ({ keys: [] }),
+	checkpointWhen: (_value, _ops, { deltasSinceBase }) => deltasSinceBase >= REPLAY_LIMIT,
+});
+
+/**
+ * Who changed a value last and when, kept beside it (one per key, overwritten: there is no history), and every change
+ * as it happens on the topic `changes`, `{ n, recent: [{ n, key, by, at }] }` with the newest few. `by` is the
+ * request's `caller()`: "host", a paired device's id, or the brain's own work ("agent:<chat>", "update:<space>"…).
+ * Something that wants a history follows `changes` and keeps what it wants.
+ */
+const RECENT = 32;
+let changed = 0;
+const recent: { n: number; key: string; by: string; at: number }[] = [];
+seed("changes", { n: 0, recent: [] });
+function told(key: string, by: string, at: number): void {
+	recent.push({ n: ++changed, key, by, at });
+	recent.splice(0, Math.max(0, recent.length - RECENT));
+	publish("changes", { n: changed, recent: [...recent] } as unknown as Json);
+}
+
+/** Who changed a key last, and when; null for a key never written since this was kept. */
+export async function aboutData(harness: Harness, key: string, context: Context): Promise<{ by: string; at: number } | null> {
+	checkKey(key);
+	const doc = await harness.snapshot(Value, key, context);
+	return doc?.by === undefined || doc.at === undefined ? null : { by: doc.by, at: doc.at };
+}
+
+const KEY = /^[a-z0-9][a-z0-9._-]*(\/[a-zA-Z0-9][a-zA-Z0-9._-]*)+$/;
+const PREFIX = "data/";
+
+export function checkKey(key: unknown): asserts key is string {
+	if (typeof key !== "string" || !KEY.test(key))
+		throw new Error(`a data key is "<owner>/<name>", such as "todos/items"; got ${JSON.stringify(key)}`);
+}
+
+/** The data key a topic name follows, if it is a data topic. */
+export function dataKey(topic: string): string | undefined {
+	return topic.startsWith(PREFIX) ? topic.slice(PREFIX.length) : undefined;
+}
+
+export async function getData(harness: Harness, key: string, context: Context): Promise<Json> {
+	checkKey(key);
+	return ((await harness.snapshot(Value, key, context))?.value ?? null) as Json;
+}
+
+/** Makes the key's topic hold its stored value, so the first `wait` on it answers with that. */
+export async function loadData(harness: Harness, key: string, context: Context): Promise<void> {
+	if (!has(PREFIX + key)) seed(PREFIX + key, await getData(harness, key, context));
+}
+
+export async function setData(harness: Harness, key: string, value: Json, context: Context): Promise<void> {
+	checkKey(key);
+	const text = JSON.stringify(value);
+	const by = caller();
+	const at = Date.now();
+	let same = false;
+	await harness.commit(async (tx) => {
+		const doc = await tx.doc(Value, key, null);
+		// An updater often stores what it stored last time. That is no change: nothing is written and nobody is told.
+		same = JSON.stringify(doc.value) === text;
+		const index = await tx.doc(Keys);
+		// A key that holds null holds nothing: it is not listed (one written null before this is dropped now).
+		if (value === null && index.keys.includes(key)) index.keys.splice(index.keys.indexOf(key), 1);
+		if (same) return;
+		doc.value = value;
+		doc.by = by;
+		doc.at = at;
+		if (value !== null && !index.keys.includes(key)) index.keys.push(key);
+	}, context);
+	if (!same) {
+		publish(PREFIX + key, value);
+		told(key, by, at);
+	}
+}
+
+/**
+ * Adds records to the end of the list a key holds, starting the list when the key holds nothing. It reads and
+ * writes in one commit, so records added at the same time by several writers are all kept. Returns the list's length.
+ */
+export async function addData(harness: Harness, key: string, records: readonly Json[], context: Context): Promise<number> {
+	checkKey(key);
+	const by = caller();
+	const at = Date.now();
+	let list: Json[] = [];
+	await harness.commit(async (tx) => {
+		const doc = await tx.doc(Value, key, null);
+		if (doc.value !== null && !Array.isArray(doc.value))
+			throw new Error(`${key} does not hold a list, so nothing can be added to it; replace it with data_set instead`);
+		// What a transaction reads is a view of the stored value that ends with the commit, so the list is copied out
+		// as plain JSON before it is written back and published.
+		list = [...(JSON.parse(JSON.stringify(doc.value ?? [])) as Json[]), ...records];
+		if (records.length === 0) return;
+		doc.value = list;
+		doc.by = by;
+		doc.at = at;
+		const index = await tx.doc(Keys);
+		if (!index.keys.includes(key)) index.keys.push(key);
+	}, context);
+	if (records.length > 0) {
+		publish(PREFIX + key, list);
+		told(key, by, at);
+	}
+	return list.length;
+}
+
+export async function listKeys(harness: Harness, context: Context): Promise<string[]> {
+	return [...((await harness.snapshot(Keys, context))?.keys ?? [])].sort();
+}
+
+/**
+ * Takes a key away: its value becomes null (stored as one full copy, so what it held before is dropped by the
+ * storage), it leaves the list of keys, and the views following it are told null. The store has no other delete.
+ */
+export const deleteData = (harness: Harness, key: string, context: Context): Promise<void> => setData(harness, key, null, context);
+
+export type KeyAbout = { key: string; size: number; by: string | null; at: number | null };
+
+/**
+ * Every key that holds a value, with its size (the bytes of its value as JSON) and who changed it last, sorted by key;
+ * with `prefix`, only the keys that start with it. It reads every value, so it costs what the values weigh. A key
+ * listed with null from before nulls were taken out of the list is dropped from it here.
+ */
+export async function describeKeys(harness: Harness, context: Context, prefix = ""): Promise<KeyAbout[]> {
+	const found: KeyAbout[] = [];
+	const empty: string[] = [];
+	for (const key of await listKeys(harness, context)) {
+		if (!key.startsWith(prefix)) continue;
+		const doc = await harness.snapshot(Value, key, context);
+		if (doc === undefined || doc.value === null) {
+			empty.push(key);
+			continue;
+		}
+		found.push({ key, size: Buffer.byteLength(JSON.stringify(doc.value)), by: doc.by ?? null, at: doc.at ?? null });
+	}
+	if (empty.length > 0)
+		await harness.commit(async (tx) => {
+			const index = await tx.doc(Keys);
+			for (const key of empty) if (index.keys.includes(key)) index.keys.splice(index.keys.indexOf(key), 1);
+		}, context);
+	return found;
+}

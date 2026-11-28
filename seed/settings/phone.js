@@ -1,0 +1,253 @@
+// Settings › Devices: pairing an iPhone or another computer with this one, and the devices paired. Its id stays "phone".
+//
+// Pairing shows a QR code of a link that holds what the phone needs to reach this Mac and a key only the two of them
+// hold (`remote.pair` in the brain). The iPhone's Camera reads it and opens Spaces with the link; from then on the
+// phone shows this Mac's spaces and talks to its agent, over the Wi-Fi or Tailscale, while Spaces is open here. The
+// code goes away once its phone connected. Each phone paired can be forgotten, which cuts it off at once.
+//
+// Another computer is paired with the same link, copied instead of scanned: opened there (from a message, a note, the
+// browser's address bar), it opens Spaces, which asks and then shows this computer's spaces. Its installer on Windows
+// takes it too. On a computer that is such a window, this section says where it is connected, and disconnects it.
+//
+// Each device can be renamed, so two iPhones can be told apart. Every request the brain gets knows which device sent
+// it, and its `profile` holds whatever the app keeps about it (`remote.profile`); nothing here draws more than the name.
+
+import { PathBuilder, View, div } from "gpui-kit";
+import { h_flex, v_flex, Input, InputState } from "gpui-base";
+import { call } from "brain";
+import { connection, disconnect } from "host";
+import { follow } from "../lib/brain.js";
+import { ago } from "../lib/format.js";
+import { depth, radius, space, tone, type } from "../theme.js";
+import { button, dialog, dialogActions, dialogButton, page, setting, settingsGroup } from "../ui.js";
+
+/** @typedef {import("gpui-kit").Context} Context */
+/** @typedef {{ id: string, name: string, added: number, seen: number | null, connected: boolean, profile: Record<string, unknown> }} Device */
+
+export const name = "Devices";
+export const icon = "monitor-smartphone";
+
+/** The light around the code that a reader needs, in modules. */
+const QUIET = 4;
+
+/**
+ * The code drawn dark on white whatever the appearance, which every reader reads: each row's runs of dark modules as
+ * one shape, at a whole number of points a module.
+ * @param {string[]} rows
+ */
+const code = (rows) => {
+  const module = Math.max(3, Math.floor(232 / rows.length));
+  const side = rows.length * module;
+  let path = PathBuilder.fill();
+  rows.forEach((row, y) => {
+    for (let x = 0; x < row.length; ) {
+      if (row[x] !== "1") {
+        x++;
+        continue;
+      }
+      let end = x;
+      while (end < row.length && row[end] === "1") end++;
+      path = path.move_to(x * module, y * module).line_to(end * module, y * module).line_to(end * module, (y + 1) * module).line_to(x * module, (y + 1) * module).close();
+      x = end;
+    }
+  });
+  return div()
+    .flex_none()
+    .p(QUIET * module)
+    .rounded(radius.card)
+    .bg("#ffffff")
+    .child(window.paint_path(path.build(), "#000000").size(side));
+};
+
+export default class PhoneSettings extends View {
+  /** @param {unknown} _props @param {Context} cx */
+  init(_props, cx) {
+    /** @type {Device[]} */
+    this.devices = [];
+    /** The code on show, and the phone it pairs. @type {{ id: string, qr: string[] } | null} */
+    this.shown = null;
+    /** Why pairing failed, if it did. @type {string | null} */
+    this.failed = null;
+    /** A computer's link was just copied: the device it pairs, until it connects. @type {string | null} */
+    this.copied = null;
+    /** The field of the rename dialog. */
+    this.name = InputState.new({ placeholder: "Name" });
+    /** What Enter in the field does: the open dialog's save. */
+    this.named = () => undefined;
+    this.name.on("submit", () => this.named());
+    follow(cx, "remote/devices", (list) => {
+      this.devices = Array.isArray(list) ? list : [];
+      // Its phone connected: the code is done with.
+      if (this.devices.some((device) => device.id === this.shown?.id && device.seen !== null)) this.shown = null;
+      if (this.devices.some((device) => device.id === this.copied && device.seen !== null)) this.copied = null;
+    });
+    // "Last connected 5m ago" stays true.
+    cx.timer.every(30_000, (cx) => cx.notify());
+  }
+
+  /** @param {Context} cx */
+  pair(cx) {
+    this.failed = null;
+    cx.spawn(async (cx) => {
+      try {
+        const pairing = await call("remote.pair", { name: "iPhone" });
+        this.shown = { id: pairing.id, qr: pairing.qr };
+      } catch (error) {
+        this.failed = String(error?.message ?? error);
+      }
+      cx.notify();
+    });
+  }
+
+  /** Pairs another computer: its link goes on the clipboard, to open there. @param {Context} cx */
+  pairComputer(cx) {
+    this.failed = null;
+    cx.spawn(async (cx) => {
+      try {
+        const pairing = await call("remote.pair", { name: "Computer" });
+        cx.write_to_clipboard(pairing.link);
+        this.copied = pairing.id;
+        this.shown = null;
+      } catch (error) {
+        this.failed = String(error?.message ?? error);
+      }
+      cx.notify();
+    });
+  }
+
+  /** Asks for a device's new name. @param {Device} device @param {Context} cx */
+  rename(device, cx) {
+    const look = { colors: tone(cx), shadows: depth(cx) };
+    const field = this.name;
+    field.set_value(device.name);
+    const save = (this.named = () => {
+      window.close_dialog();
+      const next = field.value().trim();
+      if (next !== "" && next !== device.name) void call("remote.name", { id: device.id, name: next });
+    });
+    window.open_dialog(() =>
+      dialog(look, "Rename device", null)
+        .child(
+          Input.new(field)
+            .w_full()
+            .h(34)
+            .px(10)
+            .rounded(radius.control)
+            .border(1)
+            .border_color(look.colors.lineStrong)
+            .bg(look.colors.sunken)
+            .text_size(type.body)
+            .text_color(look.colors.fg),
+        )
+        .child(
+          dialogActions([
+            dialogButton(look, { id: "rename-device-cancel", label: "Cancel", onClick: () => void window.close_dialog() }),
+            dialogButton(look, { id: "rename-device-save", label: "Rename", kind: "main", onClick: save }),
+          ]),
+        ),
+    );
+    cx.timer.after(60, () => window.focus_next());
+  }
+
+  /** On a computer that is a window of another one: where, and the way back to its own spaces. @param {Context} cx */
+  connected(cx) {
+    const where = connection()?.name ?? "another computer";
+    return page(name, `This window shows the spaces of ${where}, while Spaces is open there.`, cx).child(
+      settingsGroup(
+        null,
+        [
+          setting(
+            {
+              title: `Connected to ${where}`,
+              words: "Disconnect to use the spaces of this computer again. Spaces starts again.",
+              control: button({ id: "devices-disconnect", label: "Disconnect", onClick: () => disconnect() }, cx),
+            },
+            cx,
+          ),
+        ],
+        cx,
+      ),
+    );
+  }
+
+  /** @param {Context} cx */
+  render(cx) {
+    if (connection() !== null) return this.connected(cx);
+    const colors = tone(cx);
+    const paired = this.devices.filter((device) => device.seen !== null);
+    return page(name, "Your spaces and the agent on your iPhone or another computer, while Spaces is open here. They talk directly, over your network or Tailscale.", cx)
+      .child(
+        settingsGroup(
+          null,
+          [
+            setting(
+              {
+                title: "Pair an iPhone",
+                words: this.failed ?? "Shows a code to scan with the iPhone's Camera.",
+                control:
+                  this.shown === null
+                    ? button({ id: "phone-pair", label: "Pair iPhone", kind: "main", onClick: (_event, cx) => this.pair(cx) }, cx)
+                    : button({ id: "phone-pair-done", label: "Done", onClick: (_event, cx) => ((this.shown = null), cx.notify()) }, cx),
+                below:
+                  this.shown === null
+                    ? undefined
+                    : h_flex()
+                        .w_full()
+                        .gap(space.lg)
+                        .pt(space.sm)
+                        .pb(space.xs)
+                        .items_center()
+                        .child(code(this.shown.qr))
+                        .child(
+                          v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(space.sm)
+                            .text_size(type.ui)
+                            .line_height(1.5)
+                            .text_color(colors.muted)
+                            .child(div().text_color(colors.fg).child("Open the Camera on your iPhone and point it at the code."))
+                            .child("Tap the Spaces link that shows over it. Spaces opens with your spaces.")
+                            .child("The code pairs one iPhone, and works until it has."),
+                        ),
+              },
+              cx,
+            ),
+            setting(
+              {
+                title: "Connect another computer",
+                words:
+                  this.copied === null
+                    ? "Copies a link. Send it to the other computer and open it there: Spaces opens and shows your spaces."
+                    : "Copied. Open it on the other computer, from a message, a note or the browser's address bar. It connects one computer, and works until it has.",
+                control: button({ id: "phone-pair-computer", label: this.copied === null ? "Copy link" : "Copy again", onClick: (_event, cx) => this.pairComputer(cx) }, cx),
+              },
+              cx,
+            ),
+          ],
+          cx,
+        ),
+      )
+      .when(paired.length > 0, (el) =>
+        el.child(
+          settingsGroup(
+            "Paired",
+            paired.map((device) =>
+              setting(
+                {
+                  title: device.name,
+                  words: device.connected ? "Connected now" : `Last connected ${ago(device.seen ?? 0) === "now" ? "just now" : `${ago(device.seen ?? 0)} ago`}`,
+                  control: h_flex()
+                    .gap(space.sm)
+                    .child(button({ id: `phone-rename-${device.id}`, label: "Rename", onClick: (_event, cx) => this.rename(device, cx) }, cx))
+                    .child(button({ id: `phone-forget-${device.id}`, label: "Forget", onClick: () => void call("remote.unpair", { id: device.id }) }, cx)),
+                },
+                cx,
+              ),
+            ),
+            cx,
+          ),
+        ),
+      );
+  }
+}

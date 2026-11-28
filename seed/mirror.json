@@ -1,0 +1,11 @@
+{
+	"about": "Which files of this Mac a phone keeps a copy of, read by the brain at every sync (remote.files). A file is copied when it matches keep, else when it does not match skip. Patterns are globs, lowercase, from the root of the published app (live) or of the uploads. To have a space's PDFs or audio on the phone, add \"**/*.pdf\" or \"**/*.m4a\" to uploads.keep.",
+	"live": {
+		"skip": ["**/*.d.ts", "**/jsconfig.json", "**/*.md", "spaces/*/web/**"],
+		"keep": []
+	},
+	"uploads": {
+		"skip": ["**"],
+		"keep": ["**/*.png", "**/*.jpg", "**/*.jpeg", "**/*.gif", "**/*.webp", "**/*.heic", "**/*.svg"]
+	}
+}

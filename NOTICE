@@ -1,0 +1,19 @@
+Spaces
+Copyright 2026 Manuel Cecchetto
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+This repository also holds work of others, each under its own licence:
+
+- vendor/        patched copies of libraries Spaces is built on (gpui-fast, gpui-base, gpui-shell, gpui-webview,
+                 gpui-fps, gpui-ios, lb-wry, webview2-com, quickjs-jit-sys). Each folder has its licence, and its
+                 PATCH.md says what was changed and why.
+- seed/lib/      pele.js (MIT, pele.LICENSE) and mathjax.js (Apache-2.0, mathjax.LICENSE), as published.
+- seed/assets/logos/   the marks of the model providers, from @lobehub/icons-static-svg (MIT). The marks belong
+                 to their owners.
+
+A built Spaces carries the licences of everything compiled or copied into it in THIRD-PARTY-LICENSES.txt, written
+by scripts/licenses.mjs.
+
+The licence covers the code. It does not give a right to the name "Spaces", to usespaces.app or to the ring icon
+(TRADEMARKS.md).

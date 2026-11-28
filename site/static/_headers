@@ -1,0 +1,17 @@
+# Cloudflare Pages. Files in /assets carry a hash of their content in their name, so a browser may keep them for good.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# What installed copies read to update themselves (brain/src/update.ts): never kept by a cache for long.
+/update.json
+  Cache-Control: no-cache
+  Access-Control-Allow-Origin: *
+
+/*
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+
+# The address Cloudflare gives every project is a second copy of the site: search engines keep to usespaces.app.
+https://:project.pages.dev/*
+  X-Robots-Tag: noindex

@@ -1,0 +1,10 @@
+target
+node_modules
+.DS_Store
+*.log
+gpui-kit.d.ts
+jsconfig.json
+run.pid
+site/dist
+__pycache__
+.wrangler

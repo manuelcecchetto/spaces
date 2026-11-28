@@ -1,0 +1,174 @@
+// Messages between views of the app. Any view sends one with `emit(name, value)`; a view that listens with
+// `on(cx, name, handler)` handles it with its own `cx` and re-renders itself, whichever view sent it.
+//
+// They stay in this copy of the app (the `bus` host module, `src/bus.rs`): a press on a phone shows the space on
+// that phone, at once, and not on the Mac. The agent showing the person what it made, and files dropped on the Mac's
+// window, come from the brain and reach every copy. A view that waited on a promise another view resolves would wake
+// up inside that view's turn, where `cx` speaks for the sender: `after` resolves in each view's own turn.
+//
+// Every message the window's own files send or handle, with its value. A space may send any of them, and listen to
+// any of them; the ones marked (brain) also come from the brain to every window of it.
+//
+//   open        "<space id>", or { space, page?, id?, title? } (brain: the agent's show)   a space as a new trail (main.js)
+//   go          { space?, page?, id?, title?, file?, line? }                              a link, one step deeper (main.js)
+//   back        null                                                                      one step back, as ⌘[ (main.js)
+//   select      <chat id>, or undefined for a new chat                                    a conversation in full (main.js, chat.js)
+//   settings    undefined, "<section>" ("model", "agent", "updates", "keys", "app"), "space:<id>"   Settings (main.js)
+//   onboarding  "open" | "close"                                                          the introduction (main.js)
+//   here        { space, page, id, chat, … } (main.js sends it; the brain keeps it)       where the person is
+//   beside      { space, chat: <id> | null } (brain, before its open)                     the conversation that comes along to a space
+//   visit       { chat } (a notification's click)                                         a conversation, in its space's notch if it has one
+//   notch       "open" | "close" | "type" | { text }                                      open the notch over the open space, close it,
+//                                                                                         open it with the keyboard in its field, or with
+//                                                                                         words put in that field (notch.js)
+//   notch-shown true | false (notch.js sends it)                                          whether the notch over the space is open
+//   type        "home" | "chat"                                                           the keyboard to that prompt field (composer.js)
+//   keys        null                                                                      the keyboard back to the window, for its shortcuts
+//   drop        [Upload] (brain: files dropped or pasted on the window)                   main.js routes them on as attach
+//   attach      { to: "notch" | "home" | "chat", files: [Upload] }                        files for that prompt field (notch.js, composer.js)
+//               { to: "space", space, files }                                             for a space that says `export const drops = true`
+//               { to: "settings", section, files }                                        for the section of Settings in sight
+//   unsent      { chat, text, files, place? } (lib/brain.js)                              a steer stopped before it was read, back to its field
+//   chat-resolved { before: <local id>, chat: <id> } (lib/brain.js)                       a new conversation got its real id
+//   chat-actions null (lib/brain.js)                                                      a send, stop or answer changed what views show
+//   answer-confirmed { chat, question } (lib/brain.js)                                    an answer reached the brain
+//   action-error { text } (lib/brain.js)                                                  a send, stop or answer failed: main.js shows it
+//   esc-armed   true | false (main.js)                                                    one Esc more stops the agent (chat.js says so)
+//   tray-type   null (tray.js)                                                            the menu bar's panel opened: keyboard to its field
+//   local:<key> <value> (lib/brain.js `local.set`)                                        a window's own value changed
+//   link        { url, from } (src/links.rs)                                              a spaces:// link opened from outside, untrusted;
+//                                                                                         main.js routes it with lib/links.js
+//   menu        { id } (src/native.rs)                                                    an item added with native.menus/dockMenu `message`
+//   hotkey      { id } (src/native.rs)                                                    a shortcut of native.hotkeys, from any app
+//   tray-menu   { id } (src/tray.rs)                                                      an item of native.trayMenu chosen
+//   notification { space, chat, action, reply?, tag? } (src/notify.rs)                    a notification's button or reply
+//
+// So a space can open its notch with the keyboard in it (`emit("notch", "type")`), hand the person's files to the
+// agent there (`emit("attach", { to: "notch", files })`), or take a dropped file itself (`drops` and `attach`).
+
+import { call } from "brain";
+import { after, post } from "bus";
+// As a whole: a window of an older Spaces (a phone or a PC not yet updated runs this same file) lacks the newer names.
+import * as host from "host";
+
+/**
+ * Whether this window is a Spaces of its own served by another computer's brain: a phone, or a desktop connected to
+ * one. The rule of the whole app: the brain holds the state, and the window the person presses in does the act. So
+ * here a file opens on this device (`openFile`), a download lands in this device's Downloads, the file dialog is this
+ * device's (`files.pick`), and what only makes sense on the brain's computer (its Finder, its settings file, its
+ * macOS permissions) is not offered: `.when(!away(), …)`. The brain refuses a device that asks it to act on its own
+ * computer, so nothing pressed here ever pops up there.
+ */
+export const away = () => (typeof host.away === "function" ? host.away() : host.phone() !== null || (host.connection?.() ?? null) !== null);
+
+/** @param {string} name @param {any} [value] */
+export function emit(name, value) {
+  post(name, value ?? null);
+  // Where the person is: the brain keeps it, so work started from a space knows the page.
+  if (name === "here") call("ui.emit", { name, value: value ?? null });
+}
+
+/**
+ * Follows a link: to a page of the space the person is on, to another space, or to a page of another space. The
+ * window shows it as a step deeper, which the person goes back from with the button beside the sidebar's, or with
+ * ⌘[. A page is the file `spaces/<space>/pages/<page>.js`, and its View is given `{ id }`.
+ *
+ *   go({ page: "day", id: day.id, title: "Day 2" })        // a page of this space
+ *   go({ space: "calendar" })                              // another space
+ *   go({ space: "calendar", page: "day", id: "2026-11-14", title: "Saturday" })
+ *
+ * `title` is what the way back calls it; without one, a page is called by its file's name and a space by
+ * its own. @param {{ space?: string, page?: string, id?: string | number, title?: string }} to
+ */
+export const go = (to) => emit("go", to);
+
+/**
+ * Opens a file of the computer Spaces runs on in the app for it (a PDF in Preview, a document in Word), on the device
+ * the person is at: there itself, or on a window of another device (`away`) a copy fetched and opened on that device.
+ * Something that would run (an app, a script) is only shown in its folder. Rejects with a sentence when it cannot.
+ * @param {string} path Full, from `~/`, or a kept upload's `src` (`uploads/…`). @returns {Promise<void>}
+ */
+export async function openHere(path) {
+  if (!away()) return void (await call("files.open", { path }));
+  // A phone shows the copy in QuickLook (`host.open`); one from before it could do nothing with it.
+  if (host.phone() !== null && typeof host.share !== "function") throw new Error("Update Spaces on this iPhone to open files here.");
+  if (typeof host.save !== "function") throw new Error("Update Spaces on this device to open files here.");
+  const file = await call("files.read", { path });
+  host.open(await host.save(file.name, file.data, "opened"));
+}
+
+/**
+ * Offers a file of the computer Spaces runs on to the other apps of the phone the person is at (AirDrop, Mail, Save to
+ * Files): the system's share sheet, with a copy fetched onto the phone. Resolves with `{ done, activity }`. Rejects on
+ * a desktop, which has no share sheet a script opens. `host.share` takes words and addresses too.
+ * @param {string} path Full, from `~/`, or a kept upload's `src`. @param {{ text?: string, url?: string }} [more]
+ * @returns {Promise<{ done: boolean, activity: string | null }>}
+ */
+export async function shareHere(path, more = {}) {
+  if (typeof host.share !== "function" || host.phone() === null) throw new Error("Sharing is for a phone.");
+  const file = await call("files.read", { path });
+  return host.share({ files: [await host.save(file.name, file.data, "opened")], ...more });
+}
+
+/** `openHere` for a press: what goes wrong is logged. @param {string} path */
+export const openFile = (path) => void openHere(path).catch((error) => console.error(`could not open ${path}: ${error?.message ?? error}`));
+
+/**
+ * A link's address as a file, when it is one: `/full/path`, `~/path` or `file://…`, with a line as `:12`, `:12:4`
+ * or `#L12`. @param {string} url @returns {{ path: string, line?: number } | undefined}
+ */
+export function fileOf(url) {
+  let text = url.trim().replace(/^<|>$/g, "");
+  if (text.startsWith("file://")) text = text.slice("file://".length);
+  if (!text.startsWith("/") && !text.startsWith("~/") && text !== "~") return undefined;
+  let line;
+  const hash = /#L(\d+)(?:-L?\d+)?$/.exec(text);
+  if (hash !== null) ((line = Number(hash[1])), (text = text.slice(0, hash.index)));
+  const colon = /:(\d+)(?::\d+)?$/.exec(text);
+  if (line === undefined && colon !== null) ((line = Number(colon[1])), (text = text.slice(0, colon.index)));
+  try {
+    text = decodeURIComponent(text);
+  } catch {
+    // A path with a lone "%" is a path.
+  }
+  return { path: text, ...(line !== undefined ? { line } : {}) };
+}
+
+/**
+ * What a link in markdown (the agent's answers) does when pressed. `space:<id>` opens that space as a step deeper,
+ * `space:<id>/<page>/<record id>` a page of it (through `go`, so from a space it is a step deeper); a file (`/path`,
+ * `~/path`, `file://`) opens in its app on the device the person is at (`openFile`); a web address goes
+ * to the browser, as the text view would have sent it. `TextView.markdown(...).on_link_click(followLink)`.
+ * @param {string} url @param {import("gpui-kit").Context} cx
+ */
+export function followLink(url, cx) {
+  const file = fileOf(url);
+  if (file !== undefined) return openFile(file.path);
+  const match = /^spaces?:(?:\/\/)?([a-z0-9-]+)(?:\/([a-z0-9-]+)(?:\/(.+?))?)?\/?$/.exec(url.trim());
+  if (match !== null) {
+    const [, space, page, id] = match;
+    return go({ space, page, id: id === undefined ? undefined : decodeURIComponent(id) });
+  }
+  if (/^https?:\/\//.test(url)) cx.open_url(url);
+}
+
+/** One step back along the trail, as the back button at the top does. */
+export const back = () => emit("back");
+
+/**
+ * Handles every message of a name for as long as the view lives, then re-renders it. Call it from `init`.
+ * @param {import("gpui-kit").Context} cx @param {string} name
+ * @param {(value: any, cx: import("gpui-kit").Context) => void} handler
+ */
+export function on(cx, name, handler) {
+  return cx.spawn(async (cx) => {
+    /** The number of the last message handled. What was sent before the view existed is not for it. */
+    let seen = (await after(-1)).n;
+    for (;;) {
+      const { n, recent } = await after(seen);
+      for (const message of recent) if (message.n > seen && message.name === name) handler(message.value ?? undefined, cx);
+      seen = n;
+      cx.notify();
+    }
+  });
+}

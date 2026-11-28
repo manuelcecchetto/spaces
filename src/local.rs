@@ -1,0 +1,237 @@
+//! What this window does itself, on the computer it runs on.
+//!
+//! The rule (`brain/src/device.ts` says it for the brain): the brain holds the state, and the window a person presses
+//! in does the act. A window of another computer's Spaces (`crate::remote`) is a Spaces of its own that is served by
+//! that brain, so a file it opens opens here, its file dialog is this computer's, and what it saves lands in this
+//! computer's Downloads. The brain is asked only for the bytes (`files.read`, `space.export`) or handed them
+//! (`files.receive`); it never opens, shows or asks anything on its own computer for another device, and refuses to.
+//!
+//! Scripts reach this through `host.open`, `host.download` and `host.pick` (`theme.rs`); a space's web page through
+//! its bridge, whose requests `pages_proxy.rs` answers here instead of sending them on.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
+
+use gpui_kit::{App, PathPromptOptions};
+
+/// What needs the app's own thread: the system's dialog, and handing a file to the system.
+enum Ask {
+    Open(PathBuf),
+    Reveal(PathBuf),
+    Pick(PathPromptOptions, async_channel::Sender<Result<Vec<PathBuf>, String>>),
+}
+
+static ASKS: LazyLock<(async_channel::Sender<Ask>, async_channel::Receiver<Ask>)> = LazyLock::new(async_channel::unbounded);
+
+/// Answers what scripts and pages ask of this computer, for as long as the app runs. What an earlier run opened is
+/// cleared away first: those copies were only for looking at.
+pub fn follow(cx: &mut App) {
+    let _ = std::fs::remove_dir_all(opened());
+    cx.spawn(async move |cx| {
+        while let Ok(ask) = ASKS.1.recv().await {
+            // Development only: with `SPACES_DEV_OPENS=<file>` what would be handed to the system is written there
+            // instead, a line each, so a test sees what a press opened without an app coming up on the screen.
+            if let Some(log) = std::env::var_os("SPACES_DEV_OPENS")
+                && let Some(line) = match &ask {
+                    Ask::Open(path) => Some(format!("open {}\n", path.display())),
+                    Ask::Reveal(path) => Some(format!("reveal {}\n", path.display())),
+                    Ask::Pick(..) => None,
+                }
+            {
+                use std::io::Write as _;
+                if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
+                    let _ = file.write_all(line.as_bytes());
+                }
+                continue;
+            }
+            match ask {
+                // A phone has no app to hand a file to and no Finder (GPUI's calls do nothing on iOS): it shows the
+                // file in QuickLook, and "reveal" offers the share sheet, where Save to Files is (`phone.rs`).
+                #[cfg(target_os = "ios")]
+                Ask::Open(path) => {
+                    if let Err(error) = crate::phone::preview(path) {
+                        tracing::warn!("could not show the file: {error}");
+                    }
+                }
+                #[cfg(target_os = "ios")]
+                Ask::Reveal(path) => {
+                    if let Err(error) = crate::phone::share(vec![path], None, None, None) {
+                        tracing::warn!("could not share the file: {error}");
+                    }
+                }
+                #[cfg(not(target_os = "ios"))]
+                Ask::Open(path) => cx.update(|cx| cx.open_with_system(&path)),
+                #[cfg(not(target_os = "ios"))]
+                Ask::Reveal(path) => cx.update(|cx| cx.reveal_path(&path)),
+                // A phone's file dialog is Files (`photos.rs`); what was chosen is kept as copies here, as paths.
+                #[cfg(target_os = "ios")]
+                Ask::Pick(_options, reply) => match crate::photos::pick("files") {
+                    Ok(picked) => {
+                        cx.background_executor()
+                            .spawn(async move {
+                                let kept = picked.recv().await.unwrap_or_default().into_iter().filter_map(|(name, bytes)| keep(&name, &bytes).ok()).collect();
+                                drop(reply.send(Ok(kept)).await);
+                            })
+                            .detach();
+                    }
+                    Err(error) => drop(reply.try_send(Err(error))),
+                },
+                #[cfg(not(target_os = "ios"))]
+                Ask::Pick(options, reply) => {
+                    let chosen = cx.update(|cx| cx.prompt_for_paths(options));
+                    cx.background_executor()
+                        .spawn(async move {
+                            let answer = match chosen.await {
+                                Ok(Ok(chosen)) => Ok(chosen.unwrap_or_default()),
+                                Ok(Err(error)) => Err(error.to_string()),
+                                Err(_) => Err("the dialog was closed before it answered".to_owned()),
+                            };
+                            drop(reply.send(answer).await);
+                        })
+                        .detach();
+                }
+            }
+        }
+    })
+    .detach();
+}
+
+/// Where the copies of files opened from the other computer are kept, until the next start.
+fn opened() -> PathBuf {
+    crate::kernel::home().join("opened")
+}
+
+/// A file's own name out of what was asked: no folder, no leading dot, never empty.
+fn plain(name: &str) -> String {
+    let name = name.rsplit(['/', '\\']).next().unwrap_or_default().trim().trim_start_matches('.');
+    if name.is_empty() { "file".to_owned() } else { name.to_owned() }
+}
+
+/// `name` in `folder`, or "name 2.ext", "name 3.ext" when it is taken: nothing of the person's is written over.
+fn free(folder: &Path, name: &str) -> PathBuf {
+    let (stem, extension) = match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
+        _ => (name, String::new()),
+    };
+    let mut path = folder.join(name);
+    let mut n = 2;
+    while path.exists() {
+        path = folder.join(format!("{stem} {n}{extension}"));
+        n += 1;
+    }
+    path
+}
+
+fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    // Written beside and moved into place, so a file is never seen half written.
+    let partial = path.with_extension("part");
+    std::fs::write(&partial, bytes)?;
+    std::fs::rename(&partial, path)
+}
+
+/// Keeps `bytes` as `name` in this computer's Downloads, under a free name. Returns where.
+pub fn download(name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    let path = free(&crate::paths::downloads(), &plain(name));
+    write(&path, bytes)?;
+    Ok(path)
+}
+
+/// Keeps `bytes` as `name` among the copies this window opened, each in a folder of its own so it keeps its name.
+pub fn keep(name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = opened().join(n.to_string()).join(plain(name));
+    write(&path, bytes)?;
+    Ok(path)
+}
+
+/// What a double-click would run rather than show, by its extension, as the brain's `RUNS` (`brain/src/open.ts`).
+const RUNS: [&str; 26] = [
+    "app", "command", "tool", "terminal", "pkg", "mpkg", "workflow", "scpt", "applescript", "action", "dmg", "jar", "fileloc", "webloc",
+    "inetloc", "sh", "zsh", "bash", "exe", "bat", "cmd", "com", "msi", "ps1", "vbs", "lnk",
+];
+
+/// Whether opening `path` would run something. A copy written here is never executable, so only the name says.
+pub fn runs(path: &Path) -> bool {
+    path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| {
+        let extension = extension.to_ascii_lowercase();
+        extension == "scr" || RUNS.contains(&extension.as_str())
+    })
+}
+
+/// Opens a file of this computer in the app for it; what would run is only shown in the file manager.
+pub fn open(path: PathBuf) {
+    drop(ASKS.0.try_send(if runs(&path) { Ask::Reveal(path) } else { Ask::Open(path) }));
+}
+
+/// Shows a file of this computer in the file manager, selected.
+pub fn reveal(path: PathBuf) {
+    drop(ASKS.0.try_send(Ask::Reveal(path)));
+}
+
+/// Opens this computer's dialog for choosing files. The answer comes once the person closed it: the paths chosen,
+/// none when they chose nothing.
+pub fn pick(multiple: bool, prompt: Option<String>) -> async_channel::Receiver<Result<Vec<PathBuf>, String>> {
+    let (reply, answer) = async_channel::bounded(1);
+    let options = PathPromptOptions { files: true, directories: false, multiple, prompt: prompt.map(Into::into) };
+    drop(ASKS.0.try_send(Ask::Pick(options, reply)));
+    answer
+}
+
+/// The most one file handed to the other computer may weigh, as the brain's own limit (`LIMIT` in `brain/src/files.ts`).
+const LIMIT: u64 = 100 * 1024 * 1024;
+
+/// The files at `paths` as the brain takes them (`files.receive`): each one's name and its bytes in base64. What is
+/// not a file, cannot be read or is too large is left out.
+pub fn read(paths: &[PathBuf]) -> Vec<(String, String)> {
+    use base64::Engine as _;
+    paths
+        .iter()
+        .filter(|path| path.metadata().is_ok_and(|file| file.is_file() && file.len() <= LIMIT))
+        .filter_map(|path| {
+            let bytes = std::fs::read(path).map_err(|error| tracing::warn!("{} could not be read: {error}", path.display())).ok()?;
+            Some((path.file_name()?.to_string_lossy().into_owned(), base64::engine::general_purpose::STANDARD.encode(bytes)))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_only_a_name() {
+        assert_eq!(plain("../../.ssh/authorized_keys"), "authorized_keys");
+        assert_eq!(plain(r"C:\Users\x\Startup\run.bat"), "run.bat");
+        assert_eq!(plain(".zshrc"), "zshrc");
+        assert_eq!(plain("  "), "file");
+        assert_eq!(plain("Report Q3.pdf"), "Report Q3.pdf");
+    }
+
+    #[test]
+    fn a_taken_name_is_left_alone() {
+        let folder = std::env::temp_dir().join(format!("spaces-local-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        write(&folder.join("a.pdf"), b"1").unwrap();
+        assert_eq!(free(&folder, "a.pdf"), folder.join("a 2.pdf"));
+        write(&folder.join("a 2.pdf"), b"2").unwrap();
+        assert_eq!(free(&folder, "a.pdf"), folder.join("a 3.pdf"));
+        assert_eq!(free(&folder, "notes"), folder.join("notes"));
+        assert_eq!(std::fs::read(folder.join("a.pdf")).unwrap(), b"1");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn what_would_run_is_not_opened() {
+        assert!(runs(Path::new("/x/Install.command")));
+        assert!(runs(Path::new("/x/setup.EXE")));
+        assert!(runs(Path::new("/x/saver.scr")));
+        assert!(!runs(Path::new("/x/report.pdf")));
+        assert!(!runs(Path::new("/x/notes")));
+    }
+}

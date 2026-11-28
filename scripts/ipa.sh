@@ -1,0 +1,75 @@
+#!/bin/sh
+# Builds the iPhone app for the App Store and TestFlight: target/ios/Spaces.ipa, signed with the team's Apple
+# Distribution certificate and its App Store profile. With UPLOAD=1 it also sends it to App Store Connect.
+#
+# Needs: the iOS release binary (cargo build --release --target aarch64-apple-ios --bin spaces, with the private
+# toolchain AGENTS.md names), Xcode, SPACES_IOS_IDENTITY (the Apple Distribution identity), and in ~/.spaces-signing (SPACES_SIGNING): appstore.mobileprovision, asc.json and
+# its AuthKey_<id>.p8 (App Store Connect API key), keychain-password for SPACES_SIGN_KEYCHAIN.
+# The version is Cargo.toml's; the build number is the time (BUILD=<n> to choose one), since every upload needs a
+# higher one. Usage: sh scripts/ipa.sh
+set -e
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+SIGNING=${SPACES_SIGNING:-$HOME/.spaces-signing}
+KEYCHAIN=${SPACES_SIGN_KEYCHAIN:-$HOME/Library/Keychains/spaces-codesign.keychain-db}
+IDENTITY=${SPACES_IOS_IDENTITY:?name the Apple Distribution identity to sign with}
+BINARY=${SPACES_IOS_BINARY:-$ROOT/target/aarch64-apple-ios/release/spaces}
+export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
+OUT=$ROOT/target/ios; WORK=$OUT/work; APP=$WORK/Payload/Spaces.app
+P=/usr/libexec/PlistBuddy
+VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)
+BUILD=${BUILD:-$(date -u +%Y%m%d%H%M)}
+
+[ -f "$BINARY" ] || { echo "No iOS binary at $BINARY" >&2; exit 1; }
+rm -rf "$WORK"; mkdir -p "$APP" "$OUT"
+cp "$BINARY" "$APP/Spaces"
+cp "$ROOT/ios/Info.plist" "$ROOT/ios/PrivacyInfo.xcprivacy" "$APP/"
+cp "$SIGNING/appstore.mobileprovision" "$APP/embedded.mobileprovision"
+
+# The icon: an asset catalog of the one 1024-pixel picture, which actool turns into Assets.car and the sizes iOS
+# reads from the bundle; its partial Info.plist names them.
+CAT=$WORK/Assets.xcassets; mkdir -p "$CAT/AppIcon.appiconset"
+cp "$ROOT/ios/AppIcon.png" "$CAT/AppIcon.appiconset/AppIcon.png"
+printf '{"info":{"author":"xcode","version":1}}' > "$CAT/Contents.json"
+printf '{"images":[{"filename":"AppIcon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' \
+  > "$CAT/AppIcon.appiconset/Contents.json"
+xcrun actool "$CAT" --compile "$APP" --platform iphoneos --minimum-deployment-target 17.0 \
+  --target-device iphone --app-icon AppIcon --output-partial-info-plist "$WORK/icon.plist" \
+  --output-format human-readable-text --notices --warnings --errors > "$WORK/actool.txt" || { cat "$WORK/actool.txt"; exit 1; }
+
+# What the App Store reads of the bundle besides ios/Info.plist: the version, the platform and the SDK it was built
+# with, iPhone only, and the icon actool made.
+I=$APP/Info.plist
+$P -c "Set :CFBundleShortVersionString $VERSION" -c "Set :CFBundleVersion $BUILD" "$I"
+$P -c "Delete :CFBundleIcons" "$I"
+$P -c "Merge $WORK/icon.plist" "$I"
+SDK=$(xcrun --sdk iphoneos --show-sdk-version)
+XCODE=$(xcodebuild -version | sed -n 's/^Xcode \([0-9]*\)\.\([0-9]*\).*/\1\20/p')
+for kv in "CFBundleSupportedPlatforms array" "UIDeviceFamily array"; do $P -c "Add :${kv% *} ${kv#* }" "$I"; done
+$P -c "Add :CFBundleSupportedPlatforms:0 string iPhoneOS" -c "Add :UIDeviceFamily:0 integer 1" \
+  -c "Add :DTPlatformName string iphoneos" -c "Add :DTPlatformVersion string $SDK" \
+  -c "Add :DTSDKName string iphoneos$SDK" -c "Add :DTSDKBuild string $(xcrun --sdk iphoneos --show-sdk-build-version)" \
+  -c "Add :DTPlatformBuild string $(xcrun --sdk iphoneos --show-sdk-build-version)" \
+  -c "Add :DTXcode string $XCODE" -c "Add :DTXcodeBuild string $(xcodebuild -version | sed -n 's/^Build version //p')" \
+  -c "Add :DTCompiler string com.apple.compilers.llvm.clang.1_0" \
+  -c "Add :BuildMachineOSBuild string $(sw_vers -buildVersion)" "$I"
+plutil -convert binary1 "$I"
+plutil -lint "$I" >/dev/null
+
+# Signed with the profile's own entitlements (beta-reports-active lets TestFlight take it).
+security cms -D -i "$APP/embedded.mobileprovision" > "$WORK/profile.plist"
+$P -x -c "Print :Entitlements" "$WORK/profile.plist" > "$WORK/entitlements.plist"
+security unlock-keychain -p "$(cat "$SIGNING/keychain-password")" "$KEYCHAIN"
+codesign --force --timestamp --keychain "$KEYCHAIN" --sign "$IDENTITY" --entitlements "$WORK/entitlements.plist" "$APP"
+codesign --verify --strict --deep "$APP"
+
+rm -f "$OUT/Spaces.ipa"
+(cd "$WORK" && /usr/bin/ditto -c -k --sequesterRsrc --keepParent Payload "$OUT/Spaces.ipa")
+echo "$OUT/Spaces.ipa $VERSION ($BUILD)"
+
+# altool reads the key as AuthKey_<id>.p8 from API_PRIVATE_KEYS_DIR.
+if [ "${UPLOAD:-0}" = 1 ]; then
+  KEY=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["keyId"])' "$SIGNING/asc.json")
+  ISSUER=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["issuerId"])' "$SIGNING/asc.json")
+  API_PRIVATE_KEYS_DIR=$SIGNING xcrun altool --validate-app -f "$OUT/Spaces.ipa" -t ios --apiKey "$KEY" --apiIssuer "$ISSUER"
+  API_PRIVATE_KEYS_DIR=$SIGNING xcrun altool --upload-app -f "$OUT/Spaces.ipa" -t ios --apiKey "$KEY" --apiIssuer "$ISSUER"
+fi
