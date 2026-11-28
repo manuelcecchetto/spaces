@@ -23,8 +23,11 @@
 //                                                                                         words put in that field (notch.js)
 //   notch-shown true | false (notch.js sends it)                                          whether the notch over the space is open
 //   type        "home" | "chat"                                                           the keyboard to that prompt field (composer.js)
+//   draft       { place: "home" | "chat", text }                                          words put in that prompt field, not sent (composer.js)
 //   keys        null                                                                      the keyboard back to the window, for its shortcuts
 //   drop        [Upload] (brain: files dropped or pasted on the window)                   main.js routes them on as attach
+//   drop-started { id, count }, drop-ended { id } (the host)                              files are being kept; main.js sends attaching
+//   attaching   { to, id, count }, then { id, count: 0 }                                  that field shows `count` waiting tiles until then
 //   attach      { to: "notch" | "home" | "chat", files: [Upload] }                        files for that prompt field (notch.js, composer.js)
 //               { to: "space", space, files }                                             for a space that says `export const drops = true`
 //               { to: "settings", section, files }                                        for the section of Settings in sight
@@ -136,8 +139,12 @@ export async function shareHere(path, more = {}) {
   return host.share({ files: [await host.save(file.name, file.data, "opened")], ...more });
 }
 
-/** `openHere` for a press: what goes wrong is logged. @param {string} path */
-export const openFile = (path) => void openHere(path).catch((error) => console.error(`could not open ${path}: ${error?.message ?? error}`));
+/** An error's sentence for the person, without the name of the call it came through ("`brain.call`: "). @param {any} error */
+export const saying = (error) => String(error?.message ?? error).replace(/^`[^`]+`:\s*/, "");
+
+/** `openHere` for a press: what goes wrong is said to the person (`action-error`). @param {string} path */
+export const openFile = (path) =>
+  void openHere(path).catch((error) => emit("action-error", { text: `Could not open ${path.split("/").pop() || path}: ${saying(error)}` }));
 
 /**
  * A link's address as a file, when it is one: `/full/path`, `~/path` or `file://…`, with a line as `:12`, `:12:4`

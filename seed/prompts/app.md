@@ -625,6 +625,7 @@ await data.set("meals/log", [...log, { id, photo: file.src, tile: file.tile }]);
 
 - A message can carry files. You see a picture yourself, and you are given the path of every file to read with your tools. In a space, `agent.here(space, prompt, { files })` sends them with the work.
 - A file dropped on the window, or a picture or file pasted with ⌘V into a field, goes to the notch while a space is open, which opens with the file ready to send. So "drop a photo of your meal" already works in every space; a button with `files.pick` is for when the space wants the photo for one thing. A space that takes them itself (a chat attaching them to the message being written) says `export const drops = true` in its `main.js` and listens with `on(cx, "attach", …)` for `{ to: "space", space, files }`, while its notch is closed; while Settings is open they go to the section in sight as `{ to: "settings", section, files }`. `.on_file_drop((event, cx) => …)` on one element takes files dropped from the Finder on it (`event.paths`, this Mac's) before the window does.
+- A folder, or a file over 100 MB, of this Mac is attached where it is: nothing is copied, its `path` is the person's own, it has `folder: true` when it is one, and it is gone from the message if the original is later moved. Read it at `path` like any other.
 - Never build a field for a path, and never ask the person to paste one. If a space needs a file, it has a button that opens the dialog.
 
 ## Asking the person
@@ -638,6 +639,7 @@ A question waits through a restart of the app: the card comes back and the answe
 ## What the runtime guide leaves out
 
 - Lucide icons are available by name: `icon("trash", 16)` from `ui.js`, or `Icon.new("icons/trash.svg")` from "gpui-component". The app needs no `icons/` directory of its own. A name this build does not have draws nothing, and `publish` refuses it with the names near it: prefer the plain name (`trash`, not `trash-2`), and take the one it suggests (`message-circle-question-mark`, not `message-circle-question`).
+- A space can wear an icon of its own instead of Lucide's: an SVG file in its folder, named `export const icon = "./icon.svg"`, drawn in the sidebar, menus and links at the same size and tinted like the others (draw it on a 24 grid with `stroke="currentColor"` or `fill="currentColor"`); `"./logo.svg#original"` keeps the drawing's own colours, for a logo. `icon("spaces/<id>/icon.svg", 16)` draws one anywhere. When the person asks for their own icon, a brand's mark or a drawing of yours, write the SVG yourself; `publish` refuses an icon file that is not there.
 - A base `Button` (from "gpui-base") centres its children; add `.justify_start()` for a row that reads from the left.
 - The rows of a `MessageScroller` are built after `render` returned, so they must not use its `cx`: read `tone(cx)` before and pass the colours in, as `chat.js` does. After anything changes a row's height, call `remeasure()` on the scroller's state.
 - `.line_height(n)` with a bare number is a multiple of the font size, as in CSS. Write `.line_height(1.5)` or `.line_height("22px")`, never `.line_height(22)`.

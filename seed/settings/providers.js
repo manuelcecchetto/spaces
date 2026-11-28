@@ -11,12 +11,19 @@ import { View } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
 import Connect from "../connect.js";
 import { follow, providers } from "../lib/brain.js";
+import { away, emit } from "../lib/bus.js";
 import { depth, radius, space, tone, type } from "../theme.js";
 import { button, dialog, dialogActions, dialogButton, iconButton, setting, settingsGroup } from "../ui.js";
 import { providerMark } from "../marks.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {import("../connect.js").Provider} Provider */
+
+/**
+ * Says in a toast why a change to an account did not happen (the claude CLI missing, a refused rename), so a dialog
+ * that closed does not read as done. @param {Promise<unknown>} work @param {string} what
+ */
+const tell = (work, what) => void work.catch((error) => emit("action-error", { text: `${what}: ${error?.message ?? error}` }));
 
 export default class Accounts extends View {
   /** @param {unknown} _props @param {Context} cx */
@@ -57,7 +64,7 @@ export default class Accounts extends View {
             kind: "danger",
             onClick: () => {
               window.close_dialog();
-              providers.signOut(provider.id);
+              tell(providers.signOut(provider.id), `Not signed out of ${provider.name}`);
             },
           }),
         ]),
@@ -78,7 +85,7 @@ export default class Accounts extends View {
             kind: "danger",
             onClick: () => {
               window.close_dialog();
-              providers.removeAccount(provider.id);
+              tell(providers.removeAccount(provider.id), `${provider.name} was not removed`);
             },
           }),
         ]),
@@ -97,7 +104,7 @@ export default class Accounts extends View {
   rename(cx) {
     const words = this.newName.value().trim();
     if (this.renaming === null || words === "") return;
-    providers.renameAccount(this.renaming, words);
+    tell(providers.renameAccount(this.renaming, words), "The account was not renamed");
     this.renaming = null;
     cx.notify();
   }
@@ -159,7 +166,8 @@ export default class Accounts extends View {
               .gap(space.xs)
               .items_center()
               .child(iconButton(`account-rename-${provider.id}`, "pencil", (_event, cx) => this.startRenaming(provider, cx), cx).tooltip("Rename"))
-              .when(!signing, (el) =>
+              // Signing out is the computer Spaces runs on's own (the brain refuses it from another device).
+              .when(!signing && !(provider.connected && away()), (el) =>
                 el.child(
                   provider.connected
                     ? button({ id: `account-sign-out-${provider.id}`, label: "Sign out", onClick: (_event, cx) => this.signOut(provider, cx) }, cx)
@@ -202,13 +210,13 @@ export default class Accounts extends View {
                           label: "Add account",
                           disabled: this.busy(),
                           // The account appears below at once, with the steps of signing in to it.
-                          onClick: () => providers.addAccount(provider.id),
+                          onClick: () => tell(providers.addAccount(provider.id), `No account was added to ${provider.name}`),
                         },
                         cx,
                       ),
                     ),
                   )
-                  .when(provider.canSignOut, (el) =>
+                  .when(provider.canSignOut && !away(), (el) =>
                     el.child(button({ id: `sign-out-${provider.id}`, label: "Sign out", onClick: (_event, cx) => this.signOut(provider, cx) }, cx)),
                   ),
                 // Adding an account to it: the steps of signing in, right under it.

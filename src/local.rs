@@ -80,7 +80,7 @@ pub fn follow(cx: &mut App) {
                 },
                 #[cfg(not(target_os = "ios"))]
                 Ask::Pick(options, reply) => {
-                    let chosen = cx.update(|cx| cx.prompt_for_paths(options));
+                    let chosen = cx.update(|cx| prompt_for_paths(options, cx));
                     cx.background_executor()
                         .spawn(async move {
                             let answer = match chosen.await {
@@ -190,6 +190,12 @@ const LIMIT: u64 = 100 * 1024 * 1024;
 /// not a file, cannot be read or is too large is left out.
 pub fn read(paths: &[PathBuf]) -> Vec<(String, String)> {
     use base64::Engine as _;
+    // Said, not skipped in silence: to the person a file that did not attach is a "+" that did nothing.
+    let left = paths.iter().filter(|path| !path.metadata().is_ok_and(|file| file.is_file() && file.len() <= LIMIT)).count();
+    if left > 0 {
+        let text = if left == 1 { "1 item was not sent: a folder, or a file over 100 MB, cannot go to another computer.".to_owned() } else { format!("{left} items were not sent: folders, and files over 100 MB, cannot go to another computer.") };
+        crate::bus::post("action-error".into(), serde_json::json!({ "text": text }));
+    }
     paths
         .iter()
         .filter(|path| path.metadata().is_ok_and(|file| file.is_file() && file.len() <= LIMIT))
@@ -233,5 +239,114 @@ mod tests {
         assert!(runs(Path::new("/x/saver.scr")));
         assert!(!runs(Path::new("/x/report.pdf")));
         assert!(!runs(Path::new("/x/notes")));
+    }
+}
+
+/// The system's dialog for choosing files. On a Mac it is a sheet of the window in front: it slides from its title bar
+/// and stays on it, so a click on the window cannot put the window over the dialog and leave it waiting out of sight
+/// behind (2026-11-28: "the + opens the file picker behind the window"). GPUI's own is a free panel; it is still what
+/// opens when no window is in front, and on other systems.
+pub fn prompt_for_paths(options: PathPromptOptions, cx: &mut App) -> impl std::future::Future<Output = Result<anyhow::Result<Option<Vec<PathBuf>>>, ()>> + use<> {
+    #[cfg(target_os = "macos")]
+    let sheet = sheet::pick(&options);
+    #[cfg(not(target_os = "macos"))]
+    let sheet: Option<sheet::Answer> = None;
+    let free = sheet.is_none().then(|| cx.prompt_for_paths(options));
+    async move {
+        match (sheet, free) {
+            (Some(sheet), _) => sheet.recv().await.map_err(drop),
+            (None, Some(free)) => free.await.map_err(drop),
+            (None, None) => Err(()),
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod sheet {
+    pub type Answer = async_channel::Receiver<anyhow::Result<Option<Vec<std::path::PathBuf>>>>;
+}
+
+#[cfg(target_os = "macos")]
+mod sheet {
+    // `msg_send!` of objc 0.2 names a cfg this crate does not have.
+    #![allow(unexpected_cfgs)]
+
+    use std::{cell::Cell, ffi::CStr, path::PathBuf};
+
+    use block::ConcreteBlock;
+    use gpui_kit::PathPromptOptions;
+    use objc::{
+        class, msg_send,
+        runtime::{NO, Object, YES},
+        sel, sel_impl,
+    };
+
+    pub type Answer = async_channel::Receiver<anyhow::Result<Option<Vec<PathBuf>>>>;
+
+    /// Opens the dialog as a sheet of the key window (else the main one); none when there is no window to hang it on.
+    pub fn pick(options: &PathPromptOptions) -> Option<Answer> {
+        // SAFETY: AppKit on the main thread, which is where the app's own asks are answered (`follow`).
+        unsafe {
+            let app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
+            let mut window: *mut Object = msg_send![app, keyWindow];
+            if window.is_null() {
+                window = msg_send![app, mainWindow];
+            }
+            if window.is_null() {
+                return None;
+            }
+            // A window that already shows a sheet cannot take a second one: leave it to the free panel.
+            let shown: *mut Object = msg_send![window, attachedSheet];
+            if !shown.is_null() {
+                return None;
+            }
+            let panel: *mut Object = msg_send![class!(NSOpenPanel), openPanel];
+            if panel.is_null() {
+                return None;
+            }
+            let yes_no = |on: bool| if on { YES } else { NO };
+            let _: () = msg_send![panel, setCanChooseFiles: yes_no(options.files)];
+            let _: () = msg_send![panel, setCanChooseDirectories: yes_no(options.directories)];
+            let _: () = msg_send![panel, setAllowsMultipleSelection: yes_no(options.multiple)];
+            let _: () = msg_send![panel, setCanCreateDirectories: YES];
+            let _: () = msg_send![panel, setResolvesAliases: NO];
+            if let Some(prompt) = &options.prompt
+                && let Ok(text) = std::ffi::CString::new(prompt.as_str())
+            {
+                let text: *mut Object = msg_send![class!(NSString), stringWithUTF8String: text.as_ptr()];
+                let _: () = msg_send![panel, setPrompt: text];
+            }
+            let (sender, answer) = async_channel::bounded(1);
+            let sender = Cell::new(Some(sender));
+            let _: *mut Object = msg_send![panel, retain];
+            let done = ConcreteBlock::new(move |response: isize| {
+                let Some(sender) = sender.take() else { return };
+                // `NSModalResponseOK`.
+                let chosen = (response == 1).then(|| chosen(panel));
+                let _: () = msg_send![panel, release];
+                let _ = sender.try_send(Ok(chosen));
+            })
+            .copy();
+            let _: () = msg_send![panel, beginSheetModalForWindow: window completionHandler: &*done];
+            Some(answer)
+        }
+    }
+
+    /// The files chosen in the panel, where they are.
+    unsafe fn chosen(panel: *mut Object) -> Vec<PathBuf> {
+        let urls: *mut Object = msg_send![panel, URLs];
+        let count: usize = msg_send![urls, count];
+        (0..count)
+            .filter_map(|n| {
+                let url: *mut Object = msg_send![urls, objectAtIndex: n];
+                let file: bool = msg_send![url, isFileURL];
+                if !file {
+                    return None;
+                }
+                let path: *mut Object = msg_send![url, path];
+                let text: *const std::os::raw::c_char = msg_send![path, UTF8String];
+                (!text.is_null()).then(|| PathBuf::from(unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned()))
+            })
+            .collect()
     }
 }

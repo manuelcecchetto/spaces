@@ -3,6 +3,12 @@
 // Kept independent of GPUI so delayed, failed and reordered replies can be tested without a window.
 import { randomUUID } from "crypto";
 
+/** The brain's reason, as a sentence: without the "Error: " a thrown error is printed with. Exported for the tests. */
+export const said = (error) => {
+  const text = String(error?.message ?? error ?? "").replace(/^Error: /, "").trim();
+  return text === "" ? "Try again." : /[.!?]$/.test(text) ? text : `${text}.`;
+};
+
 export class ChatActions {
   constructor(call, changed, event) {
     this.call = call;
@@ -84,7 +90,7 @@ export class ChatActions {
       this.pending.delete(ref);
       if (fresh && this.created.has(chat)) this.created.get(chat).sent = undefined;
       this.event("unsent", { chat: this.resolve(chat), text: entry.text, files: entry.files, ...(entry.returnTo ? { place: entry.returnTo } : {}) });
-      this.event("action-error", { text: `Send not confirmed: ${error}` });
+      this.event("action-error", { text: `The message was not sent; it is back in the field. ${said(error)}` });
       this.changed();
       throw error;
     });
@@ -133,12 +139,13 @@ export class ChatActions {
     if (topic === "questions") return (value ?? []).filter((one) => !this.stops.has(one.chat) && !this.answers.has(`${one.chat}/${one.id}`));
     if (topic === "assistants") {
       const next = { ...(value ?? {}) };
-      for (const row of this.created.values()) if (row.space) next[row.space] = row.id;
+      for (const row of this.created.values()) if (row.space && row.sent) next[row.space] = row.id;
       return next;
     }
     if (topic !== "chats") return value;
     const rows = [...(value ?? [])];
-    for (const row of this.created.values()) rows.unshift({ id: row.id, title: row.title, updatedAt: row.updatedAt, busy: this.view(row.id).busy, ...(row.space ? { space: row.space } : {}) });
+    // A new conversation whose first send failed is kept only for its retry: no row stands for it meanwhile.
+    for (const row of this.created.values()) if (row.sent) rows.unshift({ id: row.id, title: row.title, updatedAt: row.updatedAt, busy: this.view(row.id).busy, ...(row.space ? { space: row.space } : {}) });
     return rows.map((row) => this.stops.has(row.id) ? { ...row, busy: false } : this.view(row.id).busy ? { ...row, busy: true } : row);
   }
 
@@ -161,7 +168,7 @@ export class ChatActions {
       if (!view?.busy) this.stops.delete(real);
     }).catch((error) => {
       this.stops.delete(this.resolve(chat));
-      this.event("action-error", { text: `Could not stop: ${error}` });
+      this.event("action-error", { text: `Could not stop the work. ${said(error)}` });
       throw error;
     }).finally(() => { this.changed(); });
     state.sent = sent;
@@ -178,7 +185,7 @@ export class ChatActions {
       return value;
     }).catch((error) => {
       this.answers.delete(key);
-      this.event("action-error", { text: `Answer not sent: ${error}` });
+      this.event("action-error", { text: `The answer was not sent. ${said(error)}` });
       this.changed();
       throw error;
     });

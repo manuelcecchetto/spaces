@@ -196,6 +196,38 @@ A GPUI app whose whole interface is scripts that the app's own agent edits. Read
   scratch window, publish with `app.undo`: copying files into `live` by hand is not a publish, the window never hears.
   Scroll restoration is not guaranteed on iOS: on the iPhone 18 Pro simulator, Back from a detail opened at
   the bottom of a long space returned to the top on both the original and the pull-to-refresh change.
+- A click is the innermost pressable element's (2026-11-28, click-through; `vendor/gpui-fast/PATCH.md`): before, every
+  element with `on_click` under the pointer heard it, so a checkbox or a "+" inside a row pressed the row too. And the
+  file dialog is a sheet of the window in front (`prompt_for_paths` in `src/local.rs`, GPUI's free panel only when no
+  window is in front or one already has a sheet): the free panel went behind the window at the next click on it, and
+  "+" seemed to do nothing. Screen capture is denied to the agent's shell; Cua Driver's `get_window_state` of a scratch
+  window (its own pid) pictures native dialogs, which `app.look` does not.
+- Attaching (2026-11-28, click-through): `keep` in `brain/src/files.ts` copies a file into the uploads, and attaches
+  a folder or a file over `LIMIT` (100 MB) where it is, as a link in the uploads whose `path` is the person's own
+  (`upload` resolves it; `folder: true`); both were skipped without a word before. From another computer such a file
+  cannot be sent and `local::read` says so (`action-error`). The small notch draws what was attached and the pictures
+  of an answer and of the call under way (`prose`, `picture` in `seed/lib/pictures.js`, shared with `chat.js`); pulled
+  tall, files dropped on it go to the field in sight (`attach` to `notch-chat`). `brain/test/keep.test.ts`; seen in a
+  scratch window with `SPACES_DEV_MODEL=1` and "synthetic pictures".
+- A pasted or dropped file shows at once (2026-11-28): `files::hand_over` posts `drop-started` `{ id, count }` before
+  the brain keeps the files and `drop-ended` after, `main.js` sends them on as `attaching` to the field they are for,
+  and `attachments` in `ui.js` draws `waiting` empty tiles with a spinner. On the iPhone a pasted photo was read as PNG
+  (`read_from_clipboard` in `vendor/gpui-ios`): seconds of the main thread and tens of megabytes sent to the Mac in
+  base64, with nothing in the field meanwhile. It is now the clipboard's own JPEG or PNG bytes, else JPEG at 0.85.
+  The tiles were seen in a scratch window (`ui.emit` of `attaching`); the iOS half was only compiled
+  (`cargo check --target aarch64-apple-ios-sim`), not timed on a phone.
+- The launch sweep (2026-11-28): fourteen read-only agents listed 91 bugs a stranger would hit, and eight more fixed
+  them by part, each on a branch merged here. What was wrong, what changed where and how each was tried is in
+  `sweep-notes/<part>.md` (kernel, window, field, chat, settings, words, parts, updaters): read the one for the files
+  you touch. Left open there: a picture replaced by a publish stays cached until restart, a publish whose window
+  fails to load is already live, and the menu bar panel's render error.
+- A phone that folds open (2026-11-28, tried on the iPhone Duo simulator): `main.js` lets a phone whose screen is squat
+  (`SQUAT`, long side over short under 1.7; a phone is 2 and more) turn sideways with `host.orientations`, and at
+  `DOCKED` (820) wide the sidebar stands beside the sheet (`docked()`), with no menu button, scrim or drawer pan. An
+  upright-only app on a screen held sideways is drawn by iOS scaled down in the middle, and `UIScreen.bounds` and
+  `nativeBounds` both report that box, so the screen's size cannot tell the inner screen; its shape can. Closed, the
+  cover screen sideways (678 wide) keeps the drawer. The simulator's fold and rotation are Device Hub's buttons
+  (`simctl` has none); `simctl io screenshot --display 1` is the cover screen and `--display 3` the inner one.
 - The publish gate renders each view once with no props, so code that runs only after a click (the open notch, a
   page reached by a link) is not checked by it: click through it with `dev.input` before calling it done.
   Evidence: `flex_shrink()` without an argument passed every check and broke the window at the first link.
@@ -800,6 +832,17 @@ A GPUI app whose whole interface is scripts that the app's own agent edits. Read
   `Contents/MacOS/Spaces` under `env -i HOME=… USER=… SHELL=/bin/sh PATH=/usr/bin:/bin:/usr/sbin:/sbin
   DEVELOPER_DIR=/nonexistent SPACES_HOME=<new>` (with `PI_CODING_AGENT_DIR=<empty>` for no sign-ins); the log says
   `git: the app's own`. 0.1.1 passed that on 2026-11-16: first start, a publish, the agent's shell, Undo.
+- Settings › Devices is listed on a phone too (2026-11-28): 0.1.26 shipped it for desktops only, and with no sidebar
+  on a phone nothing there listed, switched or added a computer. On a phone the section is `connected()` in
+  `seed/settings/phone.js`: the computers with Show and Forget, and "Scan a code…". Not yet tried on a phone.
+- Releases are built on GitHub since 0.1.26 (2026-11-28): the public repository `manuelcecchetto/spaces` holds only
+  the clean lineage (local branch `public`: each release is one `git commit-tree` of branch `open-source`'s tree on
+  top of it, never main's history), and its `.github/workflows/release.yml` builds a tag `v<version>` for the Mac
+  (signed and notarized from repository secrets, `SPACES_NOTARY_KEY*` in `scripts/dmg.sh`), Windows and Linux into a
+  draft release. Then by hand: publish the draft (the REST API by release id; `gh release edit` does not find a
+  draft by tag), `scripts/release-manifest.py` with the DMG downloaded from the release, `_redirects` and `BUILD`,
+  and the site deploy. R2 is no longer used. A just-published asset can answer 404 for some minutes: read it back
+  before deploying the site. The phone is `UPLOAD=1 sh scripts/ipa.sh` from this Mac.
 - The site is the Cloudflare Pages project `usespaces` (usespaces.pages.dev, and usespaces.app once its DNS record
   exists). To publish: `python3 site/build.py [--live] && npx wrangler pages deploy site/dist --project-name
   usespaces --branch main`, gated on the build's exit code, then read `robots.txt` and a page's headers back from
@@ -942,6 +985,24 @@ A GPUI app whose whole interface is scripts that the app's own agent edits. Read
   writes the icons' names black on a light Mac and white on a dark one, so the ground is a mid grey both read on, not
   the icon's near-black. Seen mounted on a dark Mac with both bars on; not seen on a light one, and the signed,
   notarized run of the whole script was not made. dmgbuild still calls `hdiutil`, which macOS 27 warns about.
+- A stranger's first minutes (2026-11-28, first-run; tried with 0.1.26 and the fix under `env -i` with a bare PATH, no
+  Claude Code, an empty `PI_CODING_AGENT_DIR`). The introduction's provider tiles are a `Connect` view made while
+  `onboarding.js` loads, and nothing drew them again when the `login` topic changed: Sign in on Claude without Claude
+  Code looked dead until Back and Next. `onboarding.js` now notifies `this.connect` on each `login` and `providers`
+  value. Without Claude Code, signing in asks to install it (`claudeLogin` in `providers.ts`, a `select` step) and runs
+  Anthropic's `curl -fsSL https://claude.ai/install.sh | bash` into `~/.local/bin` on the person's yes, then signs in
+  (about 15 s, then the claude.ai page). Never bundle Claude Code: its licence does not allow redistribution. The login
+  shell: tcsh and csh refuse `-ilc` and are asked with `-ic` (`shellArgs`); whatever the shell does, `addKnownPaths`
+  then adds `~/.local/bin`, Homebrew's and npm's folders that exist, so a slow or failing profile no longer hides an
+  installed `claude`. With no preferred model, the first everyday one is chosen (`SPECIAL` in `brain.ts`): a Gemini key
+  chose Deep Research Max preview. A provider's error is one sentence (`plainError` in `chat.ts`): a wrong key's first
+  message showed fifteen lines of nested JSON. Home offers "Used AI agents a lot? Start from how you work", which puts
+  `STARTER` in home's field unsent (bus message `draft`). Still open: a key is not checked when it is added.
+  A space's icon may be its own SVG (2026-11-28): `export const icon = "./icon.svg"` (`glyphOf` in `main.js` makes it
+  `spaces/<id>/icon.svg`), drawn by `icon()` in `ui.js` with `svg()`, so tinted by the text colour like Lucide's; with
+  `#original` it is drawn with `image()` in its own colours. `iconProblems` refuses one that is not there. Tried in a
+  scratch window: a stroked triangle tinted, a two-colour logo kept. Before, only a Lucide name worked, and a publish
+  refused any other.
 - An app opened from the Dock has launchd's environment (PATH `/usr/bin:/bin:/usr/sbin:/sbin`), so the kernel sets
   `SPACES_LOGIN_ENV` in a bundle and the brain reads the login shell's environment (`brain/src/shell.ts`, about
   1.3 s, overlapped with making the app ready and awaited before `ModelRuntime.create()`). Without it Claude Code

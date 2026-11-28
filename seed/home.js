@@ -9,17 +9,38 @@
 
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import Composer from "./composer.js";
+import Composer, { takePicked } from "./composer.js";
 import Connect from "./connect.js";
 import { chats, follow } from "./lib/brain.js";
 import { emit } from "./lib/bus.js";
 import { enter } from "./motion.js";
-import { space, tone, type } from "./theme.js";
+import { ring } from "./ring.js";
+import { radius, space, tone, type } from "./theme.js";
 import { phone } from "host";
 import { COLUMN } from "./layout.js";
 import { fieldInset, group, icon, pill, sheetFoot } from "./ui.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
+
+/**
+ * The first thing home offers someone who already works with AI agents: a prompt, put in the field and not sent, that
+ * has the agent get to know them from their past sessions (Claude Code, Codex, pi, Cursor…): what they work on, how
+ * they work with an agent, what keeps coming back. From that it proposes how this app should start for them. They
+ * read it, change it and send it themselves; it reads only files on this Mac.
+ */
+const STARTER = `Get to know how I work from my past AI sessions on this Mac, then propose how Spaces should start for me.
+
+1. Find my session histories, read-only: Claude Code (~/.claude/projects), Codex (~/.codex/sessions), pi (~/.pi/agent/sessions), Cursor, Gemini CLI (~/.gemini), Aider (.aider.chat.history.md in my projects) and any other agent you recognise. Tell me which you found, how many sessions and over what period.
+2. Read the last few weeks and describe me back to myself, briefly:
+   - what I work on: the projects, the areas of my life, how my time splits between them;
+   - how I work with an agent: what I usually ask for, how I phrase it, how much I steer, what I check by hand, what I keep re-explaining or re-pasting;
+   - my rhythms: what I do daily or weekly, what I wait on, what I come back to;
+   - what goes well, and what keeps costing me time or comes back broken.
+   Quote a short example in my own words where it helps.
+3. Propose how this app should start for me: three to five spaces I would open every day (a project with its folder and how work is done there, a tracker, a dashboard that updates itself, a place for a recurring task), what each shows, and what it could run by itself or with one button. Add anything about how you should work with me that you learned, as notes I can keep.
+4. Ask me which ones to set up, and in what order, before building anything.
+
+Never copy secrets, keys, tokens or other people's private details into your answer or into the app's data, and do not send anything off this Mac.`;
 
 /** Things to build that home offers. One press starts the conversation that builds it. */
 const IDEAS = [
@@ -59,7 +80,8 @@ export default class Home extends View {
 
   /** Starts the conversation that builds an idea, and shows it. @param {string} prompt @param {Context} cx */
   build(prompt, cx) {
-    emit("select", chats.send(undefined, prompt).chat);
+    // On the model and thinking picked in home's menu, as a message typed there would be.
+    emit("select", chats.send(undefined, prompt, takePicked("home")).chat);
   }
 
   /** The first thing a new Mac shows: what the app needs before it can think, and the ways to give it. @param {Context} cx */
@@ -103,6 +125,10 @@ export default class Home extends View {
 
   /** @param {Context} cx */
   render(cx) {
+    // Until the brain has said whether a model is connected (on a new Mac it waits for the login shell and the
+    // providers), the app's ring: home's field and pills would start a conversation that cannot be answered yet.
+    if (this.model === undefined) return div().size_full().flex().items_center().justify_center().child(ring("home-wait", cx));
+    ring("home-wait", cx, { shown: false });
     if (this.model === null) return this.welcome(cx);
     const edges = phone();
     if (edges !== null) return this.pocket(edges, cx);
@@ -143,9 +169,10 @@ export default class Home extends View {
           .child(
             v_flex()
               .w_full()
-              .pt(space.lg)
-              .gap(space.sm)
+              .pt(space.md)
+              .gap(space.md)
               .map(enter("home-offers", cx))
+              .child(this.starter(cx))
               .child(
                 this.offers(
                   "Build",
@@ -160,6 +187,36 @@ export default class Home extends View {
               ),
           ),
       );
+  }
+
+  /**
+   * "Used AI a lot? Try this prompt": puts `STARTER` in the field, unsent, for the person to read first.
+   * @param {Context} cx
+   */
+  starter(cx) {
+    const colors = tone(cx);
+    return h_flex()
+      .id("home-starter")
+      .w_full()
+      .gap(space.md)
+      .items_center()
+      .p(space.md)
+      .rounded(radius.field)
+      .bg(colors.wash)
+      .cursor_pointer()
+      .hover((style) => style.bg(colors.hover))
+      .active((style) => style.opacity(0.62))
+      .on_click(() => emit("draft", { place: "home", text: STARTER }))
+      .child(div().flex_none().size(32).flex().items_center().justify_center().rounded(radius.field - space.md).bg(colors.raised).text_color(colors.accent).child(icon("scroll-text", 16)))
+      .child(
+        v_flex()
+          .flex_1()
+          .min_w_0()
+          .gap(2)
+          .child(div().text_size(type.ui).font_medium().text_color(colors.fg).child("Used AI agents a lot? Start from how you work"))
+          .child(div().text_size(type.small).text_color(colors.muted).child("A prompt that reads your past sessions on this Mac and proposes the spaces to start with.")),
+      )
+      .child(div().flex_none().size(32).flex().items_center().justify_center().text_color(colors.faint).child(icon("arrow-up-left", 14)));
   }
 
   /**
@@ -204,9 +261,11 @@ export default class Home extends View {
                   .child("Ask anything, or describe a tool and it becomes part of this app."),
               )
               .child(
-                div()
+                v_flex()
                   .w_full()
+                  .gap(space.md)
                   .map(enter("home-offers", cx))
+                  .child(this.starter(cx))
                   .child(
                     this.offers(
                       "Build",
@@ -231,9 +290,9 @@ export default class Home extends View {
     return h_flex()
       .w_full()
       .items_center()
-      .justify_center()
       .flex_wrap()
       .gap(space.sm)
+      .pl(space.md)
       .child(div().flex_none().pr(space.xs).text_size(type.small).text_color(tone(cx).faint).child(label))
       .children(pills);
   }

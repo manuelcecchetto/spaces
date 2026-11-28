@@ -54,7 +54,7 @@ const STORAGE_FAILED = 75;
  * wins. config.json's `fallbackModels` replaces the list; `brain.model` is asked after it, and told what config.json
  * named (`configured`).
  */
-const PREFERRED = ["openai-codex/gpt-6.1-sol", "openai-codex/gpt-6-sol", "anthropic/claude-opus-5-5", "xai/grok-4.7"];
+const PREFERRED = ["openai-codex/gpt-6.1-sol", "openai-codex/gpt-6-sol", "claude-code/claude-opus-5-5", "anthropic/claude-opus-5-5", "google/gemini-pro-latest", "xai/grok-4.7"];
 /** How long a conversation thinks when nothing chose: config.json's `thinkingLevel` replaces it. */
 const THINKS: NonNullable<Config["thinkingLevel"]> = "medium";
 const THINKING: readonly NonNullable<Config["thinkingLevel"]>[] = ["off", "minimal", "low", "medium", "high", "xhigh"];
@@ -91,9 +91,13 @@ function preferred(available: Available): Chosen | undefined {
 		const found = name === undefined || !name.includes("/") ? undefined : named(name, available);
 		if (found !== undefined) return found;
 	}
-	const first = available[0];
-	return first === undefined ? undefined : { provider: first.provider, modelId: first.id };
+	// None of those: the first everyday model, not the first by name, which for a Gemini key was a Deep Research
+	// preview that answers in minutes. Specialised, preview and small models only when nothing else is there.
+	const everyday = available.find((model) => !SPECIAL.test(model.id)) ?? available[0];
+	return everyday === undefined ? undefined : { provider: everyday.provider, modelId: everyday.id };
 }
+/** Models that are not for everyday work in the app: previews, research, robotics, small or single-purpose ones. */
+const SPECIAL = /preview|research|robotics|embed|tts|image|audio|realtime|lite|nano|mini|gemma|search|transcribe|-\d{2}-\d{4}$/i;
 
 async function pickModel(): Promise<Chosen | undefined> {
 	return preferred(await models.getAvailable());
@@ -363,6 +367,8 @@ settingsSeeded = true;
 void refreshCatalogue();
 setInterval(() => void refreshCatalogue(), 6 * 3_600_000).unref();
 harness.resume();
+// A run Spaces quit in the middle of goes on: its conversation is followed, so the sidebar shows it working and its end is told.
+void chats.followLive().catch((error: unknown) => console.error(`the live conversations could not be followed: ${String(error)}`));
 // A storage error closes the Harness, and every conversation and updater after it fails until a new one opens. The
 // window starts a new brain when this one exits with STORAGE_FAILED (`src/brain.rs`), which checks the live documents
 // again before it opens the storage.
@@ -691,7 +697,10 @@ handle(
 	"chat.configure",
 	async (params) => {
 		const id = chatId(params);
-		await chats.choose(id, pickOf(params));
+		const pick = pickOf(params);
+		// A model that cannot be used now is refused, not kept: kept, the chat ran on another and the pick went back unsaid.
+		if (pick.model !== undefined && named(pick.model, await models.getAvailable()) === undefined) throw new Error(`the model "${pick.model}" cannot be used now`);
+		await chats.choose(id, pick);
 		const compaction = params.compaction === null ? null : params.compaction !== undefined && typeof params.compaction === "object" && !Array.isArray(params.compaction) ? (params.compaction as CompactionSettings) : undefined;
 		const maxTurns = params.maxTurns === null ? null : typeof params.maxTurns === "number" ? params.maxTurns : undefined;
 		if (compaction !== undefined || maxTurns !== undefined) await chats.tune(id, { ...(compaction === undefined ? {} : { compaction }), ...(maxTurns === undefined ? {} : { maxTurns }) });

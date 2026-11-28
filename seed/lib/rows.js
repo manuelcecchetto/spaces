@@ -105,11 +105,14 @@ export function notchPlace(notch) {
 /**
  * Where files dropped or pasted on the window go, as the `attach` message main.js sends: the section of Settings in
  * sight; a space that says `drops` while its notch is closed; else the notch over the open space, the conversation's
- * field, or home's. @param {{ section?: string, space?: string, drops?: boolean, notchOpen?: boolean, chat?: number }} where
+ * field, or home's. "nowhere" when nothing there takes them (a space with no notch that does not say `drops`, or a
+ * section of the app's own, `taking: false`), which main.js says instead of dropping them without a word.
+ * @param {{ section?: string, taking?: boolean, space?: string, drops?: boolean, notch?: string, notchOpen?: boolean, chat?: number }} where
  * @param {unknown[]} files
  */
 export function dropTo(where, files) {
-  if (where.section !== undefined) return { to: "settings", section: where.section, files };
+  if (where.section !== undefined) return where.taking === false ? { to: "nowhere", files } : { to: "settings", section: where.section, files };
   if (where.space !== undefined && where.drops === true && where.notchOpen !== true) return { to: "space", space: where.space, files };
+  if (where.space !== undefined && where.notch === "none") return { to: "nowhere", files };
   return { to: where.space !== undefined ? "notch" : where.chat === undefined ? "home" : "chat", files };
 }

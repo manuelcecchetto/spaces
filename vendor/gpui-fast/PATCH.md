@@ -124,3 +124,17 @@ Not built: a transform of boxes, paths and pictures (quads and images carry no m
 glyph and svg sprites), backdrop blur of an element (only the window's material), radial gradients (`Background` has
 one gradient kind and a shader branch per kind in every renderer), and masks beyond the rounded rectangle clip. Each
 needs a field on the scene's primitive and the shader change in each renderer (Metal in gpui-fast-apple, the others).
+
+## A click is the innermost element's
+
+`Window::click_taken` in `src/window.rs`, reset with each event, and the click listeners of `Interactivity` in
+`src/elements/div.rs`: the first element whose click handlers run for a mouse up (or a keyboard Enter/Space) takes the
+click, and the elements holding it that also listen for clicks are not called. Upstream every pressable ancestor under
+the pointer heard the same click, so a checkbox, a "+" or any element a script drew inside a row that opens a page
+pressed the row too, unless the inner one was gpui-base's `Button`, which stops the mouse down itself (2026-11-28,
+"buttons do not stop propagation", everywhere in spaces). Only elements with click listeners take it, so a press on
+plain text inside a row still opens the row. Tried in a scratch window with a row holding a `check`, an `iconButton`
+and a plain `div` with `on_click`: the row counted 3 presses on the old engine and 1 on this one.
+
+Remove it when gpui-fast gives clicks a default of the innermost element, or a script can say an element passes its
+click on.

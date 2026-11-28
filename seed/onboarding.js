@@ -89,9 +89,17 @@ export default class Onboarding extends View {
     this.connect = cx.new(Connect, { tiles: true });
     /** @type {{ model: string | null, models: { id: string, name: string, provider: string }[], appearance: string }} */
     this.settings = { model: null, models: [], appearance: "system" };
+    // The tiles are a view of their own that is not drawn again by the sign-in's steps arriving (made while the
+    // introduction loads, its own notify does not reach the window), so a press on Sign in looked dead until Back and
+    // Next: "Claude Code is not installed" and every step after it. Each change is told to the tiles from here.
+    follow(cx, "login", (_value, cx) => cx.timer.after(0, (cx) => cx.notify(this.connect)));
+    follow(cx, "providers", (_value, cx) => cx.timer.after(0, (cx) => cx.notify(this.connect)));
     follow(cx, "settings", (value) => {
       if (value === null || value === undefined) return;
       this.settings = { model: value.model ?? null, models: value.models ?? [], appearance: value.appearance ?? "system" };
+      // A model that can be used is what the introduction leads to: once there is one, quitting before "Open Spaces"
+      // does not bring the whole introduction back at the next start. It stays on screen now.
+      if (this.settings.model !== null && value.onboarded === false) settings.set({ onboarded: true });
     });
     wear([dark]);
     restage();
@@ -203,6 +211,8 @@ export default class Onboarding extends View {
 
   /** @param {import("gpui-kit").KeyEvent} event @param {Context} cx */
   key(event, cx) {
+    // Esc skips the rest of the story, to connecting a model, where "Open Spaces" (or "Skip for now") ends it.
+    if (event.key === "escape" && (this.step === "splash" || this.step === "spaces")) return this.go("connect", cx);
     if (this.step === "splash" && ["enter", "right", "space"].includes(event.key)) return this.go("spaces", cx);
     if (this.step !== "spaces") return;
     if (event.key === "right" || event.key === "enter") this.move(this.beat + 1, cx);

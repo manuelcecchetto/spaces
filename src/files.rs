@@ -39,19 +39,83 @@ pub fn pasted(item: &ClipboardItem) -> Option<(Vec<PathBuf>, Option<PathBuf>)> {
 /// they are; the brain of another computer (this desktop is its window) cannot, since the paths are this computer's,
 /// so they are sent with their bytes and kept there as a phone's photos are (`files.receive`).
 pub async fn hand_over(brain: &Brain, paths: &[PathBuf]) {
-    let kept = if brain.away() {
+    // Keeping takes a moment (a copy, a tile, and for another computer the bytes over the connection): the window
+    // is told at once how many files are coming, so the field shows a tile for each while it waits, and when it ends.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    crate::bus::post("drop-started".into(), json!({ "id": id, "count": paths.len() }));
+    if let Some(kept) = hand(brain, paths, &crate::bus::shown()).await {
+        crate::bus::post("drop".into(), kept);
+    }
+    crate::bus::post("drop-ended".into(), json!({ "id": id }));
+}
+
+/// Hands files pasted or dropped on the menu bar's panel (`tray.rs`) to its notch, which is `place` "tray" on the bus of
+/// this computer's own Spaces: not as `drop`, which the main window's `main.js` routes to the field in sight there.
+pub async fn hand_to(brain: &Brain, bus: &crate::bus::Bus, place: &str, paths: &[PathBuf]) {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = format!("{place}-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    bus.post("attaching".into(), json!({ "to": place, "id": id, "count": paths.len() }));
+    if let Some(kept) = hand(brain, paths, bus).await {
+        bus.post("attach".into(), json!({ "to": place, "files": kept }));
+    }
+    bus.post("attaching".into(), json!({ "id": id, "count": 0 }));
+}
+
+/// Has the brain keep the files, and says on `bus` what could not be kept. The files kept, unless none were.
+async fn hand(brain: &Brain, paths: &[PathBuf], bus: &crate::bus::Bus) -> Option<Value> {
+    // How many were asked to be kept: `local::read` already said why it left some out.
+    let (kept, asked) = if brain.away() {
         let sent: Vec<Value> = crate::local::read(paths).into_iter().map(|(name, data)| json!({ "name": name, "data": data })).collect();
         if sent.is_empty() {
-            return;
+            return None;
         }
-        brain.call("files.receive", json!({ "files": sent })).await
+        let asked = sent.len();
+        (brain.call("files.receive", json!({ "files": sent })).await, asked)
     } else {
-        brain.call("files.keep", json!({ "paths": self::paths(paths) })).await
+        (brain.call("files.keep", json!({ "paths": self::paths(paths) })).await, paths.len())
     };
     match kept {
-        Ok(kept) if kept.as_array().is_some_and(|kept| !kept.is_empty()) => crate::bus::post("drop".into(), kept),
-        Ok(_) => tracing::warn!("none of the files handed over were kept"),
-        Err(error) => tracing::warn!("the files could not be handed over: {error}"),
+        Ok(kept) => {
+            let count = kept.as_array().map_or(0, Vec::len);
+            // Said, not only logged: to the person a file that did not attach is a drop that did nothing.
+            if let Some(text) = left_out(asked, count) {
+                tracing::warn!("{text}");
+                bus.post("action-error".into(), json!({ "text": text }));
+            }
+            (count > 0).then_some(kept)
+        }
+        Err(error) => {
+            tracing::warn!("the files could not be handed over: {error}");
+            bus.post("action-error".into(), json!({ "text": "That could not be attached. Try again." }));
+            None
+        }
+    }
+}
+
+/// What to tell the person when fewer files were kept than handed over: they may have been moved, deleted or unreadable.
+fn left_out(asked: usize, kept: usize) -> Option<String> {
+    let left = asked.saturating_sub(kept);
+    match left {
+        0 => None,
+        _ if kept == 0 && asked == 1 => Some("That file could not be attached: it may have been moved or cannot be read. Try it again from the Finder.".into()),
+        _ if kept == 0 => Some("Those files could not be attached: they may have been moved or cannot be read. Try them again from the Finder.".into()),
+        1 => Some(format!("1 of {asked} files could not be attached: it may have been moved or cannot be read.")),
+        _ => Some(format!("{left} of {asked} files could not be attached: they may have been moved or cannot be read.")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::left_out;
+
+    #[test]
+    fn a_file_left_out_is_said() {
+        assert_eq!(left_out(2, 2), None);
+        assert!(left_out(1, 0).unwrap().starts_with("That file"));
+        assert!(left_out(3, 0).unwrap().starts_with("Those files"));
+        assert!(left_out(3, 2).unwrap().starts_with("1 of 3"));
+        assert!(left_out(4, 1).unwrap().starts_with("3 of 4"));
     }
 }
 
@@ -84,7 +148,7 @@ pub fn follow(brain: Arc<Brain>, window: &mut Window, cx: &mut App) {
                     multiple: request["multiple"].as_bool().unwrap_or(true),
                     prompt: request["prompt"].as_str().map(|prompt| SharedString::from(prompt.to_owned())),
                 };
-                let Ok(chosen) = cx.update(|_, cx| cx.prompt_for_paths(options)) else { return };
+                let Ok(chosen) = cx.update(|_, cx| crate::local::prompt_for_paths(options, cx)) else { return };
                 let reply = match chosen.await {
                     Ok(Ok(chosen)) => json!({ "n": request["n"], "paths": paths(&chosen.unwrap_or_default()) }),
                     Ok(Err(error)) => json!({ "n": request["n"], "error": error.to_string() }),

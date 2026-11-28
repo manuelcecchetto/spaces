@@ -1,7 +1,7 @@
 // Settings › Notifications: whether spaces may tell the person when something they follow changes, and the agent when
 // its work ends or waits on them; whether macOS lets Spaces show it; and which spaces may.
 
-import { View } from "gpui-kit";
+import { View, div } from "gpui-kit";
 import { phone } from "host";
 import { away } from "../lib/bus.js";
 import { follow, settings, updates } from "../lib/brain.js";
@@ -49,6 +49,16 @@ export default class NotificationSettings extends View {
     settings.set({ quietSpaces: [...quiet].sort() });
   }
 
+  /**
+   * A switch that only counts while notifications are on: it keeps its own value, faded and not pressable while they
+   * are off. It drew off and wrote "on" at every press, which showed only once notifications were on again.
+   * @param {string} id @param {boolean} on @param {(on: boolean) => void} onChange @param {Context} cx
+   */
+  under(id, on, onChange, cx) {
+    if (this.on) return toggle(id, on, onChange, cx);
+    return div().flex_none().opacity(0.4).child(toggle(id, on, () => undefined, cx).cursor_default());
+  }
+
   /** @param {Context} cx */
   render(cx) {
     const spaces = Object.entries(this.spaces).sort(([, a], [, b]) => a.name.localeCompare(b.name));
@@ -69,8 +79,8 @@ export default class NotificationSettings extends View {
             setting(
               {
                 title: "Agent",
-                words: "When work finishes or asks you something, while you look elsewhere.",
-                control: toggle("notify-agent", this.on && this.agent, (on) => settings.set({ agentNotifications: on }), cx),
+                words: this.on ? "When work finishes or asks you something, while you look elsewhere." : "When work finishes or asks you something. Turn on notifications first.",
+                control: this.under("notify-agent", this.agent, (on) => settings.set({ agentNotifications: on }), cx),
               },
               cx,
             ),
@@ -102,7 +112,7 @@ export default class NotificationSettings extends View {
                   {
                     title: state.name,
                     words: this.quiet.includes(id) ? "Stays quiet." : "Can tell you when something changes.",
-                    control: toggle(`notify-space-${id}`, this.on && !this.quiet.includes(id), (on) => this.quieten(id, on), cx),
+                    control: this.under(`notify-space-${id}`, !this.quiet.includes(id), (on) => this.quieten(id, on), cx),
                   },
                   cx,
                 ),

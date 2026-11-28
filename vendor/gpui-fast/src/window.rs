@@ -1295,6 +1295,8 @@ pub struct Window {
     pub(crate) focus_lost_listeners: SingleSubscriberSet<AnyObserver>,
     focus_lost_path: SmallVec<[FocusId; 8]>,
     pub(crate) default_prevented: bool,
+    /// Spaces: an element took the click of the event being dispatched (PATCH.md, "A click is the innermost element's").
+    pub(crate) click_taken: bool,
     pub(crate) mouse_position: Point<Pixels>,
     pub(crate) mouse_hit_test: HitTest,
     modifiers: Modifiers,
@@ -2447,6 +2449,7 @@ impl Window {
             focus_lost_listeners: SingleSubscriberSet::new(),
             focus_lost_path: SmallVec::new(),
             default_prevented: true,
+            click_taken: false,
             mouse_position,
             mouse_hit_test: HitTest::default(),
             modifiers,
@@ -6154,6 +6157,7 @@ impl Window {
         cx.propagate_event = true;
         // Handlers may set this to true by calling `prevent_default`.
         self.default_prevented = false;
+        self.click_taken = false;
 
         let event = match event {
             // Track the mouse position with our own state, since accessing the platform

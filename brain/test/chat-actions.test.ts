@@ -76,7 +76,11 @@ test("send failure restores exact text and attachments, notifies once and allows
   await tick(); calls[0].wait.reject(new Error("rejected")); await assert.rejects(sent);
   assert.deepEqual(events.find((e) => e.name === "unsent")?.value, { chat: sent.chat, text: "draft", files, place: "notch" });
   assert.equal(a.view(sent.chat).busy, false); assert.equal(a.view(sent.chat).turns.length, 0);
+  // No row is left in the sidebar, nor a conversation in use by the space, for a chat that was never made.
+  assert.equal(a.topic("chats", []).some((row: any) => row.id === sent.chat), false);
+  assert.equal(a.topic("assistants", {}).groceries, undefined);
   const retry = a.send(sent.chat, "draft", { files });
+  assert.equal(a.topic("chats", []).some((row: any) => row.id === sent.chat), true);
   await tick(); assert.equal(calls[1].args.chat, undefined); assert.equal(calls[1].args.space, "groceries");
   calls[1].wait.resolve(9); await retry;
 });
@@ -106,6 +110,14 @@ test("stop responds immediately, deduplicates presses, masks stale busy patches;
   await tick(); calls[0].wait.reject(new Error("offline")); await assert.rejects(stop);
   assert.equal(a.view(7).busy, true); assert.equal(a.view(7).stopping, false);
   assert.equal(events.filter((e) => e.name === "action-error").length, 1);
+  assert.equal(events.find((e) => e.name === "action-error")?.value.text, "Could not stop the work. offline.");
+});
+
+test("a failed answer says why without the 'Error: ' prefix", async () => {
+  const { actions: a, calls, events } = fixture();
+  const sent = a.answer(7, "q1", "yes");
+  await tick(); calls[0].wait.reject(new Error("That question is no longer waiting.")); await assert.rejects(sent);
+  assert.equal(events.find((e) => e.name === "action-error")?.value.text, "The answer was not sent. That question is no longer waiting.");
 });
 
 test("stop keeps stale activity masked after RPC, restores only confirmed unread steers", async () => {

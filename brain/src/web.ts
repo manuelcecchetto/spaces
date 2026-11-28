@@ -1,6 +1,6 @@
 // Web search and page reading for the agent, through Exa's hosted MCP server (https://mcp.exa.ai/mcp): its
 // `web_search_exa` and `web_fetch_exa` tools. It works without an account at a rate limit; with the person's own key,
-// stored as the secret EXA_API_KEY, the limit is theirs. Exa led or tied on the independent search benchmarks we read
+// stored as the secret "exa", the limit is theirs. Exa led or tied on the independent search benchmarks we read
 // (openbenchmarks, Artificial Analysis, November 2026), and it is the only leader that needs no key.
 //
 // The requests carry the query or the addresses and nothing about the person: a generic client name, no identity.
@@ -13,7 +13,8 @@ import { McpServer, message } from "./mcp.ts";
 import { getSecret } from "./secrets.ts";
 
 /** The secret that holds the person's own Exa key, if they gave one. */
-export const EXA_KEY = "EXA_API_KEY";
+// A secret's name is lowercase (`checkSecretName`): "EXA_API_KEY" was refused, so the key was never kept.
+export const EXA_KEY = "exa";
 
 const exa = new McpServer(
 	"web",

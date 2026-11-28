@@ -137,4 +137,10 @@ test("a drop goes to Settings' section, a space that takes drops, or the field w
 	assert.deepEqual(dropTo({ space: "diet" }, files), { to: "notch", files });
 	assert.deepEqual(dropTo({ chat: 4 }, files), { to: "chat", files });
 	assert.deepEqual(dropTo({}, files), { to: "home", files });
+	// Nothing there takes them: a section of the app's own, a space with no notch that does not say `drops`.
+	assert.deepEqual(dropTo({ section: "app", taking: false }, files), { to: "nowhere", files });
+	assert.deepEqual(dropTo({ section: "space:diet", taking: true }, files), { to: "settings", section: "space:diet", files });
+	assert.deepEqual(dropTo({ space: "game", notch: "none" }, files), { to: "nowhere", files });
+	assert.deepEqual(dropTo({ space: "game", notch: "none", drops: true }, files), { to: "space", space: "game", files });
+	assert.deepEqual(dropTo({ space: "diet", notch: "top" }, files), { to: "notch", files });
 });

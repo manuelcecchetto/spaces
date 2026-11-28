@@ -37,10 +37,15 @@ function write(secrets: Record<string, string>): void {
 	publish("secrets", secretNames());
 }
 
+/** Told the name of each secret stored, so what uses it (an updater failing for want of it) can try again. */
+const listeners: ((name: string) => void)[] = [];
+export const onSecretSet = (listener: (name: string) => void): void => void listeners.push(listener);
+
 export function setSecret(name: string, value: string): void {
 	checkSecretName(name);
 	if (value.trim() === "") throw new Error("A secret cannot be empty.");
 	write({ ...read(), [name]: value.trim() });
+	for (const listener of listeners) listener(name);
 }
 
 export function removeSecret(name: string): void {

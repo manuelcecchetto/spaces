@@ -37,6 +37,20 @@ const shortName = (model) => {
 const TOUCH = phone() !== null;
 const BUTTON = TOUCH ? 40 : 32;
 
+/**
+ * What was picked in a field's menu before its conversation exists, by the field's place: it is the new
+ * conversation's, not the default. Kept here rather than in the view, so home's ideas start their conversation with
+ * it too (`takePicked`). @type {Map<string | undefined, { model?: string, thinkingLevel?: string }>}
+ */
+const picks = new Map();
+
+/** What was picked in the field at `place` for a conversation not made yet, taken: the field shows the default again. @param {string} place */
+export function takePicked(place) {
+  const picked = picks.get(place) ?? {};
+  picks.delete(place);
+  return picked;
+}
+
 export default class Composer extends View {
   /**
    * @param {{ chat?: number, busy?: boolean, place?: string, hint?: string } | undefined} props `hint` is what the
@@ -45,11 +59,23 @@ export default class Composer extends View {
   init(props, cx) {
     /** Where this field stands. */
     this.place = props?.place;
-    /** The conversations, for the model the one this writes to runs on. @type {{ id: number, model?: string, thinking?: string }[]} */
+    /** The conversations, for the model the one this writes to runs on. @type {{ id: number, model?: string, thinking?: string, thinks?: string }[]} */
     this.chats = [];
     follow(cx, "chats", (list) => (this.chats = list ?? []));
-    /** What is attached to the message being written. @type {import("./lib/brain.js").Upload[]} */
+    /**
+     * What is attached to the message being written. Kept with the words (`draft:<place>`), as `files:<place>`: a
+     * publish loads the app anew, and the words came back without the file they were written about.
+     * @type {import("./lib/brain.js").Upload[]}
+     */
     this.files = [];
+    try {
+      const keptFiles = JSON.parse(window.sessionStorage.getItem(`files:${props?.place}`) ?? "[]");
+      if (Array.isArray(keptFiles)) this.files = keptFiles;
+    } catch {}
+    /** The question card stands in this field's place (`chat.js`): files dropped meanwhile wait here, out of sight. */
+    this.asking = false;
+    /** Files still being kept for this field, by the drop's id: how many waiting tiles it shows. @type {Record<string, number>} */
+    this.coming = {};
     /** On a phone, the "+" menu of where a picture comes from (`photoMenu`). */
     this.photos = { open: false };
     this.update(props);
@@ -57,11 +83,20 @@ export default class Composer extends View {
     this.settings = { model: null, thinkingLevel: "medium", thinkingLevels: [], models: [] };
     /** The menu of models and thinking levels is open. */
     this.choosing = false;
-    /** What was picked in the menu before the conversation exists: it is the new conversation's, not the default. */
-    this.pending = {};
     this.focused = false;
     /** Just before the field in the Tab order: ⌘K puts the keyboard here, then one stop on, in the field. */
     this.lead = cx.focus_handle();
+    // Words put in the field for the person to read, change and send themselves (home's starter prompt).
+    on(cx, "draft", (/** @type {{ place?: string, text?: string }} */ given, cx) => {
+      if (given?.place !== this.place || typeof given.text !== "string") return;
+      this.draft.set_value(given.text);
+      window.sessionStorage.setItem(`draft:${this.place}`, given.text);
+      cx.notify();
+      cx.timer.after(40, () => {
+        this.lead.focus();
+        window.focus_next();
+      });
+    });
     on(cx, "type", (place, cx) => {
       if (place !== this.place) return;
       // Once the field is drawn where it now is.
@@ -95,7 +130,14 @@ export default class Composer extends View {
     follow(cx, "window", () => {});
     // Files dropped on the window while this field is the one in sight.
     on(cx, "attach", (message) => {
-      if (message?.to === this.place) this.files.push(...message.files);
+      if (message?.to !== this.place) return;
+      this.files.push(...message.files);
+      this.keepFiles();
+      if (this.asking) emit("action-error", { text: "Kept for your next message: answer the question first, then the file is in the field." });
+    });
+    on(cx, "attaching", (message) => {
+      if (message?.count === 0) delete this.coming[message.id];
+      else if (message?.to === this.place) this.coming[message.id] = message.count;
     });
     // Stopped before the agent read what was sent to steer it: the words and files come back here, to send again.
     on(cx, "unsent", (back) => {
@@ -107,7 +149,12 @@ export default class Composer extends View {
   /** Opens the dialog for choosing files and attaches what was chosen. @param {Context} cx */
   attach(cx) {
     cx.spawn(async (cx) => {
-      this.files.push(...(await files.pick()));
+      try {
+        this.files.push(...(await files.pick()));
+        this.keepFiles();
+      } catch (error) {
+        emit("action-error", { text: `The files could not be attached: ${error?.message ?? error}` });
+      }
       cx.notify();
     });
   }
@@ -129,15 +176,32 @@ export default class Composer extends View {
     if (!onPhone) return button;
     return photoMenu("prompt-photos", this.photos, button, (picked, cx) => {
       this.files.push(...picked);
+      this.keepFiles();
       cx.notify();
     }, cx);
   }
 
-  /** @param {{ chat?: number, busy?: boolean, place?: string } | undefined} props */
+  /** What was picked in the menu before the conversation exists. */
+  get pending() {
+    return picks.get(this.place) ?? {};
+  }
+
+  set pending(picked) {
+    if (Object.keys(picked).length === 0) picks.delete(this.place);
+    else picks.set(this.place, picked);
+  }
+
+  /** Keeps what is attached with the words, for the copy of the app a publish loads. */
+  keepFiles() {
+    if (this.files.length === 0) window.sessionStorage.removeItem(`files:${this.place}`);
+    else window.sessionStorage.setItem(`files:${this.place}`, JSON.stringify(this.files));
+  }
+
+  /** @param {{ chat?: number, busy?: boolean, asking?: boolean, place?: string } | undefined} props */
   update(props) {
-    // What was attached was for the conversation it was attached in.
-    if (!chats.same(props?.chat, this.chat)) this.files = [];
+    // What is attached stays with the words, which stay in the field as the person moves between conversations.
     if (props?.place !== undefined) this.place = props.place;
+    this.asking = props?.asking === true;
     /** The conversation this writes to and stops, the one in sight; undefined starts a new one. @type {number | undefined} */
     this.chat = props?.chat;
     /** The agent is working in that conversation. */
@@ -150,6 +214,7 @@ export default class Composer extends View {
     if (!back.text && !back.files.length) return;
     this.draft.set_value([back.text, this.draft.value().trim()].filter(Boolean).join("\n\n"));
     this.files.push(...back.files);
+    this.keepFiles();
   }
 
   /** @param {Context} cx */
@@ -160,6 +225,7 @@ export default class Composer extends View {
     this.draft.set_value("");
     window.sessionStorage.removeItem(`draft:${this.place}`);
     this.files = [];
+    this.keepFiles();
     // On a phone, sending puts the keyboard away, as ChatGPT does: the answer is what is read next.
     if (TOUCH && this.focused) this.lead.focus();
     const fresh = this.chat === undefined;
@@ -177,7 +243,8 @@ export default class Composer extends View {
     const colors = tone(cx);
     const shadows = depth(cx);
     const ready = this.draft.value().trim() !== "" || this.files.length > 0;
-    const attached = this.files.length > 0;
+    const waiting = Object.values(this.coming).reduce((sum, count) => sum + count, 0);
+    const attached = this.files.length + waiting > 0;
     // While the agent works and nothing is typed, the button stops it; otherwise it sends.
     const stop = this.busy && !ready;
     // On a phone, while the keyboard is down and nothing is in it: one line, no model, a pill.
@@ -216,8 +283,10 @@ export default class Composer extends View {
             .child(
               attachments(this.files, colors, {
                 cx,
+                waiting,
                 onRemove: (index, cx) => {
                   this.files.splice(index, 1);
+                  this.keepFiles();
                   cx.notify();
                 },
               }),
@@ -267,7 +336,8 @@ export default class Composer extends View {
   /** The level of thinking in force here, found the same way. */
   thinkingInForce() {
     const chat = this.chat === undefined ? undefined : this.chats.find((chat) => chat.id === this.chat);
-    return chat?.thinking ?? this.pending.thinkingLevel ?? this.settings.thinkingLevel;
+    // `thinks` is what it runs at (a space's `thinking:` included), which the brain lists beside its model.
+    return chat?.thinking ?? chat?.thinks ?? this.pending.thinkingLevel ?? this.settings.thinkingLevel;
   }
 
   /**
@@ -283,9 +353,13 @@ export default class Composer extends View {
       const chat = this.chat;
       const shown = { ...(change.model === undefined ? {} : { model: change.model }), ...(change.thinkingLevel === undefined ? {} : { thinking: change.thinkingLevel }) };
       this.chats = before.map((one) => (one.id === chat ? { ...one, ...shown } : one));
-      chats.configure(chat, change).catch(() => {
+      chats.configure(chat, change).catch((error) => {
         const now = this.chats.find((one) => one.id === chat);
         if (Object.entries(shown).every(([key, value]) => now?.[key] === value)) this.chats = before;
+        // Said, so the pill going back is not a mystery: the brain's reason, such as a model that cannot be used now.
+        const why = String(error?.message ?? error).replace(/^Error: /, "").replace(/\.?$/, ".");
+        const next = /cannot be used/.test(why) ? " Connect it in Settings › Models, or pick another." : "";
+        emit("action-error", { text: `The ${change.model === undefined ? "thinking level" : "model"} was not changed: ${why}${next}` });
       });
     }
   }
@@ -294,8 +368,11 @@ export default class Composer extends View {
   chooser(cx) {
     const colors = tone(cx);
     const id = this.inForce();
-    // A model that cannot be chosen now is still named.
-    const model = this.settings.models.find((model) => model.id === id) ?? (id ? { name: id } : undefined);
+    // A model that cannot be used now (its provider signed out, the model gone) is still named, and says so: the
+    // brain answers on another until one is picked.
+    const found = this.settings.models.find((model) => model.id === id);
+    const gone = id !== null && id !== undefined && found === undefined && this.settings.models.length > 0;
+    const model = found ?? (id ? { name: id.split("/").pop() ?? id } : undefined);
     return Popover.new("prompt-model")
       .open(this.choosing)
       .on_open_change((open, cx) => {
@@ -318,9 +395,11 @@ export default class Composer extends View {
           .when(this.choosing, (el) => el.bg(colors.raised))
           .hover((style) => style.bg(colors.raised))
           .active(pressed)
+          .when(gone && !this.choosing, (el) => el.tooltip(`${id} cannot be used now. Pick another model, or the next answer comes from the default.`))
           .when(model?.provider !== undefined, (el) =>
             el.child(providerLogo({ id: model?.provider ?? "", name: model?.providerName ?? "" }, 14, cx)),
           )
+          .when(gone, (el) => el.child(icon("triangle-alert", 13).text_color(colors.warn)))
           .child(model === undefined ? "No model" : shortName(model))
           // A phone's field has no room for the level of thinking beside the model; the menu says it.
           .when(phone() === null, (el) => el.child(div().text_color(colors.faint).child(THINKING[this.thinkingInForce()] ?? this.thinkingInForce())))
@@ -352,6 +431,9 @@ export default class Composer extends View {
     const mine = this.settings.models.find((model) => model.id === current)?.provider;
     const ordered = [...this.settings.models].sort((a, b) => Number(b.provider === mine) - Number(a.provider === mine));
     const models = [];
+    // The model in force cannot be used now: the menu says so above the ones that can.
+    if (current && !this.settings.models.some((model) => model.id === current) && this.settings.models.length > 0)
+      models.push(div().px(space.sm).pt(space.xs).pb(space.sm).text_size(type.small).text_color(colors.warn).child(`${current} cannot be used now. Pick one of these.`));
     let provider = "";
     for (const model of ordered) {
       // Each provider opens its group with its mark beside its name, so whose models follow is seen before it is read.

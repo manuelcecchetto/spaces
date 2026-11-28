@@ -5,7 +5,7 @@
 
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Button, Popover } from "gpui-base";
-import { ShimmerText } from "gpui-component";
+import { ShimmerText, Spinner } from "gpui-component";
 import { arrived, enter, motion } from "./motion.js";
 import { depth, frame, radius, shape, space, tone, type } from "./theme.js";
 import { back } from "./lib/bus.js";
@@ -124,8 +124,17 @@ const FLICK = 0.35;
 /** The steps a release's speed is measured over, in milliseconds. */
 const FLICK_WINDOW = 90;
 
-/** Any Lucide icon by name, tinted with the surrounding text colour. @param {string} name @param {number} [size] */
-export const icon = (name, size = 16) => svg(`icons/${name}.svg`).w(size).h(size).flex_none();
+/**
+ * An icon: a Lucide name ("trash"), tinted with the surrounding text colour; or a drawing of the app's own, by its
+ * path from the app's root ending in `.svg` ("spaces/gym/icon.svg"), tinted the same way; or, ending in
+ * `.svg#original`, that drawing in its own colours (a logo). A space names its own with `export const icon =
+ * "./icon.svg"`, from its folder (`main.js` turns it into the path from the root).
+ * @param {string} name @param {number} [size]
+ */
+export const icon = (name, size = 16) => {
+  if (name.endsWith(".svg#original")) return image(name.slice(0, -"#original".length)).w(size).h(size).flex_none();
+  return svg(name.endsWith(".svg") ? name : `icons/${name}.svg`).w(size).h(size).flex_none();
+};
 
 /** Body text. @param {string} value @param {Context} cx */
 export const text = (value, cx) => div().text_size(type.body).text_color(tone(cx).fg).child(value);
@@ -613,10 +622,14 @@ export const page = (title, subtitle, cx, options) =>
             )
             // How fresh a space that updates itself is: on the title's line, at its end, before the page's actions.
             // No line of its own, so a space looks the same with an updater as without.
-            // On a phone it is a glass button in the top right corner (`main.js`).
+            // On a phone the title's line has no room: an updater that fails says so under the title instead (below),
+            // and a pull down updates it.
             .when(fresh !== null && LEAD === 0, (el) => el.child(div().flex_none().pb(4).child(freshness(fresh?.space ?? "", fresh?.state, cx, { compact: true }))))
             // On a phone the title's line is the menu button's and Ask's, so the actions take a line of their own.
             .when(LEAD === 0, (el) => el.children(options?.actions ?? [])),
+        )
+        .when(LEAD > 0 && typeof fresh?.state?.error === "string" && !fresh.state.running, (el) =>
+          el.child(div().w_full().pt(space.xs).child(freshness(fresh?.space ?? "", fresh?.state, cx))),
         )
         .when(LEAD > 0 && (options?.actions?.length ?? 0) > 0, (el) =>
           el.child(h_flex().w_full().flex_wrap().gap(space.sm).pt(space.xs).children(options?.actions ?? [])),
@@ -830,8 +843,9 @@ const fileGlyph = (name) => {
  * and each tile lands as it is added.
  * @param {{ src: string, name: string, image: boolean, tile?: string }[]} files
  * @param {ReturnType<typeof tone>} colors
- * @param {{ size?: number, onRemove?: (index: number, cx: Context) => void, cx?: Context }} [options] `size` is a
- * tile's side, 56 as it comes.
+ * @param {{ size?: number, onRemove?: (index: number, cx: Context) => void, cx?: Context, waiting?: number }} [options]
+ * `size` is a tile's side, 56 as it comes; `waiting` is how many files are still being kept, each an empty tile with
+ * a spinner after the others, so a paste or a drop shows at once.
  */
 export const attachments = (files, colors, options) => {
   const side = options?.size ?? 56;
@@ -868,7 +882,7 @@ export const attachments = (files, colors, options) => {
               .border(1)
               .border_color(colors.line)
               .bg(colors.sunken)
-              .child(icon(file.image ? "image" : fileGlyph(file.name), Math.round(side * 0.34)).text_color(colors.muted))
+              .child(icon(file.folder ? "folder" : file.image ? "image" : fileGlyph(file.name), Math.round(side * 0.34)).text_color(colors.muted))
               .child(div().w_full().truncate().text_center().text_size(9).text_color(colors.muted).child(file.name)),
           )
           .when(Boolean(file.image && file.tile), (el) => el.child(image(file.tile ?? "").size(side).rounded(radius.box)))
@@ -891,6 +905,21 @@ export const attachments = (files, colors, options) => {
                 .child(icon("x", 10)),
             ),
           ),
+      ),
+    )
+    .children(
+      Array.from({ length: options?.waiting ?? 0 }, () =>
+        div()
+          .flex_none()
+          .flex()
+          .items_center()
+          .justify_center()
+          .size(side)
+          .rounded(radius.box)
+          .border(1)
+          .border_color(colors.line)
+          .bg(colors.sunken)
+          .child(Spinner.new().size("xsmall").color(colors.muted)),
       ),
     );
 };

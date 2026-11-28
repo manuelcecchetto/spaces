@@ -10,6 +10,7 @@ import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
 import { Spinner } from "gpui-component";
 import { follow, providers } from "./lib/brain.js";
+import { emit } from "./lib/bus.js";
 import { picker, pickerState } from "./parts.js";
 import { depth, mono, radius, space, tone, type } from "./theme.js";
 import { button, icon, pill, rule, setting } from "./ui.js";
@@ -67,7 +68,10 @@ export default class Connect extends View {
     /** Which step the field was last made ready for. */
     this.asked = "";
     // More accounts of a provider are added and signed in to in Settings › Models, not here.
-    follow(cx, "providers", (/** @type {Provider[] | null} */ list) => (this.list = (list ?? []).filter((one) => !one.account)));
+    follow(cx, "providers", (/** @type {Provider[] | null} */ list) => {
+      this.list = (list ?? []).filter((one) => !one.account);
+      this.underWay();
+    });
     follow(cx, "login", (login, cx) => (providers.openPage(login, cx), this.follow(login)));
   }
 
@@ -78,7 +82,7 @@ export default class Connect extends View {
       // Connected: it is listed with the others, and nothing is left to show.
       this.chosen = null;
       providers.cancel();
-    }
+    } else this.underWay();
     const step = login?.step;
     const asked = step?.kind === "prompt" ? `${login?.n}:${step.message}` : "";
     if (asked !== this.asked) {
@@ -86,6 +90,17 @@ export default class Connect extends View {
       this.field.set_value("");
       this.field.set_masked(step?.type === "secret");
     }
+  }
+
+  /**
+   * A sign-in under way that was started elsewhere (the introduction, left with Skip for now) is shown with its steps
+   * and Cancel: every button waits while one is under way, and with nothing drawn for it they waited with no way out.
+   * A featured provider's steps are drawn under its own row already.
+   */
+  underWay() {
+    const login = this.login;
+    if (login === null || login.done || this.chosen !== null || FEATURED.some((one) => one.id === login.provider)) return;
+    if (this.list.some((one) => one.id === login.provider)) this.chosen = login.provider;
   }
 
   /** Puts a sign-in's page on the clipboard, and says so for a moment. @param {number} n @param {string} url @param {Context} cx */
@@ -102,7 +117,7 @@ export default class Connect extends View {
   answer() {
     const value = this.field.value().trim();
     if (this.login === null || value === "") return;
-    providers.answer(this.login.n, value);
+    providers.answer(this.login.n, value).catch((error) => emit("action-error", { text: `Not sent: ${error?.message ?? error}` }));
   }
 
   /** The step of signing in to this provider, if one is under way, under its line. @param {string} id @param {Context} cx */
@@ -126,7 +141,7 @@ export default class Connect extends View {
           h_flex()
             .flex_wrap()
             .gap(space.sm)
-            .children((step.options ?? []).map((option) => pill(`login-${login.n}-${option.id}`, cx).on_click(() => providers.answer(login.n, option.id)).child(option.label)))
+            .children((step.options ?? []).map((option) => pill(`login-${login.n}-${option.id}`, cx).on_click(() => providers.answer(login.n, option.id).catch((error) => emit("action-error", { text: `Not sent: ${error?.message ?? error}` }))).child(option.label)))
             .child(cancel),
         );
     if (step.kind === "prompt") {

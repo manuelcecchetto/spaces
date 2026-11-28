@@ -21,7 +21,7 @@ import type { Context } from "@earendil-works/chord/context";
 import type { Harness } from "@earendil-works/pi-durable";
 import { setData } from "./data.ts";
 import { LIVE } from "./home.ts";
-import { LOGS_DIR, shellFor } from "./system.ts";
+import { LOGS_DIR, shellFor, WINDOWS } from "./system.ts";
 import { as, type Json } from "./rpc.ts";
 
 export const COMMANDS = "commands.json";
@@ -139,6 +139,9 @@ export async function runCommand(host: CommandsHost, space: string, name: string
 	const id = `${space}/${name}`;
 	if (running.has(id)) throw new Error(`"${name}" is already running`);
 	const inputs = inputsOf(name, command, values);
+	// A missing folder would fail as "spawn /bin/zsh ENOENT", which blames the shell.
+	const cwd = host.folder(space) ?? homedir();
+	if (!existsSync(cwd)) throw new Error(`The folder ${cwd} of this space is gone. Move it back, or change the space's folder.`);
 
 	mkdirSync(LOGS, { recursive: true });
 	const log = join(LOGS, `${space}-${name}.log`);
@@ -164,7 +167,7 @@ export async function runCommand(host: CommandsHost, space: string, name: string
 
 	const { shell, args } = shellFor(command.run);
 	const child = spawn(shell, args, {
-		cwd: host.folder(space) ?? homedir(),
+		cwd,
 		env: { ...process.env, SPACE_ID: space, ...inputs },
 		// Its own process group, so Stop ends what it started too.
 		detached: true,
@@ -198,6 +201,11 @@ function stop(entry: { child: ChildProcess; stopped: boolean }): void {
 	entry.stopped = true;
 	const pid = entry.child.pid;
 	if (pid === undefined) return;
+	// Windows has no process groups to signal (a negative pid is refused): taskkill ends the tree.
+	if (WINDOWS) {
+		spawn("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on("error", () => entry.child.kill());
+		return;
+	}
 	try {
 		process.kill(-pid, "SIGTERM");
 	} catch {

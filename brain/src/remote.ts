@@ -153,10 +153,22 @@ export function open(key: Buffer, counter: bigint, body: Buffer): Buffer {
 	return Buffer.concat([decipher.update(body.subarray(0, body.length - 16)), decipher.final()]);
 }
 
+/**
+ * Asks the system to probe a connection that has been quiet: after 20 s of silence, every 10 s, ending it after 4
+ * unanswered, as the phone does on its side (`keep_alive` in `src/remote.rs`). A phone that slept or left the network
+ * says nothing as it goes; without this its connection stayed open here for good, Settings › Devices kept saying
+ * "Connected now" and `here/devices` kept its window, while each new connection of the phone added another.
+ */
+export function watchful(connection: Socket): Socket {
+	// Node takes the interval and count since 24; an older one ignores them and keeps the system's.
+	return connection.setKeepAlive(true, 20_000, 10_000, 4);
+}
+
 /** Serves one connection: the hello in the clear, then sealed frames each holding one request or answer. */
 function serveConnection(connection: Socket): void {
 	connection.on("error", () => connection.destroy());
 	connection.setNoDelay(true);
+	watchful(connection);
 	let buffered = Buffer.alloc(0);
 	let keys: { up: Buffer; down: Buffer } | undefined;
 	let device: Device | undefined;
@@ -406,11 +418,14 @@ export function startRemote(): void {
 		"remote.pair",
 		(params) => {
 			const store = load();
-			// A pairing shown before and never used goes: the code on the screen is the only one that works.
-			store.devices = store.devices.filter((one) => one.seen !== undefined);
+			const name = typeof params.name === "string" && params.name !== "" ? params.name : "iPhone";
+			// A pairing of the same kind shown before and never used goes: the code on the screen, or the link copied
+			// last, is the only one of its kind that works. Another kind's stays (Settings › Devices pairs an "iPhone"
+			// by a code and a "Computer" by a link): pairing a phone used to break a computer's link copied just before.
+			store.devices = store.devices.filter((one) => one.seen !== undefined || one.name !== name);
 			const device: Device = {
 				id: randomUUID(),
-				name: typeof params.name === "string" && params.name !== "" ? params.name : "iPhone",
+				name,
 				key: randomBytes(32).toString("base64"),
 				added: Date.now(),
 			};

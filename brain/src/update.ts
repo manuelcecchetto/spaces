@@ -164,12 +164,35 @@ async function check(): Promise<void> {
 			return;
 		}
 		set({ state: "downloading", checkedAt, version: manifest.version, notes: manifest.notes, date: manifest.date, progress: 0 });
+		// The download clears the stage, so an older staged version is gone from here on.
+		staged = null;
 		staged = { version: manifest.version, app: await download(manifest) };
 		set({ state: "ready", progress: undefined });
 	} catch (error) {
 		console.error(`update: ${error instanceof Error ? error.message : String(error)}`);
-		set({ state: "failed", progress: undefined, error: error instanceof Error ? error.message : String(error), checkedAt: Date.now() });
+		set({ ...failing(error, staged), progress: undefined, checkedAt: Date.now() });
 	}
+}
+
+/**
+ * What a failed look leaves: a version already staged stays ready to install (a later look that could not reach the
+ * site does not take its Restart away), else the failure in words a person can act on, not Node's own. Exported for
+ * the tests.
+ */
+export function failing(error: unknown, ready: { version: string } | null): Partial<State> {
+	if (ready !== null) return { state: "ready", version: ready.version, error: undefined };
+	const text = error instanceof Error ? error.message : String(error);
+	const code = (error as { code?: unknown } | null)?.code;
+	const offline =
+		typeof code === "string" ||
+		/^the download (answered|stalled)/.test(text) ||
+		/ENOTFOUND|EAI_AGAIN|ECONN|ETIMEDOUT|ENETUNREACH|socket hang up/.test(text);
+	return {
+		state: "failed",
+		error: offline
+			? "Could not reach usespaces.app. Check the connection; Spaces tries again by itself every few hours."
+			: `The new version could not be checked (${text}). Spaces tries again in a few hours.`,
+	};
 }
 
 /** Downloads the image, checks it, and copies the app out of it into the stage. Returns the staged app. */

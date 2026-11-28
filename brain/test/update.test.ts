@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { test } from "node:test";
 
-const { newer, opened } = await import("../src/update.ts");
+const { failing, newer, opened } = await import("../src/update.ts");
 
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 const KEY = publicKey.export({ format: "der", type: "spki" }).toString("base64");
@@ -43,4 +43,15 @@ test("versions compare by number, not by text", () => {
 	assert.equal(newer("0.1.6", "0.1.6"), false);
 	assert.equal(newer("0.1.5", "0.1.6"), false);
 	assert.equal(newer("0.1.6", "0.1.6-beta"), false);
+});
+
+test("a failed look keeps a staged version ready, and says a network failure in plain words", () => {
+	const offline = Object.assign(new Error("getaddrinfo ENOTFOUND usespaces.app"), { code: "ENOTFOUND" });
+	assert.deepEqual(failing(offline, { version: "0.1.30" }), { state: "ready", version: "0.1.30", error: undefined });
+	for (const error of [offline, new Error("the download answered 404"), new Error("the download stalled")]) {
+		const left = failing(error, null);
+		assert.equal(left.state, "failed");
+		assert.match(left.error ?? "", /^Could not reach usespaces\.app\. Check the connection/);
+	}
+	assert.match(failing(new Error("the update description's signature does not match"), null).error ?? "", /could not be checked \(the update description's signature/);
 });

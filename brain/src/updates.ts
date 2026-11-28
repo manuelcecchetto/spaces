@@ -20,7 +20,7 @@ import { addData, checkKey, getData, setData } from "./data.ts";
 import { HOME, LIVE } from "./home.ts";
 import { addedMethod } from "./additions.ts";
 import { as, invoke, type Json } from "./rpc.ts";
-import { getSecret } from "./secrets.ts";
+import { getSecret, onSecretSet } from "./secrets.ts";
 import { publish, seed } from "./topics.ts";
 import { describe, type Fence, type Plan, runUpdater, UPDATER } from "./updater.ts";
 
@@ -73,6 +73,8 @@ type Entry = {
 	invalid?: string;
 	kept: Kept;
 	running?: Promise<Outcome>;
+	/** The hash of the source the run under way is of: another means it was changed meanwhile, and runs again after. */
+	runningHash?: string;
 	/** The files it follows, each with what is told of a change to it. */
 	watching?: Map<string, (now: Stats, before: Stats) => void>;
 	/** A run waits for a change to settle; another change came while it ran, so it runs once more after. */
@@ -156,11 +158,12 @@ function followingOn(times: readonly string[], after: number, days: readonly num
  */
 export function next(plan: Plan, kept: Kept): { at: number; why: Why } {
 	if (kept.ranAt === undefined) return { at: 0, why: "schedule" };
+	const ranAt = kept.ranAt;
 	const times: { at: number; why: Why }[] = [];
-	if (plan.every !== undefined) times.push({ at: onDays(kept.ranAt + plan.every, plan.days), why: "schedule" });
-	if (plan.at !== undefined) times.push({ at: followingOn(plan.at, kept.ranAt, plan.days), why: "schedule" });
+	if (plan.every !== undefined) times.push({ at: onDays(ranAt + plan.every, plan.days), why: "schedule" });
+	if (plan.at !== undefined) times.push({ at: followingOn(plan.at, ranAt, plan.days), why: "schedule" });
 	const retry = plan.retries[kept.failures - 1];
-	if (retry !== undefined) times.push({ at: kept.ranAt + retry, why: "retry" });
+	if (retry !== undefined) times.push({ at: ranAt + retry, why: "retry" });
 	if (times.length === 0) return { at: Number.POSITIVE_INFINITY, why: "schedule" };
 	return times.reduce((first, one) => (one.at < first.at ? one : first));
 }
@@ -348,6 +351,8 @@ async function once(space: string, entry: Entry, why: Why): Promise<Outcome> {
 	let noticed = false;
 	let error: string | undefined;
 	let log = "";
+	// One that could not be read (a describe that timed out on a busy start) is read again when the person asks.
+	if (entry.plan === undefined && entry.invalid !== undefined && why === "asked") await describeAgain(space, entry);
 	const plan = entry.plan;
 	const secrets: Record<string, string> = {};
 	for (const name of plan?.secrets ?? []) {
@@ -433,16 +438,53 @@ async function once(space: string, entry: Entry, why: Why): Promise<Outcome> {
 export function runUpdate(space: string, why: Why = "asked"): Promise<Outcome> {
 	const entry = entries.get(space);
 	if (entry === undefined) return Promise.reject(new Error(`the space "${space}" has no published ${UPDATER}`));
+	// The run under way is of a source changed since: the caller (a publish) wants the run of the new one, after it.
+	if (entry.running !== undefined && entry.runningHash !== entry.kept.hash)
+		return entry.running.then(
+			() => runUpdate(space, why),
+			() => runUpdate(space, why),
+		);
 	if (entry.running === undefined) {
+		const hash = entry.kept.hash;
+		entry.runningHash = hash;
 		entry.running = once(space, entry, entry.fresh === true && why !== "asked" ? "published" : why).finally(() => {
-			entry.fresh = undefined;
 			entry.running = undefined;
+			entry.runningHash = undefined;
+			// Published again while it ran: what it recorded is the old source's, and the new one runs at once.
+			const stale = entry.kept.hash !== hash;
+			if (stale) {
+				entry.kept.ranAt = undefined;
+				entry.kept.failures = 0;
+			} else entry.fresh = undefined;
 			save();
 			announce();
+			// A file it follows changed while it ran, whoever started it: one more run reads that change.
+			const again = entry.again === true;
+			entry.again = false;
+			if (stale) void runUpdate(space, "published").catch(() => undefined);
+			else if (again) changed(space);
 		});
 		announce();
 	}
 	return entry.running;
+}
+
+/** Reads an updater that could not be read again, as `readUpdaters` does. */
+async function describeAgain(space: string, entry: Entry): Promise<void> {
+	try {
+		entry.plan = await describe(file(space), fenceFor(entry.kept));
+		entry.invalid = undefined;
+		watch();
+	} catch (error) {
+		entry.invalid = error instanceof Error ? error.message : String(error);
+	}
+}
+
+/** A secret was stored: the updaters that name it and are failing run again now, instead of at their next turn. */
+function secretGiven(name: string): void {
+	for (const [space, entry] of entries)
+		if (entry.plan?.secrets.includes(name) && entry.kept.error !== undefined && !entry.kept.paused && entry.running === undefined)
+			void runUpdate(space, "retry").catch(() => undefined);
 }
 
 let reading: Promise<unknown> = Promise.resolve();
@@ -507,13 +549,8 @@ function changed(space: string): void {
 	if (entry.soon !== undefined) clearTimeout(entry.soon);
 	entry.soon = setTimeout(() => {
 		entry.soon = undefined;
-		void runUpdate(space, "follows")
-			.catch(() => undefined)
-			.then(() => {
-				if (!entry.again) return;
-				entry.again = false;
-				changed(space);
-			});
+		// A change that comes while this runs sets `again`, which the end of the run reads (`runUpdate`).
+		void runUpdate(space, "follows").catch(() => undefined);
 	}, SETTLE);
 }
 
@@ -538,11 +575,26 @@ function watch(): void {
 /** Runs every updater whose time has come. */
 function tick(): void {
 	const now = Date.now();
+	let moved = false;
+	for (const entry of entries.values()) moved = settleClock(entry.kept, now) || moved;
+	if (moved) (save(), announce());
 	for (const [space, entry] of entries) {
 		if (entry.plan === undefined || entry.running !== undefined || entry.kept.paused) continue;
 		const coming = next(entry.plan, entry.kept);
 		if (coming.at <= now) void runUpdate(space, entry.fresh === true ? "published" : coming.why).catch(() => undefined);
 	}
+}
+
+/**
+ * Times kept from when the clock was ahead (a wrong time, a VM, a manual change) are set to now once it was set back,
+ * so the space does not say it was updated in the future and its next run is not put off until the clock catches up.
+ * Whether one was moved.
+ */
+export function settleClock(kept: Kept, now: number): boolean {
+	let moved = false;
+	for (const key of ["ranAt", "okAt", "changedAt", "seenAt"] as const)
+		if ((kept[key] ?? 0) > now) ((kept[key] = now), (moved = true));
+	return moved;
 }
 
 /** Stops a space's updater from running by itself, or lets it again. Let again, it catches up at once if due. */
@@ -594,6 +646,7 @@ export function updatersReport(): string {
 export async function startUpdates(from: UpdatesHost): Promise<void> {
 	host = from;
 	seed("updates", {});
+	onSecretSet(secretGiven);
 	await readUpdaters();
 	tick();
 	// The brain is kept alive by its clients; the clock alone does not hold a process (a test) open.

@@ -17,7 +17,7 @@ import { icon, iconButton, pill, pressed } from "./ui.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {{ chat: number, id: string, question: string, options: string[], secret?: boolean, space: string | null, title: string }} Asked */
-/** @typedef {{ only?: number, skip?: number, here?: string, names?: Record<string, string>, bare?: boolean }} Props */
+/** @typedef {{ only?: number, skip?: number, here?: string, names?: Record<string, string>, bare?: boolean, place?: string }} Props */
 
 export default class Question extends View {
   /** @param {Props | undefined} props @param {Context} cx */
@@ -39,6 +39,16 @@ export default class Question extends View {
       this.bindAnswer();
     });
     on(cx, "answer-confirmed", ({ chat, question }) => this.drafts.delete(`${chat}/${question}`));
+    /** Just before the answer's field in the Tab order: `type` with this card's `place` puts the keyboard there, then one stop on. */
+    this.lead = cx.focus_handle();
+    on(cx, "type", (place, cx) => {
+      if (this.place === undefined || place !== this.place) return;
+      cx.timer.after(40, () => {
+        if (this.current() === undefined) return;
+        this.lead.focus();
+        window.focus_next();
+      });
+    });
   }
 
   /** @param {Props | undefined} props */
@@ -48,6 +58,8 @@ export default class Question extends View {
     this.here = props?.here;
     this.names = props?.names ?? {};
     this.bare = props?.bare === true;
+    /** What it answers to on the bus (`type`), for the notch's ⌘K while it stands in the field's place. */
+    this.place = props?.place;
     if (this.drafts) this.bindAnswer();
   }
 
@@ -152,6 +164,7 @@ export default class Question extends View {
           .w_full()
           .items_center()
           .gap(space.sm)
+          .child(div().id(`answer-${asked.id}-lead`).size(0).track_focus(this.lead).tab_index(0))
           .child(
             Input.new(field)
               .flex_1()

@@ -704,6 +704,7 @@ export const revert = (commit: string): Promise<string> =>
 		if (id === "" || !(await contains(id))) throw new Error(`${commit} is not a change of this app.`);
 		if ((await git("rev-list", "--count", id)) === "1") throw new Error("The app's first commit cannot be taken back.");
 		const subject = await git("log", "-1", "--format=%s", id);
+		await notAnUpdate(id);
 		// The commit's change undone over HEAD: a merge of HEAD and the commit's parent, from the commit.
 		let tree: string;
 		try {
@@ -730,13 +731,41 @@ export const revert = (commit: string): Promise<string> =>
 		}
 	});
 
+/** The message of a Start over's commit. */
+const RESET = "Reset to the original app";
+
+/**
+ * Refuses to take back a commit that brought in the original app (Spaces' update at start, a Start over made while
+ * one was waiting). Reverted, its files went while the merge stayed in the history, so the app counted as up to date
+ * and no later version brought them back: the app stayed out of step with the brain it ships with.
+ */
+async function notAnUpdate(commit: string): Promise<void> {
+	// A Start over is the person's own act, and its dialog promises that Undo takes it back.
+	if ((await git("log", "-1", "--format=%s", commit)) === RESET) return;
+	const second = await git("rev-parse", "--verify", "--quiet", `${commit}^2`).catch(() => "");
+	if (second === "") return;
+	const branch = await git("rev-parse", "--verify", "--quiet", `refs/heads/${ORIGINAL}`).catch(() => "");
+	if (branch === "") return;
+	const fromOriginal = await git("merge-base", "--is-ancestor", second, ORIGINAL).then(
+		() => true,
+		() => false,
+	);
+	if (fromOriginal)
+		throw new PublishError(
+			"This change is Spaces' own update of the app's files, and cannot be taken back: the app would be out of step with Spaces. Ask the agent to change back what you miss.",
+		);
+}
+
 /** Takes back the last published change by reverting its commit. Undoing twice restores it. */
 export const undo = (): Promise<string> =>
 	exclusive(async () => {
 		if ((await git("rev-list", "--count", "HEAD")) === "1") throw new Error("There is nothing to undo.");
-		if ((await git("status", "--porcelain")) !== "")
+		// Tracked files only: an untracked one (a space's generated thumbnail, a file never published) is not touched by
+		// the revert, and held Undo back for as long as it was there. A revert that would overwrite one is refused by git.
+		if ((await git("status", "--porcelain", "--untracked-files=no")) !== "")
 			throw new Error("The agent has unpublished edits in progress. Stop it or let it finish, then undo.");
-		// A merge (a new original taken in, a start over) is taken back to the app it was merged into.
+		await notAnUpdate("HEAD");
+		// A merge of the person's own work (none is made by the app now) is taken back to the app it was merged into.
 		const merge = (await git("rev-list", "--parents", "-n", "1", "HEAD")).split(" ").length > 2;
 		await git("revert", "--no-edit", ...(merge ? ["-m", "1"] : []), "HEAD");
 		return goLive();
@@ -746,25 +775,64 @@ export const undo = (): Promise<string> =>
  * Puts the original app's files back, keeping the spaces. The commit joins the original's branch, so the app counts
  * as having taken this version in: a copy put back without it would meet the next version as changed by hand, line
  * for line, and could not merge it.
+ *
+ * Every file the original ships is put back as it ships; a file it does not ship is the person's (a space's picture
+ * in `assets/`, an addition in `brain/` a space calls, a skill) and stays. The views the change reaches are checked
+ * first, as a publish's are: a space that imports what the original no longer has keeps the app as it was, and says
+ * so. Before, the folders were replaced whole and went live unchecked, so spaces lost their pictures and methods.
  */
 export const reset = (): Promise<string> =>
 	exclusive(async () => {
 		const original = await recordOriginal();
-		for (const entry of readdirSync(SEED)) {
-			if (entry === "spaces") continue;
-			rmSync(join(APP, entry), { recursive: true, force: true });
-			cpSync(join(SEED, entry), join(APP, entry), { recursive: true });
+		mkdirSync(CHECKS, { recursive: true });
+		const index = join(CHECKS, `index-${process.pid}-${++scratch}`);
+		let checked: string | undefined;
+		try {
+			// HEAD with every file of the original but its spaces laid over it, in an index of its own.
+			await gitWithIndex(index, "read-tree", "HEAD");
+			const shipped = (await git("ls-tree", "-r", "-z", original))
+				.split("\0")
+				.filter((line) => line !== "" && !line.split("\t")[1]?.startsWith("spaces/"));
+			await new Promise<void>((resolve, reject) => {
+				const child = execFile("git", ["update-index", "-z", "--index-info"], { cwd: APP, env: { ...process.env, GIT_INDEX_FILE: index } }, (error) =>
+					error === null ? resolve() : reject(error),
+				);
+				child.stdin?.end(`${shipped.join("\0")}\0`);
+			});
+			const tree = await gitWithIndex(index, "write-tree");
+			const joined = await contains(original);
+			const changed = (await git("diff-tree", "-r", "--name-only", "--no-renames", "HEAD", tree)).split("\n").filter(Boolean);
+			if (!joined || changed.length > 0) {
+				checked = await checkReset(tree, changed);
+				const parents = joined ? ["-p", "HEAD"] : ["-p", "HEAD", "-p", original];
+				await git("update-ref", "HEAD", await git("commit-tree", tree, ...parents, "-m", RESET));
+				// The working tree follows for the files put back, and only those.
+				if (changed.length > 0) await git("checkout", "HEAD", "--", ...changed);
+				await git("reset", "--quiet");
+			}
+			behind = undefined;
+			return await goLive(checked);
+		} finally {
+			rmSync(index, { force: true });
+			if (checked !== undefined && existsSync(checked)) rmSync(checked, { recursive: true, force: true });
 		}
-		await git("add", "-A");
-		const tree = await git("write-tree");
-		const joined = await contains(original);
-		if (!joined || tree !== (await git("rev-parse", "HEAD^{tree}"))) {
-			const parents = joined ? ["-p", "HEAD"] : ["-p", "HEAD", "-p", original];
-			await git("update-ref", "HEAD", await git("commit-tree", tree, ...parents, "-m", "Reset to the original app"));
-		}
-		behind = undefined;
-		return goLive();
 	});
+
+/**
+ * Loads and draws the views a Start over reaches, in a copy of its tree, and returns that copy to go live. Only the
+ * views: what else a publish checks is about the spaces, which a Start over does not change, and refusing it for one
+ * of those (a space's folder moved since) would take away the way back from a broken app.
+ */
+async function checkReset(tree: string, changed: readonly string[]): Promise<string> {
+	const directory = join(CHECKS, `${process.pid}-${++scratch}`);
+	await exportTree(tree, directory);
+	const failures = await checkViews(directory, viewsReached(directory, changed));
+	if (failures.length > 0) {
+		rmSync(directory, { recursive: true, force: true });
+		throw new PublishError(`Nothing was changed: with the app's files as they ship, these would no longer load. Ask the agent to fix them first, or Undo the change that broke the app.\n\n${failures.join("\n\n")}`);
+	}
+	return directory;
+}
 
 /** The guide for writing scripts, from the runtime that will run them. */
 export async function runtimeGuide(): Promise<string> {

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Writes site/static/update.json: the signed description of the newest Spaces, which every installed copy reads
-(brain/src/update.ts) to update itself. Run it after the DMG is uploaded, with the same file.
+(brain/src/update.ts) to update itself. Run it with the DMG the GitHub release of that version holds (the Release workflow builds it).
 
     python3 scripts/release-manifest.py target/release/Spaces-arm64.dmg [--notes "What changed"] [--date 2026-11-20]
 
@@ -13,7 +13,7 @@ import argparse, base64, datetime, hashlib, json, os, plistlib, subprocess, sys,
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "site", "static", "update.json")
 KEY = os.environ.get("SPACES_UPDATE_SIGNING_KEY", os.path.expanduser("~/.spaces-signing/update-ed25519.pem"))
-DOWNLOADS = "https://download.usespaces.app"
+DOWNLOADS = "https://github.com/manuelcecchetto/spaces/releases/download"
 
 
 def version_in(image):
@@ -32,7 +32,7 @@ def main():
     parser.add_argument("image")
     parser.add_argument("--notes", default="")
     parser.add_argument("--date", default=datetime.date.today().isoformat())
-    parser.add_argument("--url", help="where the image is; by default the R2 address of its version")
+    parser.add_argument("--url", help="where the image is; by default the file of its GitHub release")
     args = parser.parse_args()
     version, system = version_in(args.image)
     digest = hashlib.sha256()
@@ -41,7 +41,7 @@ def main():
             digest.update(chunk)
     manifest = {
         "version": version,
-        "url": args.url or f"{DOWNLOADS}/Spaces-{version}-arm64.dmg",
+        "url": args.url or f"{DOWNLOADS}/v{version}/Spaces-{version}-arm64.dmg",
         "sha256": digest.hexdigest(),
         "size": os.path.getsize(args.image),
         "date": args.date,

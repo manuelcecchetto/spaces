@@ -121,6 +121,22 @@ test("a device that is not paired, or a frame not sealed with its key, gets noth
 	assert.equal(answered, false);
 });
 
+test("pairing an iPhone keeps a computer's link copied before it, and replaces only an unused pairing of its own kind", async () => {
+	const computer = (await invoke("remote.pair", { name: "Computer" })) as Pairing;
+	const firstCode = (await invoke("remote.pair", { name: "iPhone" })) as Pairing;
+	const code = (await invoke("remote.pair", { name: "iPhone" })) as Pairing;
+	// The link copied for the computer still opens a session after an iPhone's code was shown.
+	const opened = await session(computer);
+	assert.equal(await opened.ask("test.echo", { text: "still works" }), "still works");
+	// The code shown first was replaced by the second: only the one on the screen works.
+	const stale = await session(firstCode);
+	await stale.closed;
+	const phone = await session(code);
+	assert.equal(await phone.ask("test.echo", { text: "phone" }), "phone");
+	opened.socket.destroy();
+	phone.socket.destroy();
+});
+
 test("a request knows which device sent it, and a device names and profiles itself alone", async () => {
 	// A pairing never used is replaced by the next, so each connects before the next is paired.
 	const pairing = (await invoke("remote.pair", { name: "Mathias" })) as Pairing;
@@ -275,8 +291,9 @@ test("the pairing is also the link a phone's Camera opens, and its QR code", asy
 test("showing the code again replaces a pairing never used, and keeps one that connected", async () => {
 	const used = (await invoke("remote.pair", { name: "Used" })) as Pairing;
 	const { socket } = await session(used);
-	const unused = (await invoke("remote.pair", { name: "Unused" })) as Pairing;
-	const again = (await invoke("remote.pair", { name: "Again" })) as Pairing;
+	// Of the same kind: Settings › Devices names every code "iPhone" (a computer's link "Computer").
+	const unused = (await invoke("remote.pair", { name: "iPhone" })) as Pairing;
+	const again = (await invoke("remote.pair", { name: "iPhone" })) as Pairing;
 	const ids = ((await invoke("remote.devices", {})) as { id: string }[]).map((one) => one.id);
 	assert.ok(ids.includes(used.id) && ids.includes(again.id));
 	assert.ok(!ids.includes(unused.id), "the code shown before and never scanned works no more");
@@ -459,3 +476,23 @@ test("a device's name and profile never reach the agent's prompt", () => {
 
 // The listener keeps the process alive.
 after(() => setImmediate(() => process.exit(0)));
+
+test("the Mac probes a quiet phone connection, so one that vanished without a word is closed and leaves the list", async () => {
+	// A phone that slept or left the network sends no FIN: only TCP keepalive finds the connection dead.
+	const { Socket } = await import("node:net");
+	const asked: unknown[][] = [];
+	const original = Socket.prototype.setKeepAlive;
+	Socket.prototype.setKeepAlive = function (this: Socket, ...args: unknown[]) {
+		asked.push(args);
+		return (original as (...a: unknown[]) => Socket).apply(this, args);
+	} as typeof original;
+	try {
+		const pairing = (await invoke("remote.pair", { name: "Sleepy" })) as Pairing;
+		const phone = await session(pairing);
+		await phone.ask("test.echo", { text: "x" });
+		assert.ok(asked.some(([on, idle, every, count]) => on === true && idle === 20_000 && every === 10_000 && count === 4), JSON.stringify(asked));
+		phone.socket.destroy();
+	} finally {
+		Socket.prototype.setKeepAlive = original;
+	}
+});

@@ -223,7 +223,8 @@ function readLocal(key) {
 /**
  * A file the person handed over, kept by the app. `src` is its name in the app: show a picture with
  * `image(file.src)` from "gpui-kit", and keep `src` in the data to show it again later.
- * @typedef {{ src: string, name: string, path: string, image: boolean, tile?: string, size: number }} Upload
+ * @typedef {{ src: string, name: string, path: string, image: boolean, tile?: string, size: number, folder?: true }} Upload
+ * A folder, or a file over 100 MB, of this computer is attached where it is: `path` is the person's own, nothing is copied.
  */
 
 /** @param {Upload[] | undefined} files */
@@ -378,12 +379,17 @@ export const chats = {
             continue;
           }
           if (stopped) return;
-          let applied = applyPatch(turns, patch);
+          const applied = applyPatch(turns, patch);
           if (applied === undefined) {
-            patch = await call("chat.watch", { chat: id, rev: 0 });
-            if (stopped) return;
-            applied = applyPatch([], patch);
-            if (applied === undefined) throw new Error(`the brain sent chat ${id} in a shape that does not fit`);
+            // A patch that does not fit asks for the whole conversation again, through the same retries as any
+            // other answer, so one bad answer never ends the following for good. A whole one that still does not
+            // fit waits before it asks again.
+            const whole = rev === 0;
+            turns = [];
+            rev = 0;
+            epoch = undefined;
+            if (whole) await cx.sleep(RETRY);
+            continue;
           }
           turns = applied.turns;
           rev = patch.rev;

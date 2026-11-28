@@ -65,6 +65,13 @@ export function iconProblems(directory: string, changed: readonly string[], fres
 				);
 			}
 		});
+		// A drawing of the space's own (`export const icon = "./icon.svg"`) must be there, or the row has no icon.
+		const own = /^\s*export\s+const\s+icon\s*=\s*["'`]([^"'`]+\.svg)(?:#original)?["'`]/m.exec(text)?.[1];
+		const folder = /^spaces\/([a-z0-9][a-z0-9-]*)\/main\.js$/.exec(path)?.[1];
+		if (own !== undefined && folder !== undefined) {
+			const where = own.startsWith("./") ? join(directory, "spaces", folder, own.slice(2)) : join(directory, own);
+			if (!existsSync(where)) problems.push(`${path}: its icon "${own}" is not there (${own.startsWith("./") ? `spaces/${folder}/${own.slice(2)}` : own}): add the drawing, or name a Lucide icon.`);
+		}
 		// A space made before this check is not refused for what it always lacked: only a new main.js, whose lines are all added.
 		const made = fresh === undefined || fresh.get(path)?.has(1) === true && fresh.get(path)?.size === text.replace(/\n$/, "").split("\n").length;
 		if (made && /^spaces\/[a-z0-9][a-z0-9-]*\/main\.js$/.test(path)) {

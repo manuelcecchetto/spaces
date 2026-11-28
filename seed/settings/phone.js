@@ -19,7 +19,7 @@ import { call } from "brain";
 import * as host from "host";
 import { connection, phone } from "host";
 import { follow } from "../lib/brain.js";
-import { away, computers, on } from "../lib/bus.js";
+import { away, computers, emit, on } from "../lib/bus.js";
 import { ago } from "../lib/format.js";
 import { depth, radius, space, tone, type } from "../theme.js";
 import { button, dialog, dialogActions, dialogButton, page, setting, settingsGroup } from "../ui.js";
@@ -127,7 +127,8 @@ export default class PhoneSettings extends View {
     const save = (this.named = () => {
       window.close_dialog();
       const next = field.value().trim();
-      if (next !== "" && next !== device.name) void call("remote.name", { id: device.id, name: next });
+      if (next !== "" && next !== device.name)
+        call("remote.name", { id: device.id, name: next }).catch((error) => emit("action-error", { text: `${device.name} was not renamed: ${error?.message ?? error}` }));
     });
     window.open_dialog(() =>
       dialog(look, "Rename device", null)
@@ -198,6 +199,27 @@ export default class PhoneSettings extends View {
     return settingsGroup(others.length > 0 ? "Computers this window shows" : null, typeof host.spaces === "function" || onPhone ? [...rows, add] : rows, cx);
   }
 
+  /** Asks before a paired device is forgotten: it is cut off at once, and only a new code or link pairs it again. @param {Device} device @param {Context} cx */
+  unpair(device, cx) {
+    const look = { colors: tone(cx), shadows: depth(cx) };
+    window.open_dialog(() =>
+      dialog(look, `Forget ${device.name}?`, "It is disconnected now and can no longer reach your spaces. A new code or link pairs it again.").child(
+        dialogActions([
+          dialogButton(look, { id: "forget-device-cancel", label: "Cancel", onClick: () => void window.close_dialog() }),
+          dialogButton(look, {
+            id: "forget-device-go",
+            label: "Forget",
+            kind: "danger",
+            onClick: () => {
+              window.close_dialog();
+              call("remote.unpair", { id: device.id }).catch((error) => emit("action-error", { text: `${device.name} was not forgotten: ${error?.message ?? error}` }));
+            },
+          }),
+        ]),
+      ),
+    );
+  }
+
   /** Asks before a paired computer is forgotten: the copy of its spaces kept here goes with it. @param {{ id: string, name: string }} one @param {Context} cx */
   forget(one, cx) {
     const look = { colors: tone(cx), shadows: depth(cx) };
@@ -225,7 +247,7 @@ export default class PhoneSettings extends View {
     const all = computers();
     const where = all?.list.find((one) => one.id === all.showing)?.name ?? connection()?.name ?? "another computer";
     const own = all?.list.some((one) => one.kind === "here") ?? false;
-    return page(name, `This window shows the spaces of ${where}, while Spaces is open there.${own ? " Your own spaces here keep running: the sidebar's menu switches between them." : ""}`, cx).child(this.computers(cx));
+    return page(name, `This window shows the spaces of ${where}, while Spaces is open there.${own ? " Your own spaces here keep running: the sidebar's menu switches between them." : phone() !== null ? " Pair more computers and pick here which one this iPhone shows." : ""}`, cx).child(this.computers(cx));
   }
 
   /** @param {Context} cx */
@@ -298,7 +320,7 @@ export default class PhoneSettings extends View {
                   control: h_flex()
                     .gap(space.sm)
                     .child(button({ id: `phone-rename-${device.id}`, label: "Rename", onClick: (_event, cx) => this.rename(device, cx) }, cx))
-                    .child(button({ id: `phone-forget-${device.id}`, label: "Forget", onClick: () => void call("remote.unpair", { id: device.id }) }, cx)),
+                    .child(button({ id: `phone-forget-${device.id}`, label: "Forget", onClick: (_event, cx) => this.unpair(device, cx) }, cx)),
                 },
                 cx,
               ),

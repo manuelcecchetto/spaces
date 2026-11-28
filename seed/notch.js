@@ -34,7 +34,7 @@ import Chat from "./chat.js";
 import Question from "./question.js";
 import { agent, chats, files, follow } from "./lib/brain.js";
 import { emit, on } from "./lib/bus.js";
-import { richText } from "./answer.js";
+import { prose, picture } from "./lib/pictures.js";
 import { ago, clock, span } from "./lib/format.js";
 import { arrived, enter, motion } from "./motion.js";
 import { depth, frame, mono, radius, space, tone, type } from "./theme.js";
@@ -54,6 +54,10 @@ export const notchOpen = () => showing;
 
 /** How far it hangs into the window while closed, and how wide it is then for each state; open, how wide it is. */
 export const HANG = NOTCH.hang;
+/** The largest a picture is drawn in the small notch: alone in an answer, beside others or from a tool, and while it is short. */
+const ALONE = { width: 480, height: 200 };
+const BESIDE = { width: 200, height: 130 };
+const TIGHT = { width: 120, height: 80 };
 const CLOSED = NOTCH.closed;
 const WIDE = NOTCH.wide;
 /** How long the pointer rests on it before it opens, and how long it stays open after the pointer left. */
@@ -120,6 +124,8 @@ export default class Notch extends View {
     this.photos = { open: false };
     /** What is attached to the message being written. @type {import("./lib/brain.js").Upload[]} */
     this.files = [];
+    /** Files still being kept for this field, by the drop's id: how many waiting tiles it shows. @type {Record<string, number>} */
+    this.coming = {};
 
     /** On a Mac, the size the notch was pulled to; null while it has its own. @type {{ w: number, h: number } | null} */
     this.size = null;
@@ -134,12 +140,13 @@ export default class Notch extends View {
     this.full = cx.new(Chat, { bound: true });
 
     this.words = InputState.new({ placeholder: "Ask anything", suggestions: true });
-    // Kept across a publish, as the other prompt fields' drafts are.
-    const kept = window.sessionStorage.getItem("draft:notch");
-    if (kept) this.words.set_value(kept);
+    // What is written, and attached, is the space's: each space keeps its own (`draft:notch:<space>`,
+    // `files:notch:<space>`), across a publish as the other prompt fields' drafts are. One draft for every space put
+    // the words written over Diet into Gym's notch, open, where Enter sent them to Gym.
     this.words.on("submit", (_event, cx) => this.send(cx));
     this.words.on("change", (_event, cx) => {
-      window.sessionStorage.setItem("draft:notch", this.words.value());
+      if (this.loading) return;
+      window.sessionStorage.setItem(this.draftKey("draft"), this.words.value());
       if (this.words.value() !== "") window.sessionStorage.setItem("typed", String(Date.now()));
       this.away = false;
       cx.notify();
@@ -155,7 +162,7 @@ export default class Notch extends View {
     });
 
     /** The question of the conversation in sight, drawn without a surface of its own. */
-    this.question = cx.new(Question, { only: -1, bare: true });
+    this.question = cx.new(Question, { only: -1, bare: true, place: this.questionPlace() });
     on(cx, "chat-resolved", ({ before, chat }) => {
       if (this.chat !== before) return;
       if (this.tray) this.held_(chat);
@@ -184,10 +191,26 @@ export default class Notch extends View {
     });
     // The menu bar's panel opened: the keyboard goes to its field (`tray.js`).
     on(cx, "tray-type", (_value, cx) => this.tray && this.type(cx));
-    on(cx, "attach", (message) => {
-      if (message?.to !== "notch" || this.tray) return;
-      this.files.push(...message.files);
+    on(cx, "attaching", (message) => {
+      if (message?.count === 0) return void delete this.coming[message.id];
+      // The menu bar's panel takes what is pasted or dropped on it as "tray" (`src/tray.rs`), never the window's "notch".
+      if (this.tray) return void (message?.to === "tray" && (this.coming[message.id] = message.count));
+      if (message?.to !== "notch") return;
+      if (this.whole()) return void emit("attaching", { ...message, to: "notch-chat" });
+      this.coming[message.id] = message.count;
       this.revealed = true;
+    });
+    on(cx, "attach", (message) => {
+      if (this.tray) return void (message?.to === "tray" && this.files.push(...message.files));
+      if (message?.to !== "notch") return;
+      // Pulled tall it shows the whole conversation with a field of its own: the files are for that one, the field
+      // in sight, not the small notch's, which is hidden.
+      if (this.whole()) return void emit("attach", { to: "notch-chat", files: message.files });
+      this.files.push(...message.files);
+      this.keepFiles();
+      this.revealed = true;
+      // A question has the notch's place for its answer: the files wait for the message after it, and it says so.
+      if (this.state() === "asking") emit("action-error", { text: "Kept for your next message: answer the question first, then the file is in the field." });
     });
     // Stopped before the agent read what was sent to steer it: the words and files come back to the field.
     on(cx, "unsent", (back) => {
@@ -209,21 +232,48 @@ export default class Notch extends View {
   update(props) {
     /** In the menu bar's panel: always open, no space, home's conversations. */
     this.tray = props?.tray === true;
+    const moved = props?.space !== this.space || this.loaded !== true;
     if (props?.space !== this.space) {
-      this.files = [];
       this.history = false;
       // Another space opens with its notch closed: what was open was about the space left. A row of the sidebar
       // that opens a space's conversation opens it again right after (`visit` in main.js).
       this.revealed = false;
+      this.away = false;
     }
     /** The open space. @type {string | undefined} */
     this.space = props?.space;
+    // The words and files of the space it now stands over.
+    if (moved && this.words) {
+      this.loaded = true;
+      this.loading = true;
+      this.words.set_value(window.sessionStorage.getItem(this.draftKey("draft")) ?? "");
+      this.loading = false;
+      try {
+        const kept = JSON.parse(window.sessionStorage.getItem(this.draftKey("files")) ?? "[]");
+        this.files = Array.isArray(kept) ? kept : [];
+      } catch {
+        this.files = [];
+      }
+    }
     this.name = this.tray ? "Spaces" : (props?.name ?? props?.space ?? "");
+    // A conversation picked in the notch shows at once, until the window hands it back (`pick`).
+    if (this.picked !== undefined && (moved || chats.same(props?.chat, this.picked.chat))) this.picked = undefined;
     /** The conversation in sight, if the space has one in use. @type {number | undefined} */
-    this.chat = props?.chat;
+    this.chat = this.picked === undefined ? props?.chat : this.picked.chat;
     if (this.words) this.restore();
-    this.question.set_props({ only: this.chat ?? -1, bare: true });
+    this.question.set_props({ only: this.chat ?? -1, bare: true, place: this.questionPlace() });
     this.fit();
+  }
+
+  /** Where the words (`draft`) or the files (`files`) written for this space are kept. @param {"draft" | "files"} kind */
+  draftKey(kind) {
+    return `${kind}:notch:${this.tray ? "tray" : (this.space ?? "")}`;
+  }
+
+  /** Keeps what is attached with the words. */
+  keepFiles() {
+    if (this.files.length === 0) window.sessionStorage.removeItem(this.draftKey("files"));
+    else window.sessionStorage.setItem(this.draftKey("files"), JSON.stringify(this.files));
   }
 
   /** Whether it holds the whole conversation: grown tall, with one in sight. */
@@ -300,9 +350,11 @@ export default class Notch extends View {
       this.turns = view.turns;
       this.busy = view.busy;
       this.stopping = view.stopping;
-      // What was there before the window first showed this conversation is not news.
+      // What was there before the window first showed this conversation is not news. A turn still under way is: its
+      // id is the one it keeps when it ends, so noting it made the first answer of a new conversation never "Done".
       const key = `notch/seen/${chat}`;
-      if (window.localStorage.getItem(key) === null) window.localStorage.setItem(key, this.turns.at(-1)?.id ?? "");
+      const last = this.turns.at(-1);
+      if (window.localStorage.getItem(key) === null) window.localStorage.setItem(key, last?.endedAt !== undefined ? last.id : "");
     });
   }
 
@@ -338,10 +390,18 @@ export default class Notch extends View {
     this.revealed = true;
     this.away = false;
     cx.notify();
+    // While a question waits its card stands where the field is: the keyboard goes to the answer's field instead.
+    // The notch's own lead is not drawn then, and moving on from it put the keyboard in a field of the space.
+    if (!this.fielded(this.state())) return void emit("type", this.questionPlace());
     cx.timer.after(40, () => {
       this.lead.focus();
       window.focus_next();
     });
+  }
+
+  /** What its question card answers to on the bus (`type` in question.js): the menu bar's panel has its own. */
+  questionPlace() {
+    return this.tray ? "tray-question" : "notch-question";
   }
 
   /** Opens the notch to show what is going on, the keyboard down. @param {Context} cx */
@@ -366,6 +426,7 @@ export default class Notch extends View {
     if (!back.text && !back.files.length) return;
     this.words.set_value([back.text, this.words.value().trim()].filter(Boolean).join("\n\n"));
     this.files.push(...back.files);
+    this.keepFiles();
   }
 
   /** @param {Context} cx */
@@ -374,8 +435,9 @@ export default class Notch extends View {
     const attached = this.files;
     if ((message === "" && attached.length === 0) || (this.space === undefined && !this.tray)) return;
     this.words.set_value("");
-    window.sessionStorage.removeItem("draft:notch");
+    window.sessionStorage.removeItem(this.draftKey("draft"));
     this.files = [];
+    this.keepFiles();
     // On a phone, sending puts the keyboard away, as ChatGPT does: the answer is what is read next.
     if (phone() !== null && this.focused) this.lead.focus();
     // To the conversation in sight, which steers it while it works; with none, a new one of the space.
@@ -383,6 +445,8 @@ export default class Notch extends View {
     if (this.chat === undefined) {
       if (this.tray) this.held_(sent.chat);
       else this.chat = sent.chat;
+      // Sent in a new conversation picked a moment ago: that one is in sight until the window hands it over.
+      if (this.picked !== undefined) this.picked = { chat: sent.chat };
     }
     this.history = false;
     cx.notify();
@@ -397,7 +461,24 @@ export default class Notch extends View {
       return;
     }
     if (this.space === undefined) return;
-    chats.use(this.space, chat);
+    // Shown at once: what is typed next goes to it, not to the one before while the brain answers.
+    const before = this.chat;
+    const space = this.space;
+    this.picked = { chat: chat ?? undefined };
+    this.chat = chat ?? undefined;
+    this.question.set_props({ only: this.chat ?? -1, bare: true, place: this.questionPlace() });
+    cx.spawn(async (cx) => {
+      try {
+        await chats.use(space, chat);
+      } catch (error) {
+        if (this.picked?.chat !== (chat ?? undefined) || this.space !== space) return;
+        this.picked = undefined;
+        this.chat = before;
+        this.question.set_props({ only: this.chat ?? -1, bare: true, place: this.questionPlace() });
+        emit("action-error", { text: `The conversation could not be switched: ${error?.message ?? error}. Try again.` });
+        cx.notify();
+      }
+    });
     // A conversation of the sidebar that came along to the space gives way.
     emit("beside", { space: this.space, chat: null });
     this.history = false;
@@ -412,7 +493,7 @@ export default class Notch extends View {
     this.chat = chat;
     if (chat === undefined) window.localStorage.removeItem("tray:chat");
     else window.localStorage.setItem("tray:chat", String(chat));
-    this.question.set_props({ only: chat ?? -1, bare: true });
+    this.question.set_props({ only: chat ?? -1, bare: true, place: this.questionPlace() });
   }
 
   /**
@@ -439,6 +520,7 @@ export default class Notch extends View {
     if (!onPhone) return button;
     return photoMenu("notch-photos", this.photos, button, (picked, cx) => {
       this.files.push(...picked);
+      this.keepFiles();
       this.revealed = true;
       cx.notify();
     }, cx);
@@ -447,7 +529,12 @@ export default class Notch extends View {
   /** Opens the dialog for choosing files and attaches what was chosen. @param {Context} cx */
   choose(cx) {
     cx.spawn(async (cx) => {
-      this.files.push(...(await files.pick()));
+      try {
+        this.files.push(...(await files.pick()));
+        this.keepFiles();
+      } catch (error) {
+        emit("action-error", { text: `The files could not be attached: ${error?.message ?? error}` });
+      }
       cx.notify();
     });
   }
@@ -915,7 +1002,12 @@ export default class Notch extends View {
   /** How tall the phone's field is with what is attached to it (`field`): its gap, the strip of files, the pill. */
   fieldHeight() {
     // Under it the panel keeps its own padding and the home bar; the field stands `fieldInset` from the bottom.
-    return space.md + (this.files.length > 0 ? 56 + space.sm : 0) + 50 + Math.max(0, fieldInset() - space.md - sheetFoot().home);
+    return space.md + (this.files.length + this.coming_() > 0 ? 56 + space.sm : 0) + 50 + Math.max(0, fieldInset() - space.md - sheetFoot().home);
+  }
+
+  /** How many files are still being kept for this field. */
+  coming_() {
+    return Object.values(this.coming).reduce((sum, count) => sum + count, 0);
   }
 
   /** The field, under what is happening, as in a conversation. @param {string} state @param {Context} cx */
@@ -928,15 +1020,17 @@ export default class Notch extends View {
       .w_full()
       .flex_none()
       .pt(space.md)
-      .when(this.files.length > 0, (el) =>
+      .when(this.files.length + this.coming_() > 0, (el) =>
         el.child(
           div()
             .pb(space.sm)
             .child(
               attachments(this.files, colors, {
                 cx,
+                waiting: this.coming_(),
                 onRemove: (index, cx) => {
                   this.files.splice(index, 1);
+                  this.keepFiles();
                   cx.notify();
                 },
               }),
@@ -1010,8 +1104,11 @@ export default class Notch extends View {
     const said = v_flex()
       .w_full()
       .items_end()
+      .gap(space.sm)
       .pb(space.xs)
-      .child(
+      // What they attached, over their words, as in a conversation.
+      .when(turn.files.length > 0, (el) => el.child(attachments(turn.files, colors, { size: this.tight ? 44 : 64 }).justify_end()))
+      .when(turn.text !== "", (el) => el.child(
         div()
           .id(`notch-asked-${turn.id}`)
           .max_w("78%")
@@ -1024,8 +1121,8 @@ export default class Notch extends View {
           .text_size(type.body)
           .line_height(1.5)
           .text_color(colors.fg)
-          .child(turn.text || `${turn.files.length} attached`),
-      );
+          .child(turn.text),
+      ));
     if (state === "working") return v_flex().w_full().gap(space.sm).child(said).children(this.work(turn, cx).filter((row) => row !== null));
     return v_flex()
       .w_full()
@@ -1042,7 +1139,7 @@ export default class Notch extends View {
             .text_size(type.body)
             .line_height(1.55)
             .text_color(colors.fg)
-            .child(richText(`notch-${turn.answer?.id}`, turn.answer?.text ?? "", colors)),
+            .child(prose(`notch-${turn.answer?.id}`, turn.answer?.text ?? "", turn.answer?.images, colors, { alone: ALONE, beside: BESIDE })),
         ),
       )
       .when(turn.error !== undefined, (el) => el.child(div().px(space.xs).text_size(type.ui).line_height(1.5).text_color(colors.bad).child(turn.error ?? "")))
@@ -1114,6 +1211,15 @@ export default class Notch extends View {
             .child(div().flex_none().text_color(colors.fg).child((call.status === "running" || call.status === "waiting" ? tool.doing : tool.did) || call.name))
             .child(div().flex_1().min_w_0().truncate().font_family(mono).text_size(type.small).text_color(colors.faint).child(call.target))
             .when(call.status === "running", (el) => el.child(Spinner.new().size("xsmall").color(colors.muted)))
+        : null,
+      // What the call returned as pictures (a screenshot, a picture it read), small, under it.
+      call?.kind === "tool" && (call.images?.length ?? 0) > 0
+        ? h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap(space.sm)
+            .px(space.xs)
+            .children((call.images ?? []).slice(-3).map((one, at) => picture(`notch-${call.id}-${at}`, one, this.tight ? TIGHT : BESIDE, colors)))
         : null,
       ...notes.map((note) =>
         h_flex()

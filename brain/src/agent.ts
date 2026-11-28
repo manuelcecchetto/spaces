@@ -232,7 +232,7 @@ export function createAgentRegistry(host: AgentHost) {
 		const failed = runs.some(({ outcome }) => !outcome.ok);
 		if (outcome === undefined) return (failed ? failure : text)(`Published ${commit}. No window confirmed loading it.${updated}`);
 		if (outcome.error !== undefined)
-			return failure(`Published ${commit}, but the window could not load it and kept the previous version:\n${outcome.error}${updated}`);
+			return failure(`Published ${commit}, but the window could not load it. It still shows the previous version for now, but the published files are already this change: the next start of Spaces loads it and stops on this error. Fix it and publish again now:\n${outcome.error}${updated}`);
 		if (outcome.errors.length > 0)
 			return failure(`Published ${commit} and the window loaded it, but its scripts reported:\n${outcome.errors.join("\n")}${updated}`);
 		return (failed ? failure : text)(`Published ${commit}. The window loaded it without errors.${updated}`);

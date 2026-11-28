@@ -27,8 +27,8 @@ const HOOKS = {
 export const name = "Agent";
 export const icon = "bot";
 
-/** The secret web search signs in to Exa with. */
-const EXA_KEY = "EXA_API_KEY";
+/** The secret web search signs in to Exa with (`EXA_KEY` in the brain's web.ts). */
+const EXA_KEY = "exa";
 
 /** What the person asks the agent when Cua Driver is not installed. */
 const SETUP = "Set up computer use: install Cua Driver and help me switch on its permissions.";
@@ -58,6 +58,8 @@ export default class AgentSettings extends View {
     /** What the app adds to the brain, file by file (`additions.ts` in the brain). @type {{ file: string, methods: string[], topics: string[], tools: string[], instructions: boolean, model?: boolean, afterTool?: boolean, beforeTool?: boolean, hooks?: string[], error: string | null }[]} */
     this.additions = [];
     follow(cx, "brain-additions", (list) => (this.additions = list ?? []));
+    /** Why a server's sign-in could not start, by its name, until the next press. */
+    this.signInFailed = {};
     /** The Exa key field is open. */
     this.keying = false;
     this.key = InputState.new({ placeholder: "Paste your Exa key" });
@@ -78,13 +80,20 @@ export default class AgentSettings extends View {
   }
 
   /** @param {Context} cx */
+  /** Saves the Exa key; the field stays open with it when that fails, and a toast says why. @param {Context} cx */
   saveKey(cx) {
     const value = this.key.value().trim();
     if (value === "") return;
-    secrets.set(EXA_KEY, value);
-    this.key.set_value("");
-    this.keying = false;
-    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await secrets.set(EXA_KEY, value);
+        this.key.set_value("");
+        this.keying = false;
+      } catch (error) {
+        emit("action-error", { text: `The Exa key was not saved: ${error?.message ?? error}` });
+      }
+      cx.notify();
+    });
   }
 
   /** Adds the person's files or folders, chosen in the system's dialog. @param {"instructions" | "skills"} which */
@@ -160,8 +169,11 @@ export default class AgentSettings extends View {
             title: "Exa key",
             words: this.exaKey
               ? "Your own key is in use, with your own limit."
-              : "Without one, searches share Exa's free limit. A free key from dashboard.exa.ai lifts it.",
-            control: button(
+              : away()
+                ? "Without one, searches share Exa's free limit. It is added on the computer Spaces runs on, in Settings › Agent."
+                : "Without one, searches share Exa's free limit. A free key from dashboard.exa.ai lifts it.",
+            // Keys are kept on the computer Spaces runs on, and only it may change them (the brain refuses another device).
+            control: away() ? null : button(
               {
                 id: "agent-exa-key",
                 label: this.keying ? "Cancel" : this.exaKey ? "Replace" : "Add key",
@@ -173,7 +185,7 @@ export default class AgentSettings extends View {
               },
               cx,
             ),
-            below: this.keying
+            below: this.keying && !away()
               ? h_flex()
                   .w_full()
                   .gap(space.sm)
@@ -265,6 +277,7 @@ export default class AgentSettings extends View {
     const state = (server) => {
       if (!server.enabled) return "Off";
       if (server.signingIn) return "Finish signing in in your browser";
+      if (this.signInFailed[server.name]) return `Sign-in did not start: ${this.signInFailed[server.name]}`;
       if (server.signIn === "needed") return "Needs sign-in";
       if (server.problem !== null) {
         // A server that did not start says so with its own name first; the row already shows the name.
@@ -302,9 +315,16 @@ export default class AgentSettings extends View {
                     kind: server.signingIn ? "quiet" : "main",
                     onClick: (_event, cx) => {
                       if (server.signingIn) return void cx.open_url(server.signingIn);
+                      delete this.signInFailed[server.name];
                       cx.spawn(async (cx) => {
-                        const started = await settings.signInServer(server.name).catch(() => null);
-                        if (started?.url) cx.open_url(started.url);
+                        try {
+                          const started = await settings.signInServer(server.name);
+                          if (started?.url) cx.open_url(started.url);
+                        } catch (error) {
+                          // Said on the row, so a press that opens nothing says why.
+                          this.signInFailed[server.name] = String(error?.message ?? error).replace(/^Error: /, "");
+                        }
+                        cx.notify();
                       });
                     },
                   },

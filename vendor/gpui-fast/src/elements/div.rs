@@ -3183,9 +3183,10 @@ impl Interactivity {
                                 {
                                     let pending =
                                         std::mem::take(&mut *pending_keyboard_down.borrow_mut());
-                                    if pending != Some(window.focus_generation) {
+                                    if pending != Some(window.focus_generation) || window.click_taken {
                                         return;
                                     }
+                                    window.click_taken = true;
 
                                     let click_event = ClickEvent::Keyboard(KeyboardClickEvent {
                                         button,
@@ -3232,6 +3233,16 @@ impl Interactivity {
                         DispatchPhase::Bubble => {
                             if let Some(mouse_down) = captured_mouse_down.take() {
                                 let btn = mouse_down.button;
+                                // Spaces: the innermost element that can be clicked takes the click, and those
+                                // holding it do not get it too (PATCH.md).
+                                let listening = if btn == MouseButton::Left { !click_listeners.is_empty() } else { !aux_click_listeners.is_empty() };
+                                if !listening {
+                                    return;
+                                }
+                                if window.click_taken {
+                                    return;
+                                }
+                                window.click_taken = true;
 
                                 let mouse_click = ClickEvent::Mouse(MouseClickEvent {
                                     down: mouse_down,

@@ -182,6 +182,9 @@ impl PlatformKeyboardLayout for IosKeyboardLayout {
     }
 }
 
+/// How much a pasted picture that is not already a JPEG or a PNG is compressed: barely, as a picked photo is.
+const PASTED_QUALITY: f64 = 0.85;
+
 impl Platform for IosPlatform {
     fn platform_info(&self) -> gpui::PlatformInfo {
         gpui::PlatformInfo {
@@ -431,11 +434,20 @@ impl Platform for IosPlatform {
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
         let pasteboard = UIPasteboard::generalPasteboard();
-        // A picture (a screenshot, a photo copied in Photos) comes as PNG, so an app can attach it; text as text.
+        // A picture (a screenshot, a photo copied in Photos) comes as a picture, so an app can attach it; text as
+        // text. Its own bytes when the clipboard holds a JPEG or a PNG, else (HEIC, a picture another app drew) as
+        // JPEG. Never a photo as PNG: encoding 12 megapixels held the main thread for seconds and gave tens of
+        // megabytes to send on, which is what made pasting a photo slow (2026-11-28).
         if unsafe { pasteboard.hasImages() } {
-            let png = unsafe { pasteboard.image() }.and_then(|image| image.png_representation());
-            if let Some(png) = png {
-                return Some(ClipboardItem::new_image(&gpui::Image::from_bytes(gpui::ImageFormat::Png, png.to_vec())));
+            let kinds = [("public.jpeg", gpui::ImageFormat::Jpeg), ("public.png", gpui::ImageFormat::Png)];
+            for (kind, format) in kinds {
+                if let Some(data) = pasteboard.dataForPasteboardType(&NSString::from_str(kind)) {
+                    return Some(ClipboardItem::new_image(&gpui::Image::from_bytes(format, data.to_vec())));
+                }
+            }
+            let jpeg = unsafe { pasteboard.image() }.and_then(|image| image.jpeg_representation(PASTED_QUALITY));
+            if let Some(jpeg) = jpeg {
+                return Some(ClipboardItem::new_image(&gpui::Image::from_bytes(gpui::ImageFormat::Jpeg, jpeg.to_vec())));
             }
         }
         Some(ClipboardItem::new_string(

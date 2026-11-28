@@ -262,6 +262,12 @@ fn forget_closed(cx: &mut App) {
     cx.default_global::<Opened>().0.retain(|(_, _, handle, _)| open.contains(handle));
 }
 
+/// Takes the main window off the screen without closing it (`kernel::run`, its red button).
+#[cfg(target_os = "macos")]
+pub fn put_away(window: &Window) {
+    mac::put_away(window);
+}
+
 pub fn export() {
     gpui_shell::export_module(module()).expect("`native` is not a reserved module name");
 }
@@ -520,6 +526,22 @@ mod mac {
             let primary: Rect = msg_send![first, frame];
             // AppKit counts up from the bottom of the main display.
             let _: () = msg_send![native, setFrameTopLeftPoint: Point(f64::from(x), primary.3 - f64::from(y))];
+        }
+    }
+
+    /// Takes a window off the screen without closing it, as the red button does in most Mac apps: it comes back
+    /// with `activate_window`.
+    pub fn put_away(window: &Window) {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
+        let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return };
+        let view = handle.ns_view.as_ptr() as *mut c_void as *mut Object;
+        // SAFETY: the window's own view and window, on the main thread.
+        unsafe {
+            let native: *mut Object = msg_send![view, window];
+            if !native.is_null() {
+                let _: () = msg_send![native, orderOut: std::ptr::null_mut::<Object>()];
+            }
         }
     }
 

@@ -404,7 +404,7 @@ export type Addition = {
 	/** Instructions put before the agent in every conversation, kept up to date when given as a function. */
 	instructions(text: string | (() => string | undefined)): void;
 	/**
-	 * The paired device (its id, as in `remote/devices`) whose press set off the work under way, or null for this
+	 * The paired device (its id, as the devices topic lists it) whose press set off the work under way, or null for this
 	 * computer's own window and work. A method that would act on this computer (open a file in its app, show a folder,
 	 * run a program a person sees) checks it first: for a device it returns the bytes for that window to open itself,
 	 * or calls `onlyHere`. The brain's own `files.open`, `space.reveal` and the like already refuse a device.

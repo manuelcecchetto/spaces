@@ -60,3 +60,10 @@ test("an updater cannot call commands, the agent or secrets", () => {
 	const closed = /const CLOSED = \[([^\]]*)\]/.exec(source)?.[1] ?? "";
 	for (const prefix of ["agent.", "commands.", "secrets."]) assert.ok(closed.includes(`"${prefix}"`), `updaters may call ${prefix}`);
 });
+
+test("a command whose folder is gone says so instead of blaming the shell", async () => {
+	const gone = join(home, "moved-away");
+	await assert.rejects(runCommand({ ...commands, folder: () => gone }, "s", "pick", { target: "staging" }), (error: Error) =>
+		error.message.includes(`The folder ${gone} of this space is gone`),
+	);
+});

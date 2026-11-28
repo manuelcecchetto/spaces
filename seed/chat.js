@@ -10,8 +10,9 @@ import { MessageScroller, MessageScrollerState, ShimmerText, Spinner } from "gpu
 import Composer from "./composer.js";
 import Question from "./question.js";
 import { app, chats, files, follow } from "./lib/brain.js";
-import { on } from "./lib/bus.js";
+import { emit, on, saying } from "./lib/bus.js";
 import { richText } from "./answer.js";
+import { prose, picture as picture_ } from "./lib/pictures.js";
 import { whenMath } from "./math.js";
 import { clock, number, span } from "./lib/format.js";
 import { entering } from "./motion.js";
@@ -24,7 +25,7 @@ import { MENU_BUTTON, attachments, fieldInset, backLink, icon, keys, pressed, sh
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {ReturnType<typeof tone>} Colors */
 /**
- * @typedef {{ src: string, name: string, image: boolean, tile?: string }} Shown
+ * @typedef {{ src: string, name: string, image: boolean, tile?: string, folder?: true }} Shown
  * @typedef {{ src: string, width: number, height: number }} Picture
  * @typedef {{ id: string, kind: "thinking" | "text", text: string, images?: Record<string, Picture> }
  *   | { id: string, kind: "note", text: string, files: Shown[], queued: boolean }
@@ -52,7 +53,6 @@ const PROMPT = 92;
 const SPLIT = 24;
 
 /** A local picture a text references, `![alt](reference)`, as the brain finds them (`withPictures` in chat.ts). */
-const PICTURE = /!\[[^\]]*\]\(\s*(<[^>]+>|[^)\s]+)(?:\s+"[^"]*")?\s*\)/g;
 /** The widest and tallest a picture alone in a text is drawn, in points; and several side by side, or a tool's. */
 const ALONE = { width: 720, height: 520 };
 const BESIDE = { width: 352, height: 260 };
@@ -148,8 +148,9 @@ export default class Chat extends View {
     this.shown = new Set();
     /**
      * Tool calls opened whole: a step carries the start of its input and output, and opening it asks the brain for
-     * all of it (`chat.output`). By the step's id; "loading" while it is asked for.
-     * @type {Map<string, { input: string, output: string } | "loading">}
+     * all of it (`chat.output`), once it has stopped running: by the step's id, with the status it was asked for at
+     * (a status that moves on asks again), "loading" while it is asked for and "failed" when it could not be had.
+     * @type {Map<string, { input: string, output: string, status: string } | "loading" | "failed">}
      */
     this.whole = new Map();
     /** Opened outputs shown past their first `SHOWN_LINES` lines. @type {Set<string>} */
@@ -225,7 +226,7 @@ export default class Chat extends View {
 
   /** Tells the prompt field whom it writes to. @param {boolean} busy */
   address(busy) {
-    this.composer.set_props({ chat: this.id, busy });
+    this.composer.set_props({ chat: this.id, busy, asking: this.asking });
   }
 
   /** @param {number | undefined} id @param {Context} cx */
@@ -237,9 +238,9 @@ export default class Chat extends View {
     this.rows = [];
     this.busy = false;
     this.scroller.reset(0);
+    this.asking = false;
     this.address(false);
     this.question.set_props({ only: id ?? -1 });
-    this.asking = false;
     this.drawn = new Set();
     this.arriving = new Set();
     this.landed = undefined;
@@ -254,11 +255,14 @@ export default class Chat extends View {
       // person said, each step of the work, the answer.
       this.arrive(opened, changed, cx);
       opened = true;
-      if (view.busy !== this.busy) this.address(view.busy);
+      const asking = view.question !== null && view.question !== undefined;
+      const readdress = view.busy !== this.busy || asking !== this.asking;
       this.busy = view.busy;
-      this.asking = view.question !== null && view.question !== undefined;
+      this.asking = asking;
+      if (readdress) this.address(view.busy);
       const grew = this.turns.length > before && before > 0;
       this.sync(changed, grew);
+      this.refetch(cx);
       if (grew) {
         // What the person just said goes to the top of the transcript, and the answer is written under it.
         // The turn is as tall as the transcript, so that is also its end: once the answer outgrows it, the
@@ -760,21 +764,37 @@ export default class Chat extends View {
    */
   fetchWhole(step, cx) {
     const cut = (step.size ?? 0) > step.output.length || (step.input ?? "").length >= 4000;
-    if (!cut || this.whole.has(step.id) || this.id === undefined || !step.id.startsWith("call:")) return;
+    // While it runs its output grows: the step's own start is shown, and all of it is asked for once it ends.
+    if (!cut || step.status === "running" || this.whole.has(step.id) || this.id === undefined || !step.id.startsWith("call:")) return;
     const chat = this.id;
+    const status = step.status;
     this.whole.set(step.id, "loading");
     cx.spawn(async (cx) => {
       try {
         const got = await chats.output(chat, step.id.slice("call:".length));
         if (this.id !== chat) return;
-        if (got === null) this.whole.delete(step.id);
-        else this.whole.set(step.id, got);
+        this.whole.set(step.id, got === null ? "failed" : { ...got, status });
       } catch {
-        this.whole.delete(step.id);
+        if (this.id !== chat) return;
+        this.whole.set(step.id, "failed");
       }
       this.scroller.remeasure();
       cx.notify();
     });
+  }
+
+  /**
+   * Opened steps whose call moved on since all of it was asked for (it ended, or stopped waiting) ask again, so what
+   * an opened step shows never stays as it was at the press. @param {Context} cx
+   */
+  refetch(cx) {
+    for (const turn of this.turns)
+      for (const step of turn.steps) {
+        if (step.kind !== "tool" || !this.shown.has(step.id)) continue;
+        const whole = this.whole.get(step.id);
+        if (typeof whole === "object" && whole.status !== step.status) this.whole.delete(step.id);
+        this.fetchWhole(step, cx);
+      }
   }
 
   /**
@@ -793,6 +813,7 @@ export default class Chat extends View {
     const clipped = !this.all.has(step.id) && lines.length > first;
     const shown = clipped ? lines.slice(0, first).join("\n") : output;
     const more = got === undefined && (step.size ?? 0) > step.output.length;
+    const running = step.status === "running";
     const box = () =>
       div()
         .w_full()
@@ -854,12 +875,35 @@ export default class Chat extends View {
               .min_w_0()
               .truncate()
               .child(
-                whole === "loading" || more
-                  ? `Loading all ${number(step.size ?? 0)} characters…`
-                  : clipped
+                whole === "failed"
+                  ? `Only the first ${number(output.length)} of ${number(step.size ?? 0)} characters could be loaded.`
+                  : more && running
+                    ? `The first ${number(output.length)} of ${number(step.size ?? 0)} characters so far`
+                    : whole === "loading" || more
+                      ? `Loading all ${number(step.size ?? 0)} characters…`
+                      : clipped
                     ? `${number(first)} of ${number(lines.length)} lines`
                     : `${number(lines.length)} ${lines.length === 1 ? "line" : "lines"}`,
               ),
+          )
+          .when(whole === "failed", (el) =>
+            el.child(
+              Button.new(`retry-${step.id}`)
+                .flex_none()
+                .px(6)
+                .py(1)
+                .rounded(radius.small)
+                .text_color(colors.muted)
+                .cursor_pointer()
+                .hover((style) => style.text_color(colors.fg).bg(colors.hover))
+                .active(pressed)
+                .on_click((_event, cx) => {
+                  this.whole.delete(step.id);
+                  this.fetchWhole(step, cx);
+                  cx.notify();
+                })
+                .child("Try again"),
+            ),
           )
           .when(clipped, (el) =>
             el.child(
@@ -881,87 +925,14 @@ export default class Chat extends View {
       );
   }
 
-  /**
-   * The agent's words, in markdown, with the pictures on this Mac they reference drawn where they stand: a line of
-   * nothing but pictures becomes a row of them between the text before and after it. The markdown view draws only
-   * pictures from the web, so these come from the brain, copied into the uploads (`images`, by reference). A picture
-   * referenced in the middle of a line leaves its words there and is drawn after the text. A picture the window may
-   * not load (from the web) is a link to it, not an empty space.
-   * @param {string} key @param {string} text @param {Record<string, Picture> | undefined} images @param {Colors} colors
-   */
+  /** The agent's words with the pictures they reference drawn where they stand (`prose` in lib/pictures.js). @param {string} key @param {string} text @param {Record<string, Picture> | undefined} images @param {Colors} colors */
   prose(key, text, images, colors) {
-    // Its words, or a link: what a picture that is not drawn where it stands leaves in the text.
-    const words = (/** @type {string} */ line) =>
-      line.replace(PICTURE, (whole, reference) => {
-        const alt = /^!\[([^\]]*)\]/.exec(whole)?.[1] ?? "";
-        if (images?.[reference] !== undefined) return alt;
-        return /^<?https?:/.test(reference) ? `[${alt || "Picture"}](${reference.replace(/^<|>$/g, "")})` : whole;
-      });
-    if (images === undefined || Object.keys(images).length === 0)
-      return richText(key, text.includes("![") ? words(text) : text, colors);
-    /** @type {({ text: string } | { pictures: Picture[] })[]} */
-    const blocks = [];
-    /** @type {string[]} */
-    let lines = [];
-    const used = new Set();
-    let fenced = false;
-    const flush = () => {
-      if (lines.join("").trim() !== "") blocks.push({ text: lines.join("\n") });
-      lines = [];
-    };
-    for (const line of text.split("\n")) {
-      if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
-      const references = fenced ? [] : [...line.matchAll(PICTURE)].map((match) => match[1] ?? "");
-      const alone = references.length > 0 && line.replace(PICTURE, "").trim() === "" && references.every((reference) => images[reference] !== undefined);
-      if (!alone) {
-        lines.push(fenced ? line : words(line));
-        continue;
-      }
-      flush();
-      for (const reference of references) used.add(reference);
-      blocks.push({ pictures: references.map((reference) => images[reference]).filter((picture) => picture !== undefined) });
-    }
-    flush();
-    const inline = Object.entries(images).filter(([reference]) => !used.has(reference));
-    if (inline.length > 0) blocks.push({ pictures: inline.map(([, picture]) => picture) });
-    return v_flex()
-      .w_full()
-      .gap(space.md)
-      .children(
-        blocks.map((block, index) =>
-          "text" in block
-            ? richText(`${key}-${index}`, block.text, colors)
-            : h_flex()
-                .flex_wrap()
-                .gap(space.sm)
-                .children(
-                  block.pictures.map((picture, at) => this.picture(`${key}-${index}-${at}`, picture, block.pictures.length === 1 ? ALONE : BESIDE, colors)),
-                ),
-        ),
-      );
+    return prose(key, text, images, colors, { alone: ALONE, beside: BESIDE });
   }
 
-  /**
-   * A picture in the conversation, at its own shape and no larger than `most`. A click opens it in Preview.
-   * @param {string} id @param {Picture} picture @param {{ width: number, height: number }} most @param {Colors} colors
-   */
+  /** A picture in the conversation (`picture` in lib/pictures.js). @param {string} id @param {Picture} picture @param {{ width: number, height: number }} most @param {Colors} colors */
   picture(id, picture, most, colors) {
-    // A phone's column is narrower than either size: a picture is never wider than the column it stands in.
-    const room = window.viewport_size().width - 2 * (space.md + frame.gutter);
-    if (phone() !== null && most.width > room) most = { width: room, height: most.height };
-    const scale = Math.min(1, most.width / Math.max(1, picture.width), most.height / Math.max(1, picture.height));
-    return div()
-      .id(`picture-${id}`)
-      .flex_none()
-      .w(Math.round(picture.width * scale))
-      .h(Math.round(picture.height * scale))
-      .rounded(radius.box)
-      .overflow_hidden()
-      .border(1)
-      .border_color(colors.line)
-      .cursor_pointer()
-      .on_click(() => files.show(picture.src))
-      .child(image(picture.src).size_full());
+    return picture_(id, picture, most, colors);
   }
 
   /**
@@ -1016,9 +987,16 @@ export default class Chat extends View {
    * The sidebar shows what it changed (`main.js`). @param {Turn} turn
    */
   undoable(turn) {
-    if (this.live === undefined || this.turns[this.turns.length - 1] !== turn) return false;
-    const change = turn.steps.findLast((step) => step.kind === "tool" && step.name === "publish" && step.status === "done");
-    return change?.kind === "tool" && change.output.startsWith(`Published ${this.live}`);
+    return this.published(turn) !== undefined;
+  }
+
+  /** The commit this turn published, when the window runs it as its last change. @param {Turn} turn */
+  published(turn) {
+    if (this.live === undefined || this.turns[this.turns.length - 1] !== turn) return undefined;
+    // A publish whose window logged errors, or whose first updater run failed, is a failed step and still live:
+    // that is when Undo is wanted most, so what counts is that it says it published.
+    const change = turn.steps.findLast((step) => step.kind === "tool" && step.name === "publish" && step.output.startsWith("Published "));
+    return change?.kind === "tool" && change.output.startsWith(`Published ${this.live}`) ? this.live : undefined;
   }
 
   /**
@@ -1061,11 +1039,15 @@ export default class Chat extends View {
             .disabled(this.undoing)
             .tooltip(`Take back what this changed  ${keys("⌥⌘Z")}`)
             .on_click((_event, cx) => {
+              // This turn's own change, by its commit: another conversation may have published since this was drawn,
+              // and Undo would take back that one instead.
+              const commit = this.published(turn);
+              if (commit === undefined) return;
               this.undoing = true;
               cx.notify();
               // The window loads the copy before this change, and this view with it.
               cx.spawn(async (cx) => {
-                await app.undo().catch(() => undefined);
+                await app.revert(commit).catch((error) => emit("action-error", { text: `Not taken back: ${saying(error)}` }));
                 this.undoing = false;
                 cx.notify();
               });

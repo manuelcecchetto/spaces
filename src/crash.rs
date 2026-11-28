@@ -59,24 +59,42 @@ fn reopens() -> bool {
         && STARTED.get().is_some_and(|started| started.elapsed() >= SETTLED)
 }
 
-/// Opens the bundle this program runs from as a new instance; this one is about to end. On Windows and Linux the
-/// program itself is started again.
-#[cfg(not(target_vendor = "apple"))]
+/// Opens this app again once this program has ended (`again`); this one is about to end.
 fn reopen() {
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = std::process::Command::new(exe).spawn();
+    if let Err(error) = again() {
+        eprintln!("spaces: could not open the app again: {error}");
     }
 }
 
-#[cfg(target_vendor = "apple")]
-fn reopen() {
-    let Some(bundle) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.canonicalize().ok())
-        .and_then(|exe| exe.ancestors().nth(3).map(PathBuf::from))
-        .filter(|bundle| bundle.extension().is_some_and(|extension| extension == "app"))
-    else {
-        return;
-    };
-    let _ = std::process::Command::new("/usr/bin/open").arg("-n").arg(&bundle).spawn();
+/// Starts this app again once this program has ended, from a small process of its own: the bundle as the Dock would
+/// open it, or the program itself when there is no bundle (Windows, Linux, a build in `target/`). It waits for this
+/// program's pid to end, at most 30 s, because the new one takes the home only once this one let it go
+/// (`home_lock.rs`): opened at once from a panic, while the crashed process was still alive (macOS holds it while
+/// ReportCrash writes its report), the new one found the home taken and ended without a window; a second's sleep
+/// (`kernel::restart`) was a guess of the same, and `open` without `-n` brought the quitting one forward instead.
+pub fn again() -> std::io::Result<std::process::Child> {
+    let exe = std::env::current_exe()?;
+    let pid = std::process::id().to_string();
+    #[cfg(windows)]
+    {
+        let script = "Wait-Process -Id $args[1] -Timeout 30 -ErrorAction SilentlyContinue; Start-Process -FilePath $args[0]";
+        let mut command = std::process::Command::new("powershell.exe");
+        command.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script]).arg(&exe).arg(&pid);
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+        command.spawn()
+    }
+    #[cfg(not(windows))]
+    {
+        let wait = "i=0; while kill -0 \"$1\" 2>/dev/null && [ $i -lt 150 ]; do sleep 0.2; i=$((i+1)); done; ";
+        let bundle = exe
+            .canonicalize()
+            .ok()
+            .and_then(|exe| exe.ancestors().nth(3).map(PathBuf::from))
+            .filter(|_| cfg!(target_vendor = "apple"))
+            .filter(|bundle| bundle.extension().is_some_and(|extension| extension == "app"));
+        match bundle {
+            Some(bundle) => std::process::Command::new("/bin/sh").arg("-c").arg(format!("{wait}exec /usr/bin/open -n \"$0\"")).arg(bundle).arg(&pid).spawn(),
+            None => std::process::Command::new("/bin/sh").arg("-c").arg(format!("{wait}exec \"$0\"")).arg(exe).arg(&pid).spawn(),
+        }
+    }
 }

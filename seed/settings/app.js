@@ -30,8 +30,10 @@ export default class AppSettings extends View {
     this.appearance = "system";
     /** Why the new version that came with the app is not in it yet, while it is not. @type {string | null} */
     this.behind = null;
-    /** What the last press here came to, when it did not work. @type {string | null} */
+    /** What the last press here came to, when it did not work, and the row it was pressed in. @type {{ row: "update" | "undo" | "start-over", text: string } | null} */
     this.note = null;
+    /** Redraws this view later with its own cx: a press in a dialog has the dialog's (as main.js's `later`). */
+    this.later = (/** @type {(cx: Context) => void} */ work) => cx.timer.after(0, work);
     follow(cx, "settings", (value) => {
       this.home = value?.home ?? "";
       this.version = value?.version ?? null;
@@ -54,17 +56,19 @@ export default class AppSettings extends View {
     cx.spawn(async () => emit("select", await chats.send(undefined, UPDATE)));
   }
 
-  /** @param {() => Promise<unknown>} work @param {Context} cx */
-  attempt(work, cx) {
+  /** Runs a press's work; when it fails, its row says why. @param {() => Promise<unknown>} work @param {"update" | "undo" | "start-over"} row */
+  attempt(work, row) {
     this.note = null;
-    cx.spawn(async (cx) => {
-      try {
-        await work();
-      } catch (error) {
-        this.note = error instanceof Error ? error.message : String(error);
-      }
-      cx.notify();
+    this.later((cx) => cx.notify());
+    work().catch((error) => {
+      this.note = { row, text: error instanceof Error ? error.message : String(error) };
+      this.later((cx) => cx.notify());
     });
+  }
+
+  /** The words of a row, or why its last press failed. @param {"update" | "undo" | "start-over"} row @param {string} words */
+  said(row, words) {
+    return this.note?.row === row ? this.note.text : words;
   }
 
   /** @param {Context} cx */
@@ -80,7 +84,7 @@ export default class AppSettings extends View {
             kind: "danger",
             onClick: (_event, cx) => {
               window.close_dialog();
-              this.attempt(() => app.reset(), cx);
+              this.attempt(() => app.reset(), "start-over");
             },
           }),
         ]),
@@ -117,11 +121,11 @@ export default class AppSettings extends View {
                   : `${name}. Spaces looks for new versions by itself.`;
     const control =
       u.state === "ready"
-        ? button({ id: "app-update-install", label: "Restart to update", kind: "main", onClick: (_event, cx) => this.attempt(() => selfUpdate.install(), cx) }, cx)
+        ? button({ id: "app-update-install", label: "Restart to update", kind: "main", onClick: (_event, cx) => this.attempt(() => selfUpdate.install(), "update") }, cx)
         : u.state === "off"
           ? null
-          : button({ id: "app-update-check", label: "Check now", disabled: u.state === "checking" || u.state === "downloading", onClick: (_event, cx) => this.attempt(() => selfUpdate.check(), cx) }, cx);
-    return setting({ title: u.state === "ready" ? "Update ready" : "Version", words, control }, cx);
+          : button({ id: "app-update-check", label: "Check now", disabled: u.state === "checking" || u.state === "downloading", onClick: (_event, cx) => this.attempt(() => selfUpdate.check(), "update") }, cx);
+    return setting({ title: u.state === "ready" ? "Update ready" : "Version", words: this.said("update", words), control }, cx);
   }
 
   /** @param {Context} cx */
@@ -220,16 +224,19 @@ export default class AppSettings extends View {
             setting(
               {
                 title: "Undo the last change",
-                words: this.note ?? "Takes back the last change the agent made to Spaces.",
-                control: button({ id: "app-undo", label: "Undo", glyph: "undo-2", onClick: (_event, cx) => this.attempt(() => app.undo(), cx) }, cx),
+                words: this.said("undo", "Takes back the last change the agent made to Spaces."),
+                control: button({ id: "app-undo", label: "Undo", glyph: "undo-2", onClick: () => this.attempt(() => app.undo(), "undo") }, cx),
               },
               cx,
             ),
             setting(
               {
                 title: "Start over",
-                words: "Puts Spaces back as it shipped. Your spaces and their data stay.",
-                control: button({ id: "app-start-over", label: "Start over…", onClick: (_event, cx) => this.startOver(cx) }, cx),
+                // Only the computer Spaces runs on may start over (app.reset is refused from another device).
+                words: away()
+                  ? "Puts Spaces back as it shipped. It is done on the computer Spaces runs on, in Settings › General."
+                  : this.said("start-over", "Puts Spaces back as it shipped. Your spaces and their data stay."),
+                control: away() ? null : button({ id: "app-start-over", label: "Start over…", onClick: (_event, cx) => this.startOver(cx) }, cx),
               },
               cx,
             ),

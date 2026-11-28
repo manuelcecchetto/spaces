@@ -8,7 +8,7 @@
 // `host.picked`. What is dropped on the window arrives as `host.dropped`.
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, extname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -86,7 +86,10 @@ const TILES = join(UPLOADS, ".tile");
 const TILE = 224;
 /** The longest side of a picture sent to the model, in pixels. */
 const SIDE = 1568;
-/** The largest file kept as an upload. */
+/**
+ * The largest file copied into the uploads, and the largest a device can send with its bytes. A larger file of this
+ * computer, or a folder, is attached where it is instead (`keep`).
+ */
 export const LIMIT = 100 * 1024 * 1024;
 
 /** The formats the window draws. */
@@ -105,6 +108,8 @@ export type Upload = {
 	/** A picture cut square and small, for a tile: `uploads/tile/<file>`. */
 	readonly tile?: string;
 	readonly size: number;
+	/** A folder, attached where it is. */
+	readonly folder?: true;
 	/** Where the person's own file is, when it was just handed over: what they chose or dropped, before the copy. */
 	readonly from?: string;
 };
@@ -113,17 +118,34 @@ export type Upload = {
 export function upload(src: string): Upload | undefined {
 	const file = basename(src);
 	if (src !== `uploads/${file}` || file.startsWith(".")) return undefined;
-	const path = join(UPLOADS, file);
-	if (!existsSync(path)) return undefined;
-	const image = DRAWN.has(extname(file).toLowerCase());
+	const kept = join(UPLOADS, file);
+	// A link whose file was moved or deleted since is no upload any more.
+	if (!existsSync(kept)) return undefined;
+	// What was attached where it is (`keep`): the agent is told the person's own path, not the link's.
+	const path = lstatSync(kept).isSymbolicLink() ? realpathSync(kept) : kept;
+	const folder = statSync(path).isDirectory();
+	const image = !folder && DRAWN.has(extname(file).toLowerCase());
 	return {
 		src,
 		name: file.replace(/^[0-9a-f]{8}-/, ""),
 		path,
 		image,
 		...(image && existsSync(join(TILES, `${file}.jpg`)) ? { tile: `uploads/tile/${file}.jpg` } : {}),
-		size: statSync(path).size,
+		size: folder ? 0 : statSync(path).size,
+		...(folder ? { folder: true as const } : {}),
 	};
+}
+
+/** Turns a picture the window cannot draw into a JPEG in the uploads; false when it cannot, leaving nothing behind. */
+async function converted(path: string, file: string): Promise<boolean> {
+	try {
+		await picture(path, join(UPLOADS, file), {});
+		return existsSync(join(UPLOADS, file));
+	} catch (error) {
+		console.error(`${path} could not be turned into JPEG, kept as it is: ${String(error)}`);
+		rmSync(join(UPLOADS, file), { force: true });
+		return false;
+	}
 }
 
 /** Cuts the square middle of a picture, small, for the tile that stands for it. A picture that cannot be cut has none. */
@@ -138,28 +160,54 @@ async function cutTile(file: string): Promise<void> {
 	}
 }
 
-/** Copies files into the uploads and returns them. A directory, or a file too large to keep, is left out. */
+/**
+ * Copies files into the uploads and returns them. A folder, or a file too large to copy, is attached where it is: a
+ * link in the uploads to the person's own, which the agent reads at its real path. Nothing is copied and there is no
+ * limit, but the attachment is gone when the original is moved or deleted. Until 2026-11-28 both were left out
+ * without a word, so a 4 GB video or a project folder dropped on the window simply did not attach. Where a link
+ * cannot be made (Windows without the right to), it is still left out.
+ */
 export async function keep(paths: readonly string[]): Promise<Upload[]> {
 	mkdirSync(UPLOADS, { recursive: true });
 	const kept: Upload[] = [];
 	for (const path of paths) {
 		const stat = statSync(path, { throwIfNoEntry: false });
-		if (stat === undefined || !stat.isFile() || stat.size > LIMIT) continue;
-		const extension = extname(path);
-		const stem = basename(path, extension).replace(/[^\p{L}\p{N}._ -]+/gu, "-").slice(0, 80) || "file";
+		if (stat === undefined || !(stat.isFile() || stat.isDirectory())) continue;
+		const extension = stat.isDirectory() ? "" : extname(path);
+		// The stored name is the name the person knows it by (`upload` reads it back), so only what a file system or an
+		// address cannot hold is replaced: commas, brackets and apostrophes stay (until 2026-11-28 everything but
+		// letters, digits and "._ -" became "-", and "Q3 report, v2 (final).pdf" was shown as "Q3 report- v2 -final-.pdf").
+		const stem = basename(path, extension).replace(/[\p{Cc}/\\:*?"<>|#%`$]+/gu, "-").replace(/^\.+/, "").slice(0, 80) || "file";
 		const id = randomBytes(4).toString("hex");
-		if (CONVERTED.has(extension.toLowerCase())) {
-			const file = `${id}-${stem}.jpg`;
-			await picture(path, join(UPLOADS, file), {});
-			await cutTile(file);
-			kept.push({ ...(upload(`uploads/${file}`) as Upload), from: path });
-			handed.add(path);
-		} else {
+		if (stat.isDirectory() || stat.size > LIMIT) {
 			const file = `${id}-${stem}${extension.toLowerCase()}`;
-			copyFileSync(path, join(UPLOADS, file));
-			if (DRAWN.has(extension.toLowerCase())) await cutTile(file);
+			try {
+				symlinkSync(realpathSync(path), join(UPLOADS, file));
+			} catch (error) {
+				console.error(`${path} could not be attached where it is: ${String(error)}`);
+				continue;
+			}
 			kept.push({ ...(upload(`uploads/${file}`) as Upload), from: path });
 			handed.add(path);
+			continue;
+		}
+		try {
+			if (CONVERTED.has(extension.toLowerCase()) && (await converted(path, `${id}-${stem}.jpg`))) {
+				const file = `${id}-${stem}.jpg`;
+				await cutTile(file);
+				kept.push({ ...(upload(`uploads/${file}`) as Upload), from: path });
+			} else {
+				// A picture that could not be turned into JPEG (damaged, or a HEIC where the system has no reader for it)
+				// is kept as it is, a file the agent can still be handed.
+				const file = `${id}-${stem}${extension.toLowerCase()}`;
+				copyFileSync(path, join(UPLOADS, file));
+				if (DRAWN.has(extension.toLowerCase())) await cutTile(file);
+				kept.push({ ...(upload(`uploads/${file}`) as Upload), from: path });
+			}
+			handed.add(path);
+		} catch (error) {
+			// One file that cannot be read is left out, not every file handed over with it.
+			console.error(`${path} could not be kept: ${String(error)}`);
 		}
 	}
 	return kept;

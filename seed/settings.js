@@ -12,8 +12,10 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex } from "gpui-base";
-import { tone, type } from "./theme.js";
-import { phone } from "host";
+import { space, tone, type } from "./theme.js";
+import { button } from "./ui.js";
+import { chats } from "./lib/brain.js";
+import { emit } from "./lib/bus.js";
 import * as agent from "./settings/agent.js";
 import * as app from "./settings/app.js";
 import * as keys from "./settings/keys.js";
@@ -34,8 +36,8 @@ export const SECTIONS = [
   section("agent", agent),
   section("updates", updates),
   section("notifications", notifications),
-  // Pairing a phone is done on the Mac.
-  ...(phone() === null ? [section("phone", phoneSection)] : []),
+  // On a phone it lists the computers whose spaces the phone shows: which is shown, another to scan, one to forget.
+  section("phone", phoneSection),
   section("keys", keys),
   section("app", app),
 ];
@@ -76,7 +78,7 @@ export default class Settings extends View {
         const module = await import(`./spaces/${space}/settings.js`);
         this.views[id] = cx.new(module.default);
       } catch (error) {
-        this.failed[id] = String(error);
+        this.failed[id] = String(error?.message ?? error).replace(/^Error: /, "").replace(/([^.!?])$/, "$1.");
       }
       cx.notify();
     });
@@ -92,6 +94,22 @@ export default class Settings extends View {
       .w_full()
       .items_center()
       .pt(96)
-      .child(div().text_size(type.ui).text_color(tone(cx).muted).child(failure === undefined ? "" : `This section could not be loaded: ${failure}`));
+      .gap(space.md)
+      .child(div().text_size(type.ui).text_color(tone(cx).muted).child(failure === undefined ? "" : `This section could not be loaded: ${failure}`))
+      // As an addition that failed in Settings › Agent: the agent reads the error and fixes the file.
+      .when(failure !== undefined && this.section.startsWith("space:"), (el) =>
+        el.child(
+          button(
+            {
+              id: "settings-section-fix",
+              label: "Ask to fix",
+              kind: "main",
+              onClick: () =>
+                chats.send(undefined, `spaces/${this.section.slice("space:".length)}/settings.js could not be loaded: ${failure} Fix it and publish.`).then((chat) => emit("select", chat), () => {}),
+            },
+            cx,
+          ),
+        ),
+      );
   }
 }

@@ -32,8 +32,9 @@ import { backdrop, phone, ready } from "host";
 import { call } from "brain";
 import { looks } from "./lib/page.js";
 import { arrived, enter, hold, motion, moving, restage } from "./motion.js";
+import { ring } from "./ring.js";
 import { depth, frame, installTheme, radius, space, tone, type, wear } from "./theme.js";
-import { MENU_BUTTON, Pan, afloat, ROW, sheetFoot, backLink, dialog, dialogActions, dialogButton, icon, iconButton, menu, freshness, menuItem, menuLabel, navLabel, navRow, pressed, rule, setFresh, setSheet, setWayBack, keys, shortcut, solid } from "./ui.js";
+import { MENU_BUTTON, Pan, afloat, ROW, sheetFoot, backLink, button, dialog, dialogActions, dialogButton, icon, iconButton, menu, freshness, menuItem, menuLabel, navLabel, navRow, pressed, rule, setFresh, setSheet, setWayBack, keys, shortcut, solid } from "./ui.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /**
@@ -55,12 +56,23 @@ import { MENU_BUTTON, Pan, afloat, ROW, sheetFoot, backLink, dialog, dialogActio
  *   view?: import("gpui-kit").Entity, own?: boolean, fill?: boolean, failure?: string }} Step
  */
 
+/** Why a space or page could not be opened, as a sentence: without the "Error: " a thrown error is printed with. */
+const fixable = (/** @type {string | undefined} */ failure) => {
+  const text = (failure ?? "").replace(/^Error: /, "").trim();
+  return text === "" || /[.!?]$/.test(text) ? text : `${text}.`;
+};
+
 /** The height of the row of the traffic lights, which the window is dragged by. */
 const BAND = frame.band;
 /** The sidebar's width with its labels as it comes, and the narrowest and widest its edge drags it to. */
 // SIDE, SIDE_LEAST, SIDE_MOST and RAIL are in layout.js.
 /** What follows a finger is drawn where the finger is, at once. */
 const HELD = 0;
+/** A phone's screen at least this wide shows the sidebar beside the sheet, not as a drawer (a foldable sideways). */
+const DOCKED = 820;
+/** A phone whose screen is squatter than this, long side over short, may turn sideways: a foldable's screens are about
+ * 1.45, a phone's 2 and more. */
+const SQUAT = 1.7;
 /** How far in from the screen's left edge a pan that pulls the drawer out starts, in points. */
 const EDGE = 28;
 /**
@@ -116,6 +128,17 @@ const same = (a, b) =>
   Boolean(a.home) === Boolean(b.home) && a.space === b.space && (a.page ?? undefined) === (b.page ?? undefined) && key(a.id) === key(b.id);
 /** What the trail calls a page that was given no title: its name, as words. @param {string} page */
 const words = (page) => page.charAt(0).toUpperCase() + page.slice(1).replaceAll("-", " ");
+
+/**
+ * The icon a space's `icon` export names: a Lucide name as it is, or a drawing of its own, `./icon.svg` (with
+ * `#original` to keep its colours) from the space's folder, as its path from the app's root, which is what `icon()`
+ * in ui.js draws. @param {string} id @param {unknown} named
+ */
+const glyphOf = (id, named) => {
+  if (typeof named !== "string" || named === "") return "layout-grid";
+  if (!/\.svg(#original)?$/.test(named)) return named;
+  return named.startsWith("./") ? `spaces/${id}/${named.slice(2)}` : named;
+};
 
 export default class Window extends View {
   /** @param {unknown} _props @param {Context} cx */
@@ -283,8 +306,10 @@ export default class Window extends View {
     /** Takes the keyboard when nothing else has it, so the shortcuts below always have somewhere to land. */
     this.focus = cx.focus_handle();
     // From the start: before anything had the keyboard, the menu bar's items of the app (New Chat, Settings…) were
-    // greyed out, since macOS asks the window what is reachable from what has it, and nothing was.
-    if (phone() === null) cx.timer.after(0, () => this.focus.focus());
+    // greyed out, since macOS asks the window what is reachable from what has it, and nothing was. Only the copy the
+    // app started with: a copy loaded anew by a publish is hidden, and would take the keyboard from the field the
+    // person is typing in; it takes it once it is shown (`loaded`).
+    if (phone() === null && this.launch) cx.timer.after(0, () => this.focus.focus());
 
     cx.bind_keys([
       { keystroke: "secondary-n", action: "new_chat" },
@@ -323,7 +348,14 @@ export default class Window extends View {
     this.introduced = false;
     /** It is asked for and not closed since: its script loads when it is first shown. */
     this.introducing = false;
+    /**
+     * Whether the brain has said if this is a first start. Until it has, and while the introduction's scenes load
+     * (`introducing`), the window shows the app's ring instead of home: a new Mac saw home's "What should we build?"
+     * for two or three seconds before the introduction took its place.
+     */
+    this.knowsStart = false;
     follow(cx, "settings", (value, cx) => {
+      if (value !== null && value !== undefined) this.knowsStart = true;
       if (value?.onboarded === false && !this.introduced) this.introduce(cx);
       // Each provider whose models can be chosen, once.
       /** @type {Map<string, string>} */
@@ -440,9 +472,17 @@ export default class Window extends View {
       // agent: sections are kept once loaded, so a section never listens to "drop" itself, it would take every drop.
       // A space that says `export const drops = true` takes it itself (a chat's message), except while the notch is
       // open: then the person is writing to the agent, and the file is for it (`dropTo` in lib/rows.js).
-      const drops = this.spaces.find((entry) => entry.id === this.spaceId)?.drops === true;
-      emit("attach", dropTo({ section: this.section, space: this.spaceId, drops, notchOpen: notchOpen(), chat: this.chatId }, files));
+      const sent = dropTo(this.dropWhere(), files);
+      if (sent.to === "nowhere") return void emit("action-error", { text: this.section !== undefined ? "Settings does not take files. Drop them on home, a conversation or a space." : "This space does not take files. Drop them on home or a conversation." });
+      emit("attach", sent);
     });
+    // Keeping a dropped or pasted file takes a moment (a photo from a phone goes to the Mac first): the field it is
+    // for shows a waiting tile for each until they arrive, so the paste is seen to have worked.
+    on(cx, "drop-started", (coming) => {
+      const { to } = dropTo(this.dropWhere(), []);
+      emit("attaching", { to, id: coming?.id, count: coming?.count ?? 1 });
+    });
+    on(cx, "drop-ended", (ended) => emit("attaching", { id: ended?.id, count: 0 }));
     // The times in the sidebar age while the window is open.
     cx.timer.every(60_000, (cx) => cx.notify());
     // Once the window is drawn it takes the keyboard, so the shortcuts work before anything was pressed. A copy
@@ -487,12 +527,23 @@ export default class Window extends View {
       if (before?.busy && !chat.busy && !shown) this.unread.add(chat.id);
     }
     this.chats = list;
-    // A conversation brought along to a space that has since moved there is that space's own.
-    for (const [space, id] of Object.entries(this.attached)) if (list.find((chat) => chat.id === id)?.space === space) delete this.attached[space];
+    // A conversation brought along to a space that has since moved there is that space's own; one that was deleted
+    // is no longer brought along anywhere, and the notch holds the space's own again.
+    let unattached = false;
+    for (const [space, id] of Object.entries(this.attached)) {
+      const row = list.find((chat) => chat.id === id);
+      if (row === undefined ? id >= 0 : row.space === space) ((unattached = true), delete this.attached[space]);
+    }
+    if (unattached) (this.hand(), this.remember());
     this.first ??= new Set(list.map((chat) => chat.id));
     this.loaded("chats", cx);
-    // The conversation that was open is gone: home.
-    if (this.chatId !== undefined && this.chatId >= 0 && !list.some((chat) => chat.id === this.chatId)) (this.turn(this.home, cx), (this.chatId = undefined));
+    // The conversation that was open is gone: home, when it is what the sheet shows. `chatId` still names it while a
+    // space or Settings is in front, and the person stays there: it is only forgotten, so leaving Settings or the
+    // trail does not go back to it.
+    if (this.chatId !== undefined && this.chatId >= 0 && !list.some((chat) => chat.id === this.chatId)) {
+      if (this.trail.length === 0 && this.section === undefined) emit("select", undefined);
+      else ((this.chatId = undefined), this.remember());
+    }
     this.backing();
   }
 
@@ -606,7 +657,7 @@ export default class Window extends View {
           return {
             id,
             name: typeof module.name === "string" ? module.name : id,
-            glyph: typeof module.icon === "string" ? module.icon : "layout-grid",
+            glyph: glyphOf(id, module.icon),
             fill: module.fill === true,
             theme: module.theme !== null && typeof module.theme === "object" ? module.theme : undefined,
             View: module.default,
@@ -715,7 +766,9 @@ export default class Window extends View {
     if (to === null || typeof to !== "object") return;
     const before = this.top();
     const space = typeof to.space === "string" ? to.space : before?.space;
-    if (space === undefined || !this.spaces.some((entry) => entry.id === space)) return;
+    if (space === undefined) return;
+    // A link to a space that is not there (a wrong id, or one deleted since) says so instead of doing nothing.
+    if (!this.spaces.some((entry) => entry.id === space)) return void emit("action-error", { text: `There is no space "${space}" any more. It may have been renamed or deleted.` });
     const atHome = before === undefined && this.section === undefined && this.chatId === undefined;
     if ((before === undefined && !atHome) || this.section !== undefined) return this.open({ ...to, space }, cx);
     /** @type {Place} */
@@ -751,6 +804,8 @@ export default class Window extends View {
    * conversation in the notch again. @param {Context} cx
    */
   back(cx) {
+    // In Settings, Back leaves it, as the sidebar's Back row does.
+    if (this.section !== undefined) return this.leave(cx);
     const chat = this.trail.length === 0 && this.section === undefined ? this.chats.find((entry) => entry.id === this.chatId) : undefined;
     if (chat?.space !== undefined && this.spaces.some((entry) => entry.id === chat.space)) {
       emit("beside", { space: chat.space, chat: null });
@@ -1109,11 +1164,34 @@ export default class Window extends View {
     if (taking === "refresh") this.updateSpace();
   }
 
+  /**
+   * Where a drop would go (`dropTo` in lib/rows.js): only a space's own section of Settings can take files, and a
+   * space with no notch takes them only when it says `drops`.
+   */
+  dropWhere() {
+    const entry = this.spaces.find((one) => one.id === this.spaceId);
+    return {
+      section: this.section,
+      taking: this.section?.startsWith("space:") === true,
+      space: this.spaceId,
+      drops: entry?.drops === true,
+      notch: entry?.notch,
+      notchOpen: notchOpen(),
+      chat: this.chatId,
+    };
+  }
+
   /** Tells the notch which space is open, the conversation it holds, and how the space's updater is doing. */
   hand() {
     const id = this.spaceId;
     const entry = this.spaces.find((one) => one.id === id);
     this.notch.set_props({ space: id, name: entry?.name ?? id, chat: this.along() });
+    // A conversation of a space picked in the sidebar opens its notch once the space is in sight: opened before, the
+    // notch was closed again by the space it then got (`visit`).
+    if (this.revealing !== undefined && id !== undefined && this.revealing.space === id && Date.now() - this.revealing.at < 5000) {
+      this.revealing = undefined;
+      emit("notch", "open");
+    }
     this.freshen();
   }
 
@@ -1254,7 +1332,11 @@ export default class Window extends View {
         this.sizing = { x: event.position.x, width: this.sideWidth };
         cx.stop_propagation();
         cx.notify();
-      });
+      })
+      // The root hears a release only over the window: let go outside it, the sidebar went on following the
+      // pointer with no button held. Moved past a couple of points the press is a drag, whose end is told wherever
+      // the button comes up.
+      .draggable({ sideEdge: true }, (event, cx) => event.phase === "ended" && this.sized(cx));
   }
 
   /** How what moves with the sidebar's edge gets there: at once under the pointer, else gliding. */
@@ -1295,12 +1377,33 @@ export default class Window extends View {
     const seen = JSON.stringify(looks(cx));
     if (seen !== this.under.look) ((this.under.look = seen), this.showBackdrop());
     if (this.intro !== undefined) return div().size_full().child(this.intro);
+    if (this.introducing || !this.knowsStart)
+      return div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(colors.window)
+        .window_control_area("drag")
+        .child(ring("start-wait", cx));
     const edges = phone();
     // What a space lays itself out in (`sheetWidth` in ui.js): the window less the sidebar or rail and the glass
     // around the sheet; on a phone, the width less its gutters. Set before the views below are drawn.
     const across = window.viewport_size().width;
-    setSheet(edges !== null ? across - edges.left - edges.right - 2 * GUTTER : across - (this.rail ? RAIL : this.sideWidth) - GUTTER);
-    if (edges !== null) return this.phone(edges, cx);
+    setSheet(edges !== null ? across - edges.left - edges.right - 2 * GUTTER - (this.docked() ? SIDE : 0) : across - (this.rail ? RAIL : this.sideWidth) - GUTTER);
+    if (edges !== null) {
+      // A phone that folds open may turn sideways, where its inner screen has the room for the sidebar beside the
+      // sheet; an ordinary phone stays upright, since its sheet sideways is too low to use. It is told by its shape,
+      // squat where a phone is tall: the screen's size cannot say, since iOS draws an upright-only app scaled down in
+      // the middle of a screen held sideways and reports that box as the screen.
+      const tall = window.viewport_size().height;
+      const roomy = Math.max(across, tall) / Math.max(1, Math.min(across, tall)) < SQUAT;
+      if (roomy !== this.roomy) {
+        this.roomy = roomy;
+        cx.timer.after(0, () => host.orientations(roomy ? ["portrait", "landscape"] : ["portrait"]));
+      }
+      return this.phone(edges, cx);
+    }
     const current = this.spaces.find((entry) => entry.id === this.spaceId);
     // A conversation in sight shows the question of its own, in place of its prompt field; so does the notch.
     const mine = this.section !== undefined ? undefined : current === undefined ? this.chatId : this.along();
@@ -1401,6 +1504,11 @@ export default class Window extends View {
       );
   }
 
+  /** On a phone wide enough for both (a foldable open and turned sideways), the sidebar stands beside the sheet. */
+  docked() {
+    return phone() !== null && window.viewport_size().width >= DOCKED;
+  }
+
   /**
    * On a phone: the window as on the Mac, glass with the sheet on it, but the sheet takes the whole width and the
    * sidebar is a drawer, opened with the button at the top left and closed by choosing something in it or by a tap
@@ -1416,15 +1524,18 @@ export default class Window extends View {
     const colors = tone(cx);
     // The drawer is the full sidebar: a phone has the room for its labels, and no pointer to fly a rail out with.
     this.rail = false;
+    // Wide enough (a foldable open and sideways), the sidebar is not a drawer: it stands beside the sheet as on a Mac.
+    const docked = this.docked();
     // Choosing a space, a conversation or a section of Settings closes the drawer.
     const at = `${this.spaceId}|${this.chatId}|${this.section}`;
     if (this.drawer !== undefined && this.drawer !== at) this.drawer = undefined;
     const open = this.drawer !== undefined;
     const wide = SIDE + edges.left;
     // How much of the drawer is out, 0 to 1: where the finger holds it, or where it belongs.
-    const out = this.pull === undefined ? (open ? 1 : 0) : Math.min(1, Math.max(0, this.pull / wide));
+    const out = docked ? 1 : this.pull === undefined ? (open ? 1 : 0) : Math.min(1, Math.max(0, this.pull / wide));
     // A space's web page stands over what the app draws on a phone: it steps aside while the drawer is out (`lib/page.js`).
-    if ((out > 0) !== Boolean(this.drawerShown)) cx.timer.after(0, () => emit("drawer-shown", (this.drawerShown = out > 0)));
+    const over = out > 0 && !docked;
+    if (over !== Boolean(this.drawerShown)) cx.timer.after(0, () => emit("drawer-shown", (this.drawerShown = over)));
     // Under a finger it is drawn where the finger is; let go, it glides from there to where it belongs.
     const follow = this.pull === undefined ? motion.glide : HELD;
     const slide = (/** @type {import("gpui-kit").ScrollWheelEvent} */ event, /** @type {Context} */ cx) => this.slide(event, wide, at, cx);
@@ -1477,14 +1588,15 @@ export default class Window extends View {
           .bg(colors.window)
           // The sheet starts just under the status bar: the menu button floats in its corner rather than taking a
           // band of the screen's height above it.
-          .pt(edges.top + TOP)
+          // Sideways there is no status bar above it, so it keeps the gutter it has on its other sides.
+          .pt(Math.max(edges.top, docked ? GUTTER : 0) + TOP)
           .pb(typing ? edges.keyboard + GUTTER : GUTTER)
-          .pl(edges.left + GUTTER)
+          .pl(docked ? wide : edges.left + GUTTER)
           .pr(edges.right + GUTTER)
           .child(sheet),
       )
       // Glass over what scrolls under it; a page's title stands beside it (`MENU_BUTTON` in ui.js).
-      .child(
+      .when(!docked, (el) => el.child(
         afloat(MENU_BUTTON.box, cx)
           .absolute()
           .top(edges.top + TOP + MENU_BUTTON.inset)
@@ -1499,14 +1611,14 @@ export default class Window extends View {
               .text_color(colors.fg)
               .bg(colors.glass),
           ),
-      )
+      ))
       // The way back, as ChatGPT's switch: a glass pill in the middle of the top, level with the menu button.
       .when(this.wayBackTitle() !== null, (el) =>
         el.child(
           h_flex()
             .absolute()
             .top(edges.top + TOP + MENU_BUTTON.inset)
-            .left(0)
+            .left(docked ? wide : 0)
             .right(0)
             .justify_center()
             .child(
@@ -1545,14 +1657,14 @@ export default class Window extends View {
       .child(
         // Hidden, it is still laid out (so it fades in from where it was) and must take no pointer: what is solid
         // occludes everything behind it.
-        (out > 0 || open ? solid(div(), slide) : div())
+        (!docked && (out > 0 || open) ? solid(div(), slide) : div())
           .id("phone-scrim")
           .absolute()
           .inset_0()
           .bg("#00000059")
-          .opacity(out)
+          .opacity(docked ? 0 : out)
           .transition("opacity", follow)
-          .when(out === 0 && !open, (el) => el.invisible())
+          .when(docked || (out === 0 && !open), (el) => el.invisible())
           .on_click((_event, cx) => {
             this.drawer = undefined;
             cx.notify();
@@ -1570,7 +1682,7 @@ export default class Window extends View {
           .transition("left", follow)
           .w(wide)
           .bg(cx.theme().is_dark ? "#000000" : "#ffffff")
-          .shadow(depth(cx).sheet)
+          .when(!docked, (el) => el.shadow(depth(cx).sheet))
           .child(
             v_flex()
               .size_full()
@@ -1590,6 +1702,8 @@ export default class Window extends View {
    * @param {import("gpui-kit").ScrollWheelEvent} event @param {number} wide @param {string} at @param {Context} cx
    */
   slide(event, wide, at, cx) {
+    // Beside the sheet it is not a drawer: nothing to pull.
+    if (this.docked()) return;
     const open = this.drawer !== undefined;
     // Closed, only a pan from the screen's left edge pulls it out: one across the sheet is the space's.
     const pan = this.across.step(event, (toward, first) => (open ? toward === -1 : toward === 1 && first.position.x <= EDGE));
@@ -1646,7 +1760,11 @@ export default class Window extends View {
    */
   exportPdf(cx, space) {
     const step = space === undefined ? this.top() : { space, page: undefined, id: undefined, title: undefined };
-    if ((space === undefined && this.section !== undefined) || step?.space === undefined || this.exporting !== undefined) return;
+    if ((space === undefined && this.section !== undefined) || step?.space === undefined) return;
+    if (this.exporting !== undefined) {
+      const busy = this.spaces.find((entry) => entry.id === this.exporting)?.name ?? this.exporting;
+      return void emit("action-error", { text: `${busy} is still being exported as a PDF. Try again once it is in Downloads.` });
+    }
     const name = this.spaces.find((entry) => entry.id === step.space)?.name ?? step.space;
     const title = step.page === undefined ? name : `${name} – ${step.title}`;
     this.exporting = step.space;
@@ -1726,8 +1844,9 @@ export default class Window extends View {
     // A conversation of the sidebar that came along to the space gives way.
     emit("beside", { space: id, chat: null });
     this.unread.delete(chat.id);
-    if (this.spaceId !== id) emit("open", id);
-    emit("notch", "open");
+    if (this.spaceId === id) return void emit("notch", "open");
+    this.revealing = { space: id, at: Date.now() };
+    emit("open", id);
   }
 
   /** Settings on the sheet, scrolled like a space. */
@@ -1782,7 +1901,26 @@ export default class Window extends View {
         .p(space.xl)
         .gap(space.sm)
         .child(div().text_size(type.body).text_color(colors.fg).child(`${step.title} could not be opened.`))
-        .child(div().text_size(type.ui).text_color(colors.muted).child(step.failure ?? ""));
+        .child(div().text_size(type.ui).text_color(colors.muted).child(fixable(step.failure)))
+        // The way out is the agent, as for an addition that failed in Settings › Agent: it reads the error and fixes the file.
+        .when(step.space !== undefined && step.failure !== undefined, (el) =>
+          el.child(
+            h_flex().pt(space.xs).child(
+              button(
+                {
+                  id: `fix-level-${step.n}`,
+                  label: "Ask to fix",
+                  kind: "main",
+                  onClick: () => {
+                    const file = step.page === undefined ? `spaces/${step.space}/main.js` : `spaces/${step.space}/pages/${step.page}.js`;
+                    chats.send(undefined, `${file} could not be opened: ${fixable(step.failure)} Fix it and publish.`).then((chat) => emit("select", chat), () => {});
+                  },
+                },
+                cx,
+              ),
+            ),
+          ),
+        );
     // A space that is one screen is given the sheet's size, under the notch: its own height is then known, which a
     // page of its own (`lib/page.js`) and anything else that fills the space needs.
     // It has no title of its own to stand above, so the way back stands over its top left corner.
@@ -1795,11 +1933,12 @@ export default class Window extends View {
         .relative()
         .child(div().absolute().top(space.sm).left_0().right_0().bottom_0().child(step.view))
         // It has no title for how fresh it is to stand under: that stands over its top right corner, in one line.
-        .when(state !== undefined && phone() === null, (el) =>
+        // On a phone that corner is Ask's: only an updater that fails says so, under it.
+        .when(state !== undefined && (phone() === null || (typeof state.error === "string" && !state.running)), (el) =>
           el.child(
             div()
               .absolute()
-              .top(space.sm)
+              .top(phone() === null ? space.sm : MENU_BUTTON.inset * 2 + MENU_BUTTON.box)
               .right(space.md)
               .px(6)
               .py(2)
@@ -2993,7 +3132,8 @@ export default class Window extends View {
     name.set_value(chat.title);
     const save = (this.named = () => {
       window.close_dialog();
-      if (name.value().trim() !== "") chats.rename(chat.id, name.value());
+      const title = name.value();
+      if (title.trim() !== "") this.attempt(() => chats.rename(chat.id, title), "The conversation was not renamed", look);
     });
     window.open_dialog(() =>
       dialog(look, "Rename conversation", null)
@@ -3033,8 +3173,8 @@ export default class Window extends View {
             kind: "danger",
             onClick: () => {
               window.close_dialog();
-              if (this.chatId === chat.id) emit("select", undefined);
-              chats.remove(chat.id);
+              // Once it is gone the list says so, and the window leaves it if it is what the sheet shows (`listed`).
+              this.attempt(() => chats.remove(chat.id), "The conversation was not deleted", look);
             },
           }),
         ]),

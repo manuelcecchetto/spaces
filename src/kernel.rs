@@ -206,6 +206,10 @@ pub struct Kernel {
     /// The panel under the Spaces icon in the menu bar, while it is open (`tray.rs`).
     #[cfg(target_os = "macos")]
     tray: Option<AnyWindowHandle>,
+    /// When the panel last closed, so the click on the icon that closed it (the panel lost the keyboard first) does
+    /// not open it again (`toggle_tray`).
+    #[cfg(target_os = "macos")]
+    tray_closed: Option<std::time::Instant>,
 }
 
 /// Whether the wait shows only a spinner (the first seconds of reaching the Mac): no button under it yet.
@@ -236,8 +240,16 @@ impl Paper {
     }
 }
 
+#[cfg(target_os = "macos")]
+thread_local! {
+    /// The main window, for the Dock's reopen to bring back once its red button put it away (`run`).
+    static MAIN: std::cell::Cell<Option<AnyWindowHandle>> = const { std::cell::Cell::new(None) };
+}
+
 /// How long a phone's app is away before its connection to the Mac is not trusted any more.
 const ASLEEP: std::time::Duration = std::time::Duration::from_secs(20);
+/// How long a phone back from a shorter absence waits for its Mac to answer before it connects anew (`probe`).
+const PROBE: std::time::Duration = std::time::Duration::from_secs(4);
 
 impl Kernel {
     fn new(runtime: Rc<ShellRuntime>, components: FrozenComponentRegistry, side: Arc<Side>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -246,12 +258,6 @@ impl Kernel {
         if !crate::DESKTOP {
             theme::keep_safe_area(window);
         }
-        // A copy of the app from before `host.ready("window")` never says it is ready: links wait ten seconds at most.
-        cx.spawn(async |_, cx| {
-            cx.background_executor().timer(std::time::Duration::from_secs(10)).await;
-            crate::links::ready();
-        })
-        .detach();
         // When the phone's app went to sleep. A connection to the Mac can die while it sleeps without either side
         // hearing of it (iOS suspends the app, a network or NAT forgets the connection), and a read on it then waits
         // for ever: the chats stood still at what they showed before, until the app was killed. Coming back after
@@ -270,10 +276,19 @@ impl Kernel {
                 }
             } else if !active {
                 slept.get_or_insert_with(std::time::Instant::now);
-            } else if slept.take().is_some_and(|since| since.elapsed() >= ASLEEP) {
-                crate::log::step("back from sleep: connecting anew");
-                for side in sides::all() {
-                    side.brain.drop_link();
+            } else if let Some(since) = slept.take() {
+                if since.elapsed() >= ASLEEP {
+                    crate::log::step("back from sleep: connecting anew");
+                    for side in sides::all() {
+                        side.brain.drop_link();
+                    }
+                } else {
+                    // A short absence can still have lost the connection (the phone went from Wi-Fi to cellular):
+                    // each is asked something small, and one that does not answer soon is made anew, rather than
+                    // waiting the minute TCP keepalive takes while the window stands still.
+                    for side in sides::all() {
+                        Self::probe(side.brain.clone(), cx);
+                    }
                 }
             }
         })
@@ -302,12 +317,40 @@ impl Kernel {
             scan_problem: None,
             #[cfg(target_os = "macos")]
             tray: None,
+            #[cfg(target_os = "macos")]
+            tray_closed: None,
         };
         for side in sides::all() {
             this.start_side(side, window, cx);
         }
         this.tell_active(window.is_window_active(), cx);
         this
+    }
+
+    /// Asks a paired computer's brain something small, and connects anew when no answer, of any kind, comes within
+    /// `PROBE`: its connection is held by a network path that is gone.
+    fn probe(brain: Arc<Brain>, cx: &mut Context<Self>) {
+        if !brain.away() || !brain.connected() {
+            return;
+        }
+        let answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let request = brain.call("remote.me", Value::Null);
+        let heard = answered.clone();
+        cx.background_spawn(async move {
+            // An error is an answer too (an older Mac without the method): the connection is alive.
+            let _ = request.await;
+            heard.store(true, std::sync::atomic::Ordering::Relaxed);
+        })
+        .detach();
+        let timer = cx.background_executor().timer(PROBE);
+        cx.background_spawn(async move {
+            timer.await;
+            if !answered.load(std::sync::atomic::Ordering::Relaxed) && brain.connected() {
+                crate::log::step("the connection did not answer after a short absence: connecting anew");
+                brain.drop_link();
+            }
+        })
+        .detach();
     }
 
     /// Tells each Spaces whether the person is looking at it: the window in front, and that side the one shown. Every
@@ -363,11 +406,23 @@ impl Kernel {
                 let side = side.clone();
                 let _ = this.update(cx, |this, cx| if this.side.id == side.id { this.fail(problem, cx) } else { eprintln!("{}: {problem}", side.id) });
             };
-            let ready = match link.call("ready", Value::Null).await {
-                Ok(ready) => ready,
-                // Its pairing was forgotten meanwhile.
-                Err(_) if link.closed() => return,
-                Err(error) => return failed(format!("The brain did not start: {error}"), cx),
+            // A brain that ended before it answered is started again (`Brain::supervised`), or a paired computer's
+            // connection made again: it is asked again, and the window says what happened meanwhile. Giving up at the
+            // first failure left the window on "could not start" for good, with nobody following the brain that did.
+            let ready = loop {
+                match link.call("ready", Value::Null).await {
+                    Ok(ready) => break ready,
+                    // Its pairing was forgotten meanwhile.
+                    Err(_) if link.closed() => return,
+                    Err(error) if link.gone() => return failed(format!("The brain did not start: {error}"), cx),
+                    Err(error) => {
+                        // A phone's wait for its Mac already says what it waits for.
+                        if side.here {
+                            failed(format!("The brain did not start: {error}. Trying again…"), cx);
+                        }
+                        cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                    }
+                }
             };
             // A paired computer's published app is run from a copy here, brought up to date before it is mounted.
             if side.here {
@@ -972,6 +1027,17 @@ impl Kernel {
                 None
             }
             Ok((view, runtime)) => {
+                // A copy of the app from before `host.ready("window")` never says it is ready: links wait ten seconds
+                // at most, counted from when the first copy was mounted, so its views already listen for them. Counted
+                // from the window's opening, a slow start (a login shell, many spaces) posted them before `main.js`
+                // listened, and the link opened the app on home.
+                if self.content.is_none() && self.incoming.is_none() {
+                    cx.spawn(async |_, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_secs(10)).await;
+                        crate::links::ready();
+                    })
+                    .detach();
+                }
                 self.mounted += 1;
                 self.incoming = None;
                 self.incoming_runtime = None;
@@ -1038,9 +1104,13 @@ impl Kernel {
     /// Opens the panel under the menu bar's icon, or closes it when it is open.
     #[cfg(target_os = "macos")]
     fn toggle_tray(&mut self, cx: &mut Context<Self>) {
+        // A click on the icon while the panel is open takes the keyboard from it, which closes it (`open_tray`), and
+        // only then is the icon's own action told: that click was to close it, not to open it again.
+        let just_closed = self.tray_closed.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(400));
         if self.tray.is_some() {
             self.close_tray(cx);
-        } else if let Err(error) = self.open_tray(cx) {
+        } else if !just_closed
+            && let Err(error) = self.open_tray(cx) {
             eprintln!("spaces: the menu bar's notch did not open: {error:#}");
         }
     }
@@ -1061,6 +1131,7 @@ impl Kernel {
         let application = sides::under(&side, || runtime.load_application(&live, "tray.js")).context("loading tray.js")?;
         let failed: Rc<std::cell::RefCell<Option<anyhow::Error>>> = Rc::default();
         let failure = failed.clone();
+        let held = side.clone();
         let handle = cx.open_window(crate::tray::options(origin), move |window, cx| {
             theme::apply(cx);
             let content: AnyView = match sides::under(&side, || runtime.mount_application(&application, window, cx)) {
@@ -1079,7 +1150,7 @@ impl Kernel {
                     }
                 })
                 .detach();
-                crate::tray::Panel { content, height: 0. }
+                crate::tray::Panel { content, height: 0., side: held }
             });
             let shell = cx.new(|cx| ShellRoot::new(panel.into(), window, cx));
             cx.new(|cx| Root::new(shell, window, cx))
@@ -1148,6 +1219,7 @@ impl Kernel {
     fn close_tray(&mut self, cx: &mut Context<Self>) {
         crate::tray::OPEN.with(|open| open.set(None));
         if let Some(handle) = self.tray.take() {
+            self.tray_closed = Some(std::time::Instant::now());
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
     }
@@ -1825,6 +1897,15 @@ pub fn run(components: FrozenComponentRegistry) {
             crate::links::opened(&link, "system", |pairing| sides::ask(sides::Ask::Connect(pairing, crate::DESKTOP)));
         }
     });
+    // The window's red button puts it away instead of closing it (below), and a click on Spaces in the Dock or in
+    // Applications brings it back. Before, the window closed for good while the app, its brain and its menu bar icon
+    // went on, and nothing but Quit and opening it again brought it back.
+    #[cfg(target_os = "macos")]
+    application.on_reopen(|cx| {
+        if let Some(window) = MAIN.with(std::cell::Cell::get) {
+            let _ = window.update(cx, |_, window, _| window.activate_window());
+        }
+    });
     application.run(move |cx| {
         crate::log::step("the application runs");
         gpui_shell::init_with_components(cx, &components);
@@ -1894,6 +1975,17 @@ pub fn run(components: FrozenComponentRegistry) {
         let window = cx
             .open_window(options, move |window, cx| {
                 theme::apply(cx);
+                #[cfg(target_os = "macos")]
+                window.on_window_should_close(cx, |window, cx| {
+                    // Full screen has a Space of its own, which a window taken off the screen would leave empty:
+                    // the app is hidden instead, and shown again the same way.
+                    if window.is_fullscreen() {
+                        cx.hide();
+                    } else {
+                        crate::native::put_away(window);
+                    }
+                    false
+                });
                 let kernel = cx.new(|cx| Kernel::new(runtime, components, side, window, cx));
                 let _ = created.set(kernel.downgrade());
                 // Script dialogs, sheets and toasts live on the runtime's root; the component library's on its own.
@@ -1902,6 +1994,8 @@ pub fn run(components: FrozenComponentRegistry) {
             })
             .expect("the window opens");
         crate::log::step("window open");
+        #[cfg(target_os = "macos")]
+        MAIN.with(|main| main.set(Some(window.into())));
         // More windows of the published app, for `native.openWindow`.
         {
             let kernel = kernel.clone();
@@ -1972,30 +2066,10 @@ pub fn run(components: FrozenComponentRegistry) {
     });
 }
 
-/// Opens this app again once this one has ended, and ends it: the new one takes the home when this one lets it go
-/// (`home_lock.rs`). An installed app is opened as the Dock would; one run from `target/` runs its program again,
-/// with the same environment.
+/// Opens this app again once this one has ended (`crash::again`), and ends it.
 fn restart(cx: &mut App) {
-    let Ok(exe) = std::env::current_exe() else { return };
-    #[cfg(windows)]
-    let again = {
-        // The new one waits for this one to let the home go (`home_lock.rs`), as `sleep 1` does on a Mac.
-        let script = "Start-Sleep -Seconds 1; Start-Process -FilePath $args[0]";
-        let mut command = std::process::Command::new("powershell.exe");
-        command.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script]).arg(&exe);
-        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
-        command.spawn()
-    };
-    #[cfg(not(windows))]
-    let again = {
-        // Linux has no bundle: the program itself starts again, as one run from `target/` does on a Mac.
-        let bundle = exe.ancestors().nth(3).filter(|_| cfg!(target_vendor = "apple")).filter(|bundle| bundle.extension().is_some_and(|ext| ext == "app")).map(Path::to_path_buf);
-        match bundle {
-            Some(bundle) => std::process::Command::new("sh").arg("-c").arg("sleep 1; open \"$0\"").arg(bundle).spawn(),
-            None => std::process::Command::new("sh").arg("-c").arg("sleep 1; exec \"$0\"").arg(exe).spawn(),
-        }
-    };
-    if again.is_ok() {
-        cx.quit();
+    match crate::crash::again() {
+        Ok(_) => cx.quit(),
+        Err(error) => eprintln!("spaces: could not start again: {error}"),
     }
 }

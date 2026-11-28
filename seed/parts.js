@@ -29,10 +29,11 @@
 import { div, image, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, Button, Input, Popover } from "gpui-base";
 import { go } from "./lib/bus.js";
-import { day, dayName, number } from "./lib/format.js";
+import { day, dayName, number, shiftDay } from "./lib/format.js";
 import { arrived, count, enter, motion, tween } from "./motion.js";
-import { depth, mono, radius, shape, space, tone, type } from "./theme.js";
+import { depth, mono, radius, sans, shape, space, tone, type } from "./theme.js";
 import { icon, iconButton, margin, menu, menuItem, menuLabel, narrow, pressed, sheetWidth } from "./ui.js";
+import { phone } from "host";
 
 /** A card's room inside: less on a narrow sheet (`narrow` in ui.js), a phone's or a narrow window's. */
 const pad = () => (narrow() ? Math.min(space.md, shape.pad) : shape.pad);
@@ -207,7 +208,8 @@ export const legend = (kinds, cx) => h_flex().w_full().flex_wrap().gap(6).childr
 export const delta = (now, before, cx, options) => {
   const colors = tone(cx);
   if (!before) return before === 0 && now > 0 ? badge("new", colors.muted, colors.wash) : div();
-  const change = Math.round(((now - before) / before) * 100);
+  // Against the size of the figure before, so a negative one that rose (−10 to −5) reads as a rise.
+  const change = Math.round(((now - before) / Math.abs(before)) * 100);
   if (change === 0) return badge("0%", colors.muted, colors.wash);
   const good = change > 0 !== Boolean(options?.worse);
   return badge(`${change > 0 ? "+" : ""}${change}%`, good ? colors.ok : colors.bad, good ? colors.okSoft : colors.badSoft);
@@ -616,7 +618,7 @@ export const bars = (rows, cx, options) => {
  */
 export const thumb = ({ src, glyph, color, size = 28 }, cx) =>
   src
-    ? image(src).flex_none().size(size).rounded(8)
+    ? image(src).flex_none().size(size).rounded(8).object_fit("cover")
     : div()
         .flex()
         .flex_none()
@@ -631,9 +633,8 @@ export const thumb = ({ src, glyph, color, size = 28 }, cx) =>
 /**
  * A photo as wide as the place it is put in, with rounded corners: a place of a trip, a dish, a product. It keeps
  * its shape at any width, which a bare `image(src).w_full()` does not: an image given only a relative width is laid
- * out as tall as its file is, and one given a width and a height is shown whole inside that box, with bars.
- * `ratio` is the shape it is shown in, width over height, and must be the file's own: crop the file first
- * (`sips -c <height> <width> file.jpg`), all the photos of one row to one shape. Put it in a `column` to size it.
+ * out as tall as its file is. `ratio` is the shape it is shown in, width over height; a file of another shape (an
+ * upload as it came) fills it, cropped at its edges, never shown small with bars. Put it in a `column` to size it.
  * @param {string} src "assets/<file>", or an upload's `src`.
  * @param {Context} _cx
  * @param {{ ratio?: number, round?: number }} [options] `ratio` 3 / 2; `round`, the corners (`radius.box`).
@@ -645,7 +646,7 @@ export const photo = (src, _cx, { ratio = 3 / 2, round = radius.box } = {}) =>
     .w_full()
     .flex_none()
     .pb(`${Math.round(10000 / ratio) / 100}%`)
-    .child(image(src).absolute().top(0).left(0).size_full().rounded(round));
+    .child(image(src).absolute().top(0).left(0).size_full().rounded(round).object_fit("cover"));
 
 /**
  * A value at the end of a row, with its unit quiet beside it: "420 kcal".
@@ -663,7 +664,7 @@ export const figure = (value, unit, cx) =>
  * A row of a list: what it is, one quiet line under it, and at the end its value. The line under the title is
  * one line, cut short when it is long: a time, a count, a tag. Anything longer (notes, how a figure was worked
  * out) does not belong in the row: it is on the thing's page, which the row opens. `actions` appear under the
- * pointer. A row comes in when it is added, and the rows of a list one after the other when the space opens.
+ * pointer, and always on a phone, which has none: hidden there, they would still take a tap. A row comes in when it is added, and the rows of a list one after the other when the space opens.
  * @param {{ id: string, leading?: Element, title: string, meta?: string, trailing?: Element, actions?: Element[],
  *   done?: boolean, onClick?: OnClick, opens?: Place }} spec `done` strikes the title out and lets the row fall
  *   back. `opens` is where pressing the row leads, as `go` in `lib/bus.js` takes it (`{ page, id, title }`, or a
@@ -706,7 +707,13 @@ export const item = ({ id, leading, title, meta, trailing, actions, done = false
         .when(Boolean(meta), (el) => el.child(div().truncate().text_size(type.tiny).text_color(colors.muted).child(meta ?? ""))),
     )
     .when((actions?.length ?? 0) > 0, (el) =>
-      el.child(h_flex().flex_none().gap(2).opacity(0).group_hover(id, (style) => style.opacity(1)).children(actions ?? [])),
+      el.child(
+        h_flex()
+          .flex_none()
+          .gap(2)
+          .when(phone() === null, (row) => row.opacity(0).group_hover(id, (style) => style.opacity(1)))
+          .children(actions ?? []),
+      ),
     )
     .when(trailing !== undefined, (el) => el.child(trailing ?? div()))
     .when(opens !== undefined, (el) => el.child(icon("chevron-right", 14).text_color(colors.faint)));
@@ -736,7 +743,19 @@ export const searchField = (id, state, cx, options) => {
     .child(icon("search", 14).text_color(colors.faint))
     .child(Input.new(state).flex_1().h(30).text_size(type.ui).text_color(colors.fg))
     .when(state.value() !== "", (el) =>
-      el.child(iconButton(`${id}-clear`, "x", (_event, cx) => (state.set_value(""), cx.notify()), cx).tooltip("Clear")),
+      // Emptied as an edit, not with `set_value`, which tells no one: the space's "change" handler must hear it.
+      el.child(
+        iconButton(
+          `${id}-clear`,
+          "x",
+          (_event, cx) => {
+            state.set_selected_range({ start: 0, end: state.value().length });
+            state.replace("");
+            cx.notify();
+          },
+          cx,
+        ).tooltip("Clear"),
+      ),
     );
 };
 
@@ -850,15 +869,19 @@ export const action = ({ id, label, glyph, kind = "quiet", disabled = false, onC
  */
 export const segmented = (id, options, chosen, onChoose, cx) => {
   const colors = tone(cx);
-  // As wide as the longest of them needs, by the count of its letters: the runtime does not measure text. On a
-  // phone each is as wide as its own words, so more of them fit across the narrow sheet.
-  const own = options.map((option) => Math.ceil(option.label.length * 6.8) + (option.glyph ? 20 : 0) + (narrow() ? 16 : 22));
+  // As wide as the longest of them needs, its words measured as the window sets them. On a phone each is as wide as
+  // its own words, so more of them fit across the narrow sheet; when they still do not, the row scrolls sideways.
+  const words = (/** @type {string} */ label) => Math.ceil(window.measure_text(label, { size: type.ui, family: sans }).width);
+  const own = options.map((option) => words(option.label) + (option.glyph ? 20 : 0) + (narrow() ? 16 : 22));
   const widths = narrow() ? own : own.map(() => Math.max(...own));
   const at = options.findIndex((option) => option.id === chosen);
   const left = widths.slice(0, Math.max(0, at)).reduce((sum, width) => sum + width, 0);
   return h_flex()
+    .id(id)
     .relative()
     .flex_none()
+    .max_w_full()
+    .overflow_x_scroll()
     .h(32)
     .p(2)
     .rounded(radius.control)
@@ -882,6 +905,7 @@ export const segmented = (id, options, chosen, onChoose, cx) => {
       options.map((option, index) =>
         Button.new(`${id}-${option.id}`)
           .flex()
+          .flex_none()
           .items_center()
           .justify_center()
           .gap(6)
@@ -908,10 +932,16 @@ export const segmented = (id, options, chosen, onChoose, cx) => {
 export const stepper = (id, value, onChange, cx, options) => {
   const colors = tone(cx);
   const step = options?.step ?? 1;
-  const decimals = options?.decimals ?? (Number.isInteger(step) ? 0 : 1);
+  // As many decimals as the step has: 0.25 gives 2, so a fine step is not rounded away.
+  const [digits, power] = String(step).split("e-");
+  const decimals = options?.decimals ?? Math.min(10, (digits.split(".")[1]?.length ?? 0) + Number(power ?? 0));
   const to = (/** @type {number} */ next) => Math.min(options?.max ?? Infinity, Math.max(options?.min ?? -Infinity, Number(next.toFixed(decimals))));
-  const nudge = (/** @type {string} */ glyph, /** @type {number} */ by) =>
-    Button.new(`${id}-${glyph}`)
+  const nudge = (/** @type {string} */ glyph, /** @type {number} */ by) => {
+    // At a limit the button is drawn spent and does nothing, rather than pressing and saving the same value.
+    const next = to(value + by);
+    const spent = next === value;
+    return Button.new(`${id}-${glyph}`)
+      .disabled(spent)
       .flex()
       .flex_none()
       .items_center()
@@ -922,11 +952,10 @@ export const stepper = (id, value, onChange, cx, options) => {
       .border_color(colors.lineStrong)
       .bg(colors.raised)
       .text_color(colors.fg)
-      .cursor_pointer()
-      .hover((style) => style.bg(colors.raised))
-      .active(pressed)
-      .on_click((_event, cx) => onChange(to(value + by), cx))
+      .when(spent, (el) => el.opacity(0.4))
+      .when(!spent, (el) => el.cursor_pointer().active(pressed).on_click((_event, cx) => onChange(next, cx)))
       .child(icon(glyph, 15));
+  };
   return h_flex()
     .flex_none()
     .items_center()
@@ -1144,7 +1173,7 @@ export const dateField = (id, state, cx, options) => {
             .border_t(1)
             .border_color(colors.line)
             .child(quick("Today", today))
-            .child(quick("Tomorrow", day(new Date(Date.now() + 86_400_000))))
+            .child(quick("Tomorrow", shiftDay(today, 1)))
             .when(options?.clearable !== false && state.value !== null, (el) => el.child(div().flex_1()).child(quick("Clear", null))),
         ),
     );

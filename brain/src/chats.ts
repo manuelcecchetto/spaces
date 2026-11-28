@@ -58,6 +58,8 @@ type Meta = {
 	model?: string;
 	chosen?: string;
 	thinking?: Config["thinkingLevel"];
+	/** The level of thinking it runs at, as last configured (the space's `thinking:`, an addition's, the pick, the default). */
+	thinks?: Config["thinkingLevel"];
 	/** When it was archived: off the `chats` list, on `chat.archived`, brought back by `chat.restore`. */
 	archived?: number;
 };
@@ -140,6 +142,11 @@ export class ChatStore {
 	/** The question each conversation is waiting on. */
 	private readonly questions = new Map<number, Waiting>();
 	private readonly opening = new Map<number, Promise<void>>();
+	/**
+	 * A space's message with no conversation named, while it finds or makes the one it goes to: the next waits, so two
+	 * presses of a button that calls `agent.here` land in one new conversation, not two.
+	 */
+	private readonly choosing = new Map<string, Promise<void>>();
 	/** The agent choice last applied to a conversation, so it is only configured when the choice changed. */
 	private readonly applied = new Map<number, string>();
 
@@ -334,8 +341,32 @@ export class ChatStore {
 				next = await transcript.fillGap(gap, this.context);
 			return next;
 		};
+		// A listener that throws ends the watch for good (chord's listener_error), and with it every change of this
+		// conversation: what failed is said, and the newest value is tried again a second later (or with the next change).
+		let newest: Parameters<typeof transcript.merge>[0] | undefined;
+		let again: ReturnType<typeof setTimeout> | undefined;
+		const take = async (value: Parameters<typeof transcript.merge>[0]) => {
+			newest = value;
+			clearTimeout(again);
+			try {
+				show(entriesOf(await filled(transcript.merge(value))));
+			} catch (error) {
+				console.error(`chat ${id} could not be shown as it changed: ${String(error)}`);
+				again = setTimeout(() => void (newest === value && take(value)), 1000);
+				again.unref();
+			}
+		};
 		view.start(async (call) => {
-			if (call.kind === "value") show(entriesOf(await filled(transcript.merge(call.value))));
+			if (call.kind === "value") await take(call.value);
+		});
+		// A watch that still ended by itself is opened again, so the next `chat.watch` follows the conversation anew
+		// instead of waiting on a topic nothing publishes any more.
+		void view.closed.then((end) => {
+			if (end.kind !== "listener_error" && end.kind !== "failed") return;
+			console.error(`chat ${id} stopped being followed (${end.kind}); it is followed again`);
+			if (this.watched.get(id) === state) this.watched.delete(id);
+			this.opening.delete(id);
+			setTimeout(() => void this.open(id).catch(() => undefined), 1000).unref();
 		});
 	}
 
@@ -368,6 +399,36 @@ export class ChatStore {
 		return state.ledger.since(since, epoch);
 	}
 
+	/** Waits for a space's earlier message to find its conversation (`choosing`), and gives what ends this one's turn. */
+	private async turnOf(space: string): Promise<() => void> {
+		const before = this.choosing.get(space) ?? Promise.resolve();
+		let release!: () => void;
+		const mine = new Promise<void>((resolve) => (release = resolve));
+		const after = before.then(() => mine);
+		this.choosing.set(space, after);
+		await before;
+		return () => {
+			release();
+			if (this.choosing.get(space) === after) this.choosing.delete(space);
+		};
+	}
+
+	/**
+	 * Follows every listed conversation whose run is still live, as the brain starts: the engine resumes a run Spaces
+	 * quit in the middle of, and only a followed conversation shows it working in the sidebar and tells its end (the
+	 * unread dot, `brain.afterRun` such as the agent's notification). Nothing else opens a conversation the person has
+	 * not looked at since.
+	 */
+	async followLive(): Promise<void> {
+		const watch = await this.harness.watchTaskGraph(this.context);
+		const graph = watch.value as unknown as { tasks: Record<string, { conversationId: number; background: boolean }> };
+		void watch.stop();
+		const live = new Set(Object.values(graph.tasks).flatMap((task) => (task.background ? [] : [Number(task.conversationId)])));
+		for (const meta of this.metas)
+			if (live.has(meta.id) && meta.archived === undefined)
+				void this.open(meta.id).catch((error: unknown) => console.error(`chat ${meta.id}, live at start, could not be followed: ${String(error)}`));
+	}
+
 	private touch(id: number): void {
 		const meta = this.metas.find((meta) => meta.id === id);
 		if (meta === undefined) return;
@@ -397,6 +458,23 @@ export class ChatStore {
 		// Refused before anything is made: a new conversation is idle.
 		if (id === undefined && space === undefined && mode.whenIdle === "reject") throw new Error("A message that only joins work under way needs a conversation that works.");
 		const attached = files.flatMap((src) => upload(src) ?? []);
+		// Pictures are made ready for the model before a conversation is made for them: a picture that cannot be made
+		// smaller (an odd TIFF, a damaged file) goes as a plain file, whose path the agent is told, instead of failing
+		// the send after an empty conversation was already listed.
+		// The model is told of each one it is not shown, and reads it from its path.
+		const unread: string[] = [];
+		const pictures = (
+			await Promise.all(
+				attached
+					.filter((file) => file.image)
+					.map((file) =>
+						forModel(file).catch((error: unknown) => {
+							unread.push(`[The picture ${file.name} could not be converted to show to you (${String(error)}); read it from its path, ${file.path}, if you need it.]`);
+							return undefined;
+						}),
+					),
+			)
+		).flatMap((picture) => (picture === undefined ? [] : [picture]));
 		// Read before the first await: it is the request's, and the work below may be resumed by another.
 		const by = caller();
 		// A model picked in the field of a new chat is that chat's, from its first message: kept before its agent is chosen.
@@ -404,9 +482,13 @@ export class ChatStore {
 		// A conversation is written to by its id: the one the person is looking at, whatever space is open. A
 		// conversation of a space stays that space's. Only with no id does the space name it: the one it uses, or a
 		// new one.
+		// Held until the conversation it goes to is known and listed: released below, or when anything throws.
+		const chosen = id === undefined && space !== undefined ? await this.turnOf(space) : undefined;
+		let conversation: Conversation;
+		try {
 		if (id === undefined && space !== undefined) {
 			id = this.using(space);
-			const chosen = await chooseConversation({
+			const choice = await chooseConversation({
 				space,
 				using: id ?? null,
 				chats: this.metas
@@ -417,13 +499,12 @@ export class ChatStore {
 				here: whereIs(by) as never,
 				by,
 			});
-			if (chosen === "new") id = undefined;
-			else if (chosen !== undefined) id = chosen;
+			if (choice === "new") id = undefined;
+			else if (choice !== undefined) id = choice;
 		} else if (id !== undefined) space = this.metas.find((meta) => meta.id === id)?.space;
 		if (id !== undefined && pickedNow) this.keepPick(id, pick);
 		// Work from a space runs where the space works, with what it keeps to there.
 		let agent = await this.agent(space, id);
-		let conversation: Conversation;
 		if (id === undefined) {
 			if (pickedNow) agent = await this.agent(space, undefined, pick);
 			conversation = await this.harness.createConversation({ ownership: { kind: "ownerless" }, agent: asChange(agent) }, this.context);
@@ -435,6 +516,7 @@ export class ChatStore {
 				createdAt: Date.now(),
 				updatedAt: Date.now(),
 				model: modelName(agent),
+				thinks: agent.thinkingLevel,
 				...(pick.model === undefined ? {} : { chosen: pick.model }),
 				...(pick.thinkingLevel === undefined ? {} : { thinking: pick.thinkingLevel }),
 			};
@@ -446,10 +528,16 @@ export class ChatStore {
 			conversation = await this.conversation(id);
 			if (this.applied.get(id) !== JSON.stringify(agent)) await conversation.configure(asChange(agent), this.context);
 			const meta = this.metas.find((meta) => meta.id === id);
-			if (meta !== undefined) meta.model = modelName(agent);
+			if (meta !== undefined) {
+				meta.model = modelName(agent);
+				meta.thinks = agent.thinkingLevel;
+			}
 			this.touch(id);
 		}
 		this.applied.set(id, JSON.stringify(agent));
+		} finally {
+			chosen?.();
+		}
 		await this.open(id);
 		// What the model is told of the message is the app's to frame (`brain.beforeSend`): it cannot see where the
 		// message comes from, nor the files, unless it is told.
@@ -462,8 +550,8 @@ export class ChatStore {
 				here: whereIs(by) as never,
 				by,
 			})) ?? text;
-		const pictures = await Promise.all(attached.filter((file) => file.image).map(forModel));
-		const content = pictures.length === 0 ? words : [{ type: "text" as const, text: words }, ...pictures];
+		const told = unread.length === 0 ? words : `${words}\n\n${unread.join("\n")}`;
+		const content = pictures.length === 0 ? told : [{ type: "text" as const, text: told }, ...pictures];
 
 		// While the agent works, a message steers the work instead of waiting for it (unless the sender asked for it to
 		// follow the work, `mode`). The agent reads it when the step it is on ends; until then the message waits in
@@ -627,6 +715,7 @@ export class ChatStore {
 			this.applied.set(id, JSON.stringify(agent));
 		}
 		meta.model = modelName(agent);
+		meta.thinks = agent.thinkingLevel;
 		await this.save();
 	}
 
@@ -697,6 +786,7 @@ export class ChatStore {
 			createdAt: Date.now(),
 			updatedAt: Date.now(),
 			model: modelName(agent),
+			thinks: agent.thinkingLevel,
 			...(meta.space === undefined ? {} : { space: meta.space }),
 			...(meta.chosen === undefined ? {} : { chosen: meta.chosen }),
 			...(meta.thinking === undefined ? {} : { thinking: meta.thinking }),

@@ -15,7 +15,7 @@ TAGLINE = "Your last software."
 # address of this site that static/_redirects sends there, so every link stays on usespaces.app. While `notarized`
 # is False the page says how to open an app Apple has not checked. While BUILD is None the download page says the
 # app is not out, and no page links to a file.
-BUILD = {"version": "0.1.25", "url": "/download/Spaces.dmg", "size": "115 MB", "date": "2026-11-28", "notarized": True,
+BUILD = {"version": "0.1.26", "url": "/download/Spaces.dmg", "size": "115 MB", "date": "2026-11-28", "notarized": True,
          "windows": "/download/Spaces-Setup.exe"}
 
 DOWNLOAD = "Download for Mac"  # the one action; the same words wherever it appears

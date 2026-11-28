@@ -131,8 +131,8 @@ These hold in any look, including one the person chose:
 - **Empty.** While something holds nothing it shows `empty({ glyph, title, words, action })` in its place: what
   belongs there and the one thing to do. Never zeros, a chart of nothing, or a promise of what will appear. A
   trend needs at least three points.
-- **Pictures.** `photo(src, cx, { ratio })`, the file cropped to its shape first (`sips -c`); never `image` with
-  both a width and a height.
+- **Pictures.** `photo(src, cx, { ratio })`, which fills its shape and crops what is beyond it, so an upload needs
+  no cropping; never a bare `image` with both a width and a height, which shows it whole with bars.
 - **Phone.** The same space opens in a sheet 386 points wide. `page` and `columns` fold; words beside an icon take
   `flex_1().min_w_0()`; a row of your own wraps (`flex_wrap()`, the title `flex_1().min_w(160)`); nothing is
   wider than 340 points; a wide `table` scrolls sideways. Never a title beside fixed-width controls with

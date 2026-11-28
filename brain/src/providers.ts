@@ -4,7 +4,8 @@
 // too, and one signed out here is signed out there. Some providers ship with the app as pi packages; they are
 // loaded the way pi loads an extension and registered beside pi's built-in ones.
 import { execFile, spawn } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import type { AuthEvent, AuthInteraction, AuthPrompt, AuthType } from "@earendil-works/pi-ai";
@@ -16,6 +17,7 @@ import { type Account, HOME, readConfig, writeConfig } from "./home.ts";
 import type { Json } from "./rpc.ts";
 import { device } from "./device.ts";
 import { openWith } from "./system.ts";
+import { reloadLoginEnv } from "./shell.ts";
 import { publish, seed } from "./topics.ts";
 
 /**
@@ -159,13 +161,69 @@ function claudeEnv(id: string): NodeJS.ProcessEnv {
 const claudeCommand = (env: NodeJS.ProcessEnv): string => env.PI_CLAUDE_CODE_COMMAND || "claude";
 const lastLine = (text: string): string => text.trim().split("\n").at(-1)?.trim() ?? "";
 const NO_CLAUDE = "Claude Code is not installed. Install it from claude.com/product/claude-code, then sign in here.";
+/** Anthropic's own installer for Claude Code on a Mac or Linux: no admin rights, no Node, into `~/.local/bin`. */
+const CLAUDE_INSTALLER = "https://claude.ai/install.sh";
+const CLAUDE_BIN = join(homedir(), ".local", "bin");
+
+/** Whether `claude` can be started with this environment: on its PATH, or the command it names exists. */
+function claudeFound(env: NodeJS.ProcessEnv): boolean {
+	const command = claudeCommand(env);
+	if (command.includes("/")) return existsSync(command);
+	return (env.PATH ?? "").split(":").some((dir) => dir !== "" && existsSync(join(dir, command)));
+}
+
+/**
+ * Installs Claude Code with Anthropic's installer, the way its docs say to in a terminal, when the person asked for it
+ * from a sign-in. Its folder goes on the brain's PATH, so the sign-in that follows and every conversation find it.
+ */
+function installClaude(show: (step: Step) => void, signal: AbortSignal): Promise<void> {
+	return new Promise((resolve, reject) => {
+		show({ kind: "progress", message: "Installing Claude Code from Anthropic… this takes about a minute." });
+		const child = spawn("/bin/bash", ["-c", `set -o pipefail; /usr/bin/curl -fsSL ${CLAUDE_INSTALLER} | /bin/bash`], {
+			env: { ...process.env, PATH: `${CLAUDE_BIN}:/usr/bin:/bin:/usr/sbin:/sbin:${process.env.PATH ?? ""}` },
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		const kill = () => child.kill();
+		signal.addEventListener("abort", kill, { once: true });
+		let said = "";
+		const keep = (chunk: Buffer) => (said = (said + chunk.toString()).slice(-2000));
+		child.stdout.on("data", keep);
+		child.stderr.on("data", keep);
+		child.on("error", (error) => (signal.removeEventListener("abort", kill), reject(error)));
+		child.on("close", (code) => {
+			signal.removeEventListener("abort", kill);
+			if (signal.aborted) return reject(new Error("cancelled"));
+			const dirs = (process.env.PATH ?? "").split(":");
+			if (!dirs.includes(CLAUDE_BIN)) process.env.PATH = [...dirs.filter((one) => one !== ""), CLAUDE_BIN].join(":");
+			if (code === 0 && claudeFound(process.env)) return resolve();
+			const plain = said.replace(/\x1b\[[\d;?]*[A-Za-z]/g, "");
+			reject(new Error(`Claude Code could not be installed${lastLine(plain) ? `: ${lastLine(plain)}` : ""}. Check the internet connection and try again, or install it from claude.com/product/claude-code.`));
+		});
+	});
+}
 
 /**
  * `claude auth login`, as in a terminal but without one: Claude Code opens its sign-in page itself, which calls back
  * to a port of its own and finishes by itself. It also prints a link whose page shows a code instead, which the
  * person may paste here. As pi-gna does it (`claudeAuthLogin` in its `resources/pi-auth.mts`).
  */
-function claudeLogin(id: string, interaction: AuthInteraction, show: (step: Step) => void, signal: AbortSignal): Promise<void> {
+async function claudeLogin(id: string, interaction: AuthInteraction, show: (step: Step) => void, signal: AbortSignal): Promise<void> {
+	// Most people paying for Claude have never opened a terminal: offer to install it, on their yes, instead of ending
+	// on an address to type. Windows has no such installer here; it keeps the sentence.
+	if (process.platform !== "win32" && !claudeFound(claudeEnv(id))) {
+		const yes = await interaction.prompt({
+			type: "select",
+			message: "Signing in with your Claude plan needs Claude Code, Anthropic's free app, and it is not on this Mac yet. Spaces can install it for you from claude.ai.",
+			options: [{ id: "install", label: "Install Claude Code" }],
+			signal,
+		});
+		if (yes !== "install") throw new Error(NO_CLAUDE);
+		await installClaude(show, signal);
+	}
+	return claudeSignIn(id, interaction, show, signal);
+}
+
+function claudeSignIn(id: string, interaction: AuthInteraction, show: (step: Step) => void, signal: AbortSignal): Promise<void> {
 	return new Promise((resolve, reject) => {
 		const env = claudeEnv(id);
 		const child = spawn(claudeCommand(env), ["auth", "login", "--claudeai"], { env, stdio: ["pipe", "pipe", "pipe"] });
@@ -556,10 +614,18 @@ export function startLogin(
 	announce();
 	// Claude Code keeps its own login, which it signs in to itself; nothing of it is stored in pi's auth.json.
 	const run = isClaudeCode(provider)
-		? claudeLogin(provider, interaction, show, current.controller.signal).then(() => host.models.refresh({ providers: [provider] }))
+		? claudeLogin(provider, interaction, show, current.controller.signal)
+				// Not found: it may have been installed since Spaces started, onto a PATH only the login shell has now.
+				.catch(async (error: unknown) => {
+					if (!(error instanceof Error) || error.message !== NO_CLAUDE) throw error;
+					await reloadLoginEnv();
+					return claudeLogin(provider, interaction, show, current.controller.signal);
+				})
+				.then(() => host.models.refresh({ providers: [provider] }))
 		: host.models.login(provider, type, interaction);
 	let succeeded = false;
 	run.then(async (credential) => {
+		if (type === "api_key") await tryKey(host, provider);
 		await checkAccount(host, provider, credential);
 		await after?.ok(credential);
 		succeeded = true;
@@ -579,6 +645,32 @@ export function startLogin(
 		await host.changed().catch(() => undefined);
 		if (login === current) announce();
 	});
+}
+
+/** Words of a provider's answer that say the key itself was refused, not that the request failed on the way. */
+const REFUSED = /\b(401|403)\b|unauthori[sz]ed|invalid.{0,20}(api[ _-]?key|x-api-key|key|token|credential)|incorrect api key|authenticat|permission denied|api key not valid/i;
+
+/**
+ * A key that was pasted is tried with the smallest request its provider takes (one token from its cheapest model),
+ * so a wrong or cut key is refused here, with what to do, and not by the first conversation. Only a refusal of the key
+ * signs it out again: a request that fails for another reason (offline, a model busy) leaves the key, as before.
+ * Exported for the tests.
+ */
+export async function tryKey(host: Pick<LoginHost, "models">, provider: string): Promise<void> {
+	await host.models.refresh({ providers: [provider] }).catch(() => undefined);
+	const models = await host.models.getAvailable(provider).catch(() => []);
+	const model = [...models].sort((a, b) => (a.cost?.input ?? 0) + (a.cost?.output ?? 0) - ((b.cost?.input ?? 0) + (b.cost?.output ?? 0)))[0];
+	if (model === undefined) return;
+	let reply: { stopReason?: string; errorMessage?: string };
+	try {
+		reply = await host.models.completeSimple(model, { messages: [{ role: "user", content: "Say ok.", timestamp: Date.now() }] }, { maxTokens: 16, signal: AbortSignal.timeout(20_000) });
+	} catch (error) {
+		reply = { stopReason: "error", errorMessage: error instanceof Error ? error.message : String(error) };
+	}
+	if (reply.stopReason !== "error" || !REFUSED.test(reply.errorMessage ?? "")) return;
+	await host.models.logout(provider).catch(() => undefined);
+	const said = (reply.errorMessage ?? "").split("\n")[0].slice(0, 200);
+	throw new Error(`The key was refused (${said}). Copy it again from the provider's site, whole, and add it again.`);
 }
 
 /**
@@ -649,6 +741,8 @@ export function cancelLogin(): void {
  * `claude auth login` in a terminal.
  */
 export async function check(host: LoginHost, provider: string): Promise<void> {
+	// Claude Code may have been installed since the start, onto a PATH only the login shell has now.
+	if (isClaudeCode(provider)) await reloadLoginEnv();
 	await host.models.refresh({ providers: [provider] });
 	await host.changed();
 }

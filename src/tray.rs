@@ -344,12 +344,31 @@ pub static ASKS: std::sync::LazyLock<(async_channel::Sender<Ask>, async_channel:
 pub struct Panel {
     pub content: AnyView,
     pub height: f32,
+    /// This computer's own Spaces, which keeps what is pasted or dropped on the panel.
+    pub side: std::sync::Arc<crate::sides::Side>,
 }
 
 impl Render for Panel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
-        div().size_full().child(
+        // Files dropped on the panel, and a picture or files pasted into its field, go to its notch, as they go to the
+        // field in sight in the main window (`Kernel::render`). The field alone inserts nothing for a picture.
+        let hand = |side: std::sync::Arc<crate::sides::Side>, paths: Vec<std::path::PathBuf>, folder: Option<std::path::PathBuf>, cx: &mut App| {
+            cx.spawn(async move |_| {
+                crate::files::hand_to(&side.brain, &side.bus, "tray", &paths).await;
+                if let Some(folder) = folder {
+                    drop(std::fs::remove_dir_all(folder));
+                }
+            })
+            .detach();
+        };
+        let dropped = cx.listener(move |panel, dropped: &ExternalPaths, _, cx| hand(panel.side.clone(), dropped.paths().to_vec(), None, cx));
+        let paste = cx.listener(move |panel, _: &gpui_kit::base::input::Paste, _, cx| {
+            let Some((paths, folder)) = cx.read_from_clipboard().as_ref().and_then(crate::files::pasted) else { return };
+            cx.stop_propagation();
+            hand(panel.side.clone(), paths, folder, cx);
+        });
+        div().size_full().on_drop(dropped).capture_action(paste).child(
             div()
                 .w_full()
                 .on_children_prepainted(move |bounds, window, cx| {

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { cut, reduce, timeoutOf } from "../src/chat.ts";
+import { cut, failed, reduce, timeoutOf } from "../src/chat.ts";
 
 test("a cut never leaves half of an emoji", () => {
 	const flag = "🇧🇩";
@@ -68,4 +68,11 @@ test("a call its tool parked (pi-durable 1.7's sleeping or waiting slot) is wait
 	assert.deepEqual(statuses({ run: {}, tools }), ["waiting", "waiting", "running"]);
 	// With all its work parked a conversation may not count as busy, and a parked call still waits.
 	assert.deepEqual(statuses({ tools }), ["waiting", "waiting", "failed"]);
+});
+
+test("a run with no model to use says where to connect one, not the engine or its file", () => {
+	assert.equal(failed("no_model", "Model anthropic/claude-x is not available"), "Model anthropic/claude-x is not available. Connect a model in Settings › Models, or pick another model in the message field.");
+	assert.match(failed("no_model", undefined), /^No model can be used now\. Connect a model in Settings › Models/);
+	assert.doesNotMatch(failed("no_model", "No model is configured"), /\bpi\b|config\.json/);
+	assert.equal(failed("turn_limit", "x"), "Stopped at the turn limit. x");
 });

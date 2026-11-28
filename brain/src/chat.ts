@@ -19,7 +19,7 @@ import { type Picture, pictureAt, pictureOf, upload } from "./files.ts";
 import type { Json } from "./rpc.ts";
 
 /** A file the person attached, as the transcript shows it. `src` is what `image(...)` takes. */
-export type Shown = { readonly src: string; readonly name: string; readonly image: boolean; readonly tile?: string };
+export type Shown = { readonly src: string; readonly name: string; readonly image: boolean; readonly tile?: string; readonly folder?: true };
 
 /**
  * The entry a message from the person is placed as, and what it holds: what they wrote and attached, apart from
@@ -272,21 +272,69 @@ function addAssistant(
 	if (answer.length > 0) turn.answer = { id, text: answer.join("\n\n") };
 	// A request that failed is how the turn ends only while nothing came after it: a run that went on, as after a
 	// retry, leaves it behind.
-	turn.error = message.stopReason === "error" ? (message.errorMessage ?? turn.error) : undefined;
+	turn.error = message.stopReason === "error" ? (message.errorMessage === undefined ? turn.error : plainError(message.errorMessage)) : undefined;
+}
+
+/**
+ * A provider's error said plainly. Providers answer with JSON, often JSON inside a string inside JSON, which the
+ * transcript showed whole: a wrong key's first message ended on fifteen lines of braces. The deepest "message" is
+ * taken, and a refused key or an exhausted plan says where to go next.
+ */
+export function plainError(text: string): string {
+	/** The deepest `message` of a value, opening JSON kept inside strings as it goes. */
+	const deepest = (value: unknown, depth: number): string | undefined => {
+		if (depth > 6) return undefined;
+		if (typeof value === "string") {
+			const at = value.indexOf("{");
+			if (at < 0) return undefined;
+			try {
+				return deepest(JSON.parse(value.slice(at)), depth + 1);
+			} catch {
+				return undefined;
+			}
+		}
+		if (value === null || typeof value !== "object") return undefined;
+		const record = value as Record<string, unknown>;
+		const own = typeof record.message === "string" ? record.message : undefined;
+		for (const inner of [record.message, record.error, record.detail]) {
+			const found = deepest(inner, depth + 1);
+			if (found !== undefined) return found;
+		}
+		return own;
+	};
+	let message = deepest(text, 0) ?? text;
+	message = message.replace(/\s+/g, " ").trim();
+	if (message.length > 300) message = `${message.slice(0, 297)}…`;
+	const all = text.toLowerCase();
+	if (/api[_ ]?key[_ ]?(not valid|invalid)|invalid[_ ]api[_ ]key|incorrect api key|unauthori[sz]ed|\b401\b|authentication/.test(all))
+		return `The provider refused the key or sign-in: ${message} Check it in Settings › Models.`;
+	if (/quota|rate limit|usage limit|\b429\b|insufficient|billing|credit/.test(all)) return `The provider says the plan or key has run out for now: ${message}`;
+	return message === text ? text : `The model request failed: ${message}`;
 }
 
 const FAILURES: Record<string, string> = {
-	no_model: 'No model is available. Log in to a provider with pi, or set "model" in config.json.',
+	// pi-durable's detail ("Model x/y is not available") goes first here: the words after it say what to do.
+	no_model: "Connect a model in Settings › Models, or pick another model in the message field.",
 	model_error: "The model request failed.",
 	turn_limit: "Stopped at the turn limit.",
 	interrupted: "Interrupted.",
 	restart_limit: "Stopped after repeated restarts.",
+	faulted: "The run stopped because of an error in Spaces. Send the message again to go on.",
+	orphaned: "The run could not go on after Spaces was updated. Send the message again to go on.",
+	nothing_to_answer: "There was nothing new to answer.",
 };
+
+/** The words a run that failed ends its turn with. Exported for the tests. */
+export function failed(reason: string, detail: string | undefined): string {
+	const words = FAILURES[reason] ?? `The run ended: ${reason}.`;
+	if (detail === undefined) return reason === "no_model" ? `No model can be used now. ${words}` : words;
+	return reason === "no_model" ? `${detail.replace(/\.?$/, ".")} ${words}` : `${words} ${detail}`;
+}
 
 const shown = (files: readonly string[] | undefined): Shown[] =>
 	(files ?? []).flatMap((src) => {
 		const file = upload(src);
-		return file === undefined ? [] : [{ src: file.src, name: file.name, image: file.image, tile: file.tile }];
+		return file === undefined ? [] : [{ src: file.src, name: file.name, image: file.image, tile: file.tile, ...(file.folder ? { folder: true as const } : {}) }];
 	});
 
 const said = (entry: EntryRecord): Said | undefined => (entry.kind === SAID ? (entry.data as unknown as Said) : undefined);
@@ -427,9 +475,7 @@ export function reduce(view: View, waiting: readonly (Said & { readonly at?: num
 		if (deferred !== undefined) last.pollAt = deferred.pollAt;
 		const failure = live.runFailure;
 		if (!busy && failure !== undefined && failure.reason !== "aborted" && failure.reason !== "reset")
-			last.error = [FAILURES[failure.reason] ?? `The run ended: ${failure.reason}.`, failure.detail]
-				.filter((part) => part !== undefined)
-				.join(" ");
+			last.error = failure.reason === "model_error" && failure.detail !== undefined ? plainError(failure.detail) : failed(failure.reason, failure.detail);
 		last.live = busy;
 		if (busy) last.endedAt = undefined;
 	}
@@ -468,9 +514,16 @@ const PICTURE = /!\[[^\]]*\]\(\s*(<[^>]+>|[^)\s]+)(?:\s+"[^"]*")?\s*\)/g;
 /** A text with the pictures on this Mac that it references, for the window to draw where they stand. */
 function withPictures<T extends { text: string; images?: Pictures }>(part: T): T {
 	const images: Record<string, Picture> = {};
-	for (const [, reference] of part.text.matchAll(PICTURE)) {
-		const picture = reference === undefined ? undefined : pictureAt(reference);
-		if (picture !== undefined && reference !== undefined) images[reference] = picture;
+	// A reference inside a fenced block is code to read, not a picture: the window shows it as text (`prose` in
+	// seed/lib/pictures.js, which fences the same way), and one collected here was drawn again after the answer.
+	let fenced = false;
+	for (const line of part.text.split("\n")) {
+		if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
+		if (fenced) continue;
+		for (const [, reference] of line.matchAll(PICTURE)) {
+			const picture = reference === undefined ? undefined : pictureAt(reference);
+			if (picture !== undefined && reference !== undefined) images[reference] = picture;
+		}
 	}
 	return Object.keys(images).length === 0 ? part : { ...part, images };
 }
