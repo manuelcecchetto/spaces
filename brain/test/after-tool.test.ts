@@ -69,3 +69,11 @@ test("the transcript leaves the note out of the output it shows, and keeps other
 	assert.match(withoutNotes("<harness>\n[warn] Output cut.\n[info] You reached 50%.\n</harness>", { diagnostics: [other, note] }), /Output cut\.\n\n?<\/harness>|Output cut\./);
 	assert.doesNotMatch(withoutNotes("<harness>\n[warn] Output cut.\n[info] You reached 50%.\n</harness>", { diagnostics: [other, note] }), /50%/);
 });
+
+test("after a compaction the context is the summary and what it kept, not the last reply before it", { timeout: 10_000 }, async () => {
+	const compaction = { id: 9, kind: "pi.compaction", head: 8, data: { reason: "threshold" }, model: [{ role: "user", content: "short summary", timestamp: 9 }] };
+	const kept = { id: 8, kind: "pi.user", model: [{ role: "user", content: "kept", timestamp: 8 }] };
+	const items = [{ id: 10, model: [{ role: "toolResult" }] }, compaction, { id: 7, ...reply(900) }];
+	const compacted = { conversationId: 7, entries: async (query: { minEntryId?: number }) => ({ items: query.minEntryId === 8 ? [kept, compaction] : items }) };
+	assert.equal(await hookOf?.({ name: "bash" }, result, compacted, {}), undefined, "900 of 1000 before, a few tokens after");
+});

@@ -30,8 +30,8 @@ import {
 	UsageDoc,
 } from "@earendil-works/pi-durable";
 import { inputOf, outputOf, placed, reduce, SAID, type Said, type WindowOf } from "./chat.ts";
-import { deliverAnswer } from "./calls.ts";
-import { forModel, type Upload, upload } from "./files.ts";
+import { type Asked, type Choice, deliverAnswer } from "./calls.ts";
+import { forModel, pictureAt, type Upload, upload } from "./files.ts";
 import type { Config } from "./home.ts";
 import { REPLAY_LIMIT } from "./data.ts";
 import { caller, type Json } from "./rpc.ts";
@@ -83,9 +83,28 @@ export type Question = {
 	readonly question: string;
 	/** Answers to pick from. The person can always write another. */
 	readonly options: readonly string[];
+	/**
+	 * The same answers with all that was asked with each: `{ label, words?, image?, picture?, … }`. `picture` is the
+	 * image copied where the window may draw it; anything else is passed on as the agent wrote it.
+	 */
+	readonly choices: readonly Choice[];
+	/** What the agent handed the card besides (`extra`), as it wrote it, or null. */
+	readonly extra: Json;
+	/** When it was asked, in milliseconds since 1970. */
+	readonly at: number;
 	/** The answer is a secret: it is typed out of sight, and kept out of the conversation. */
 	readonly secret: boolean;
 };
+/** A question as the `questions` topic and a conversation's view give it. */
+const shown = (asked: Question): { id: string; question: string; options: string[]; choices: Json; extra: Json; at: number; secret: boolean } => ({
+	id: asked.id,
+	question: asked.question,
+	options: [...asked.options],
+	choices: structuredClone(asked.choices) as unknown as Json,
+	extra: asked.extra,
+	at: asked.at,
+	secret: asked.secret,
+});
 type Waiting = Question & { readonly answer: (text: string) => void; readonly cancel: (reason: string) => void };
 
 /** For each space, the conversation it uses when the person chose one: null for a new one, made by the next message. */
@@ -226,9 +245,9 @@ export class ChatStore {
 
 	/** The questions waiting for an answer, oldest first, each with who asks. */
 	private waiting(): Json {
-		return [...this.questions].map(([chat, { id, question, options, secret }]) => {
+		return [...this.questions].map(([chat, asked]) => {
 			const meta = this.metas.find((meta) => meta.id === chat);
-			return { chat, id, question, options: [...options], secret, space: meta?.space ?? null, title: meta?.title ?? "" };
+			return { chat, ...shown(asked), space: meta?.space ?? null, title: meta?.title ?? "" };
 		});
 	}
 
@@ -304,7 +323,7 @@ export class ChatStore {
 		const show = (value: Parameters<typeof reduce>[0]) => {
 			latest = state.latest = value;
 			const waiting = this.questions.get(id);
-			const question = waiting && { id: waiting.id, question: waiting.question, options: [...waiting.options], secret: waiting.secret };
+			const question = waiting && shown(waiting);
 			// A message the agent has reached is in the conversation and no longer waits beside it.
 			const reached = placed(value);
 			const waits = (this.steering.get(id) ?? []).filter(({ said }) => !reached.has(said.ref));
@@ -630,6 +649,9 @@ export class ChatStore {
 				id: randomBytes(12).toString("hex"), // A reconnected window may still remember answers from before a restart.
 				question,
 				options,
+				choices: options.map((label) => ({ label })),
+				extra: null,
+				at: Date.now(),
 				secret,
 				answer: (text) => (settle(), resolve(text)),
 				cancel: (reason) => (settle(), reject(new Error(reason))),
@@ -644,7 +666,7 @@ export class ChatStore {
 	 * delivered to the call (`deliverAnswer`), which then runs again; the brain may restart meanwhile, and the question
 	 * is shown again from the parked call (`parkedQuestions`).
 	 */
-	park(id: number, asked: { id: string; task: number; question: string; options: readonly string[] }): void {
+	park(id: number, asked: Asked): void {
 		const before = this.questions.get(id);
 		if (before?.id === asked.id) return;
 		before?.cancel("Another question replaced this one.");
@@ -655,7 +677,14 @@ export class ChatStore {
 		this.questions.set(id, {
 			id: asked.id,
 			question: asked.question,
-			options: asked.options,
+			options: asked.choices.map((one) => one.label),
+			// A picture is copied where every window may draw it; a path that is no picture leaves the answer without one.
+			choices: asked.choices.map((one) => {
+				const picture = typeof one.image === "string" ? pictureAt(one.image) : undefined;
+				return picture === undefined ? one : { ...one, picture };
+			}),
+			extra: asked.extra,
+			at: asked.at,
 			secret: false,
 			answer: (text) => (this.unpark(id, asked.id), deliver({ text })),
 			cancel: (reason) => (this.unpark(id, asked.id), deliver({ text: null, reason })),

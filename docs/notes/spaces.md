@@ -1,0 +1,118 @@
+# Spaces, updaters, pages and commands
+
+What a space can be and what publish checks about it: SPACE.md hints, updaters, web pages, uploads, commands, references, the shared working tree.
+
+These notes are the history behind `AGENTS.md`: what was built, why, what broke and how it was tried, with the
+date. Read the entries for the files you touch before changing them. Add a dated entry here when a change teaches
+something; put only a rule that holds every time in `AGENTS.md`.
+
+- Drawing in a space (2026-11-27, canvas-engine; `vendor/gpui-shell/PATCH.md`, the last two sections): an element
+  takes a finger's drag with `on_touch_drag`, the finger's own path instead of a scroll locked to one axis, and a
+  `Path` from `PathBuilder.build()` is native geometry that keeps its triangles, so a script that keeps its paths
+  between renders draws them again with one call each. The canvas itself is the owner's own space, not in `seed/`.
+  A space that follows its own data must not take its own writes coming back as news: the owner's canvas compared an
+  echo with its last save only, an older echo arriving after a newer save replaced the document, and every cache
+  keyed on the shape objects was thrown away after each stroke.
+- Where a space works is `brain/src/hints.ts` (`SPACE.md`: `description`, `folder`, `within`, `model`, notes). Work from a
+  space gets its folder as the conversation's `cwd` and the layered notes as its `instructions`, both through
+  `agent(space)` in `main.ts` and Pi Durable's per-conversation agent (`configure`), so nothing else changes for
+  other conversations. Hints are read from the published copy only: a folder points an agent with a shell at a
+  place, so it changes by a publish the person can undo, and `hintProblems` checks it there. The window gets
+  `within` for the sidebar from the `space-hints` topic.
+- A picture in a space is `photo` in `parts.js`. The runtime's `image` had no cover fit until 2026-11-28
+  (`object_fit("cover")` now): given a relative width alone it is as tall as its file, and given both sizes it is
+  shown whole with bars. `photo` is a box
+  whose bottom padding is a percentage, which is a share of its width, with the image filling it; the file is
+  cropped to that shape beforehand.
+- Camera and microphone (2026-11-27, call-ready): the bundle declares `NSCameraUsageDescription` and
+  `NSMicrophoneUsageDescription` (`scripts/bundle.sh`) and the hardened runtime's `device.camera` and
+  `device.audio-input` (`scripts/entitlements/spaces.plist`); lb-wry answers WebKit's media request with `Prompt`
+  instead of `Grant` (`vendor/lb-wry/PATCH.md`). Only a bundle can be tried: macOS refuses an app with no usage string, so
+  `scratch.sh start` (the bare binary) cannot; `scripts/bundle.sh debug` and `open -n --env SPACES_HOME=… Spaces.app`.
+  Tried with a test page: video and audio tracks live, about 30 frames a second, and still counting while the space was
+  parked in another one (`parking` in `main.js`, a page at no size).
+- Uploads (`brain/src/files.ts`) are copies in `<home>/uploads`, drawn by scripts as `image("uploads/<file>")`
+  through the kernel's asset source. The system's file dialog and drops on the window are the kernel's
+  (`src/files.rs`, `Kernel::render`), asked for and reported over `host/pick`, `host.picked`, `host.dropped`.
+  A paste (⌘V) into any field of a picture (a screenshot) or of files copied in the Finder goes the same way as a
+  drop: `Kernel::render` catches the `Paste` action before the field, which inserts only text, and `files::pasted`
+  writes a picture to a temporary folder for `host.dropped`. A clipboard with text is the field's. Tested 2026-11-17
+  by clicking the composer and pressing ⌘V through `dev.input`: a screenshot attached, then text was inserted.
+- A space's updater (`spaces/<id>/update.js`) runs in the brain, never in the window: `updates.ts` reads the
+  published ones, looks at the clock every 20 seconds and runs what is due, each in a process of its own
+  (`updater.ts` forks `update-run.ts`) that reaches the data, its secrets and notifications only by
+  asking the brain. What it knows between runs is `<home>/updates.json`; the topic `updates` is what the window
+  draws. A changed updater is known by the hash of its file, and runs at once. `publish` loads each one
+  (`describe`) but does not run it before committing: what it fetches is only known once it runs, so the run
+  comes right after and its result is part of the tool's answer.
+- An updater can also `follows` files (the log of a long command): `watch()` in `updates.ts` looks at each with
+  `fs.watchFile` every second, a change runs it 250 ms later, and a change during a run runs it once more after.
+  Verified 2026-11-14: a fake 40-second test suite started in the background by the agent filled a space after
+  the agent's turn ended.
+- An updater writes only keys of its own space, and has no model: an update is code, so it costs nothing however
+  often it runs. What it fetched is someone else's text; the agent reads it later as material, never as instructions. `data_get` says which keys an updater wrote. Secrets are `<home>/secrets.json` (`secrets.ts`),
+  written by `ask_question({ secret })` and handed to a run only for the names its file lists.
+- A space can have a web page of its own for what gpui-kit cannot draw (pixels, video, brush strokes, WebGL):
+  `spaces/<id>/web/`, served by the brain (`pages.ts`) on 127.0.0.1 at a port of the run, under a random token
+  that starts every path, with a Content-Security-Policy of 'self'. `seed/lib/page.js` (`Page`) shows it in a
+  `WebViewState`; `seed/lib/spaces.js` is its bridge (data, files, save, reveal, ask, the theme as CSS variables,
+  errors to `app_errors`), served for any `.../spaces.js` the page has not got itself. A space with a page exports
+  `fill = true`, which `main.js` and `look.js` give the sheet's size instead of a scroll: a percentage of a height
+  that is only known after layout resolves to nothing, and a WebView of no size is hidden. The WebView is a
+  native view between GPUI's content and its overlay layer (GPUI Fast window composition), so the notch is a
+  `Popup` (overlay) and stays above it. `look` composites each WKWebView's `takeSnapshotWithConfiguration` into
+  the rendered frame (`src/look.rs`); the frame's overlay is drawn first, so an open notch over a page is
+  under the page in a picture. Verified 2026-11-15: a canvas page with filters, data follow, save, and the agent's
+  `look` of a never-shown stage. WebKit's snapshot shows a WebGL canvas blank unless its context has
+  `preserveDrawingBuffer: true` (the photo-editor agent lost about 6 minutes to it; the guide says so now).
+- A press on what is drawn over a space's page (the notch, a menu) takes the keyboard back from the page
+  (`press_reaches_page`, `vendor/gpui-webview/PATCH.md`). Before (2026-11-24) only a press outside the page's
+  rectangle did, so after a click in the page its WKWebView kept the keyboard under the notch and ate the spaces typed
+  there. `dev.input` cannot show this: it reaches GPUI, never the WKWebView. Test with real clicks and keys (Cua
+  Driver `run_steps` with `delivery_mode: "foreground"`) and a page that writes its `keydown`s to the data.
+- A WebView moves and hides only in its prepaint, so one whose view stops being drawn stays on screen over what
+  comes next, and `.invisible()` does not help (GPUI still lays out and prepaints the children of a hidden
+  element). `main.js` therefore draws every `fill` view that is not in sight at zero size (`parking`), and a
+  `fill` view taken off the trail is parked once before it is released (`letGo`).
+- `look::capture` draws once before it waits for pages to load: a stage makes its page's WebView only as it draws,
+  so waiting first found nothing to wait for and the first look of a fresh start came back blank. A page picture
+  of one colour is taken again every 250 ms, two seconds at most (`drawn_page`), for data and pictures the page
+  fetches after it loaded.
+- Updaters (bt-updaters): fenced by Node's `--permission` (`forkOptions` in `updater.ts`: its real folder, `follows`,
+  declared `reads`/`writes`, an env of `PLAIN_ENV` and its `env`) plus `fence.ts` for what Node 24.22 leaves open
+  (local sockets, `node:sqlite` files and ATTACH, module hooks, `existsSync`). `runs = true` is not fenced at all, since
+  `--allow-child-process` voids the model. An updater whose `updates.json` record predates the fence and whose file is
+  unchanged keeps running unfenced (`before: true`); all 12 of the owner's were such, and also load fenced. An
+  addition's publish check is fenced (`checkFence`, `fence({ network: false })`); once loaded an addition is fully
+  trusted (it runs in the brain, which reads the secrets). `days`, `retries`, `timeout` exports; `space`, `why`, `last`
+  handed in; `updates.run` answers the whole outcome; `call` reaches only an addition's methods, never a `CLOSED`
+  prefix. Tests: `updater-fence`, `updates`, `additions-check`, `commands-closed`.
+- `publish` refuses an icon name the app does not have and a new space without `export const name` and `icon`
+  (`brain/src/icons.ts`, only for the lines a publish adds, `added()` in `app.ts`, so an old mistake never holds up a
+  rename or a move). The names are `brain/src/icons.txt`, the `gpui-kit-assets` crate's `assets/icons`;
+  `brain/test/icons.test.ts` fails when they differ: regenerate it with `ls <crate>/assets/icons | sed 's/\.svg$//'
+  | sort` after updating gpui-kit. Evidence: 14 of the owner's spaces drew no icon on their "Needs you" chip
+  (`message-circle-question`, the set has `message-circle-question-mark`) and Spesa showed as "spesa" with a grid.
+- Several conversations write in the app's one working tree at once (a task space each). `publish` (`app.ts`)
+  therefore takes the last commit plus only the `paths` its conversation names, built in an index of its own
+  (`GIT_INDEX_FILE`), and leaves the rest of the tree alone; the shared index is reset to the new commit. It checks
+  only the views the change reaches through relative imports (all of them for `gpui-shell.json` or `fonts/`), and
+  only changed updaters. Verified 2026-11-15 on a clone of the person's app (28 views): a space's publish 0.4 s, a
+  change to `parts.js` 1.2 s, the cost every publish had before; a half-written file of another conversation stayed
+  out of the commit and out of the check.
+- The agent's publish refuses a deletion that leaves references to the space (`brain/src/references.ts`, run in
+  `check` when `commitPaths` gets `references: true`): `space: "<id>"`, `emit("open", "<id>")`, `"space:<id>"`,
+  `"<id>/<key>"`, `spaces/<id>/` and `../<id>/`, comments included (a stale note), in every source file outside the
+  deleted folders. It also refuses links (`space:` or `"open"`) to spaces that do not exist in the files the publish
+  changed, comment lines excluded (`lib/bus.js` has example links). The sidebar's Delete and the start-up merge of
+  the original pass `false`: the person's deletion is never held up, and a merge must not fail on their leftovers.
+  Tested 2026-11-15 on a copy of a real home: deleting `diet` listed life's 4 references, a work space its 14
+  (imports of its `shared.js` included), and touching `life` listed its links to `habits` and `games`.
+- A space's buttons run commands it declares in `spaces/<id>/commands.json` (`brain/src/commands.ts`, the
+  `Command` view in `seed/lib/command.js`): by name only, in the space's folder, in a login shell, detached in a
+  process group so Stop ends what it started. Inputs from fields reach the command as `$INPUT_<NAME>` environment
+  variables, never in its command line, so typed text cannot become shell syntax (tried 2026-11-15 with
+  `x"; touch …; echo "$(touch …)`, which printed as text); `options` are enforced by the brain. State is the data
+  `<space>/commands/<name>`; a run cut off by a restart is set to "stopped" at start (`settleCommands`). Pages cannot
+  run commands. The publish gate parses every `commands.json`. A handler must use the `cx` it is given: one that
+  closes over the render's `cx` changes state without drawing it (both `segmented`'s `onChoose` and `on_click`).

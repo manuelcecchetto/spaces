@@ -18,7 +18,7 @@ import { ring } from "./ring.js";
 import { radius, space, tone, type } from "./theme.js";
 import { phone } from "host";
 import { COLUMN } from "./layout.js";
-import { fieldInset, group, icon, pill, sheetFoot } from "./ui.js";
+import { fieldInset, group, icon, pill, pressed, sheetFoot } from "./ui.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 
@@ -205,7 +205,7 @@ export default class Home extends View {
       .bg(colors.wash)
       .cursor_pointer()
       .hover((style) => style.bg(colors.hover))
-      .active((style) => style.opacity(0.62))
+      .active(pressed)
       .on_click(() => emit("draft", { place: "home", text: STARTER }))
       .child(div().flex_none().size(32).flex().items_center().justify_center().rounded(radius.field - space.md).bg(colors.raised).text_color(colors.accent).child(icon("scroll-text", 16)))
       .child(

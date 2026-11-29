@@ -116,18 +116,34 @@ export async function startCalls(
 export const deliverAnswer = (harness: Harness, task: number, value: { text: string | null; reason?: string }, context: Context): Promise<string> =>
 	harness.signal(task as TaskId, Answer, "answer", value.reason === undefined ? { text: value.text } : value, context);
 
+/**
+ * An answer a question offers: its `label`, and whatever else was asked with it (`words`, `image`, a mark of the
+ * app's own such as `default`). The brain reads only `label` and `image`; the rest is the card's.
+ */
+export type Choice = { readonly label: string; readonly [more: string]: Json };
+/** A question as its call keeps it while parked. */
+export type Asked = { readonly id: string; readonly task: number; readonly question: string; readonly choices: readonly Choice[]; readonly extra: Json; readonly at: number };
+
+/** The choices kept with a parked call, read back: before 2026-11-29 a call kept `options`, a list of words. */
+const choicesOf = (held: { choices?: unknown; options?: unknown }): Choice[] => {
+	const list = Array.isArray(held.choices) ? held.choices : Array.isArray(held.options) ? held.options : [];
+	return list.flatMap((one): Choice[] =>
+		typeof one === "string" ? [{ label: one }] : typeof one === "object" && one !== null && typeof (one as { label?: unknown }).label === "string" ? [one as Choice] : [],
+	);
+};
+
 /** The `ask_question` calls parked now, with what each asked: for the `questions` topic after a restart. */
-export async function parkedQuestions(harness: Harness, context: Context): Promise<{ chat: number; task: number; id: string; question: string; options: string[] }[]> {
+export async function parkedQuestions(harness: Harness, context: Context): Promise<(Asked & { chat: number })[]> {
 	const watch = await harness.watchTaskGraph(context);
 	const graph = watch.value as unknown as Graph;
 	void watch.stop();
-	const found: { chat: number; task: number; id: string; question: string; options: string[] }[] = [];
+	const found: (Asked & { chat: number })[] = [];
 	for (const node of Object.values(graph.tasks)) {
 		if (node.kind !== TOOL_TASK || node.state.status !== "sleeping" || !(node.state.signals ?? []).some((one) => one.signal === Answer.name)) continue;
-		const record = (await harness.getTask(node.id as TaskId, context).catch(() => undefined)) as { state?: { checkpoint?: { checkpoint?: { id?: unknown; question?: unknown; options?: unknown } } } } | undefined;
+		const record = (await harness.getTask(node.id as TaskId, context).catch(() => undefined)) as { state?: { checkpoint?: { checkpoint?: { id?: unknown; question?: unknown; options?: unknown; choices?: unknown; extra?: unknown; at?: unknown } } } } | undefined;
 		const held = record?.state?.checkpoint?.checkpoint;
 		if (typeof held?.id !== "string" || typeof held.question !== "string") continue;
-		found.push({ chat: Number(node.conversationId as ConversationId), task: node.id, id: held.id, question: held.question, options: Array.isArray(held.options) ? held.options.filter((one): one is string => typeof one === "string") : [] });
+		found.push({ chat: Number(node.conversationId as ConversationId), task: node.id, id: held.id, question: held.question, choices: choicesOf(held), extra: (held.extra ?? null) as Json, at: typeof held.at === "number" ? held.at : Date.now() });
 	}
 	return found;
 }

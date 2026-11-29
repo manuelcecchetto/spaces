@@ -7,6 +7,7 @@ import { away } from "../lib/bus.js";
 import { follow, settings, updates } from "../lib/brain.js";
 import { toggle } from "../parts.js";
 import { button, page, setting, settingsGroup } from "../ui.js";
+import { dim } from "../theme.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 
@@ -56,7 +57,7 @@ export default class NotificationSettings extends View {
    */
   under(id, on, onChange, cx) {
     if (this.on) return toggle(id, on, onChange, cx);
-    return div().flex_none().opacity(0.4).child(toggle(id, on, () => undefined, cx).cursor_default());
+    return div().flex_none().opacity(dim.disabled).child(toggle(id, on, () => undefined, cx).cursor_default());
   }
 
   /** @param {Context} cx */

@@ -25,7 +25,7 @@ import { h_flex, v_flex, TextView } from "gpui-base";
 import { drawDiagram } from "./diagram.js";
 import { drawMath, drawMathText, mathParagraphs } from "./math.js";
 import { fileOf, followLink, go, openFile } from "./lib/bus.js";
-import { radius, space, type } from "./theme.js";
+import { dim, radius, space, type } from "./theme.js";
 import { icon } from "./ui.js";
 
 /** @typedef {import("gpui-kit").Element} Element */
@@ -282,7 +282,7 @@ function fileRows(lines, look) {
                     .items_center()
                     .gap(5)
                     .cursor_pointer()
-                    .hover((style) => style.opacity(0.75))
+                    .hover((style) => style.opacity(dim.hover))
                     .on_click(() =>
                       file.to !== undefined
                         ? go({ ...file.to, title: file.to.page === undefined ? spaces.get(file.to.space)?.name : file.label })
@@ -294,7 +294,7 @@ function fileRows(lines, look) {
                 ),
               )
               .when(line.words !== "", (el) =>
-                el.child(div().min_w(160).flex_1().text_size(type.body).line_height(1.55).text_color(colors.fg).child(plain(line.words))),
+                el.child(div().min_w(160).flex_1().text_size(type.body).line_height(1.5).text_color(colors.fg).child(plain(line.words))),
               ),
           ),
       ),

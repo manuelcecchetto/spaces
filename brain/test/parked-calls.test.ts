@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import type { Json } from "../src/rpc.ts";
 
 const home = mkdtempSync(join(tmpdir(), "parked-calls-test-"));
 process.env.SPACES_HOME = home;
@@ -107,6 +108,8 @@ const registry = agentRegistry;
 registry.install(defineExtension({ name: "test", tools: [echo] }));
 const model = { provider: "faux", modelId: "one" };
 const choice = { model, thinkingLevel: "off" as const, cwd: home, instructions: null, tools: null };
+/** The child runs the tools started, as the brain is told of them to record them. */
+const started: { chat: number; parent: number; title: string }[] = [];
 startAdditions(registry, {
 	spaceOf: () => undefined,
 	windowOf: () => undefined,
@@ -114,6 +117,7 @@ startAdditions(registry, {
 	move: async () => undefined,
 	goOn: async () => undefined,
 	childAgent: async () => choice as never,
+	childStarted: (run) => void started.push(run),
 });
 await loadAdditions("one");
 
@@ -177,6 +181,39 @@ test("a question parks its call, and it is waiting and answered after a restart;
 	assert.match(textOf(stored[0]!), /stored as the secret "test_key"/);
 	const raw = (await import("node:fs")).readFileSync(path).toString("latin1");
 	assert.ok(!raw.includes("s3cret"), "the secret's value is not in the store");
+});
+
+test("a question's answers as records, its pictures and its extra reach the topic as written, and after a restart", { timeout: 30_000 }, async () => {
+	// A one-pixel PNG, for an answer with a picture.
+	const png = join(home, "option.png");
+	writeFileSync(png, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64"));
+	type Rich = Q & { options: string[]; choices: { label: string; picture?: { src: string; width: number } }[]; extra: unknown; at: number };
+	const options: Json[] = [{ label: "Compact", words: "One row.", image: png, default: true, mine: { any: [1, 2] } }, "Roomy", { label: "No picture", image: join(home, "missing.png") }];
+	const extra: Json = { timeout: 600, multiple: true, mine: "kept" };
+	const before = Date.now();
+	answers.setResponses([call([fauxToolCall("ask_question", { question: "Which layout?", options, extra })])]);
+	const chat = await chats.send(undefined, "Ask richly.");
+	const asked = await until("the question", () => current("questions").value as Rich[], (list) => list.some((one) => one.chat === chat));
+	const one = asked.find((one) => one.chat === chat)!;
+	// The words alone stay where they were, for a card that knows nothing of records.
+	assert.deepEqual(one.options, ["Compact", "Roomy", "No picture"]);
+	const { picture, ...first } = one.choices[0]!;
+	assert.deepEqual(first, options[0], "every field of a record is passed on, the app's own among them");
+	assert.match(picture!.src, /^uploads\/shown-/);
+	assert.equal(picture!.width, 1);
+	assert.deepEqual(one.choices.slice(1), [{ label: "Roomy" }, options[2]], "a path that is no picture leaves the answer without one");
+	assert.deepEqual(one.extra, extra);
+	assert.ok(one.at >= before && one.at <= Date.now());
+
+	await harness.close(context);
+	answers.setResponses([fauxAssistantMessage("Compact it is.")]);
+	await open();
+	for (const parked of await parkedQuestions(harness, context)) chats.park(parked.chat, parked);
+	const again = (current("questions").value as Rich[]).find((one) => one.chat === chat)!;
+	assert.deepEqual([again.id, again.choices, again.extra, again.at], [one.id, one.choices, one.extra, one.at], "the same question, with when it was asked, after the restart");
+	chats.answer(chat, one.id, "Compact");
+	const results = await until("the answer", () => toolResults(chat), (list) => list.length > 0);
+	assert.equal(textOf(results[0]!), "Compact");
 });
 
 test("Stop withdraws a parked question", { timeout: 20_000 }, async () => {
@@ -248,6 +285,9 @@ test("tool options reach the engine, and a tool runs its own run and calls a too
 	const chat = await chats.send(undefined, "Ask the child.");
 	const results = await until("the child's answer", () => toolResults(chat), (list) => list.length > 0, 15_000);
 	assert.equal(textOf(results[0]!), 'child said hi from the child, count {"n":3}');
+	// The run the tool started is told to the brain with the conversation that started it, to be recorded and shown.
+	assert.deepEqual(started.map((run) => [run.parent, run.title]), [[chat, "Say hi."]]);
+	assert.notEqual(started[0]!.chat, chat);
 });
 
 test("a wrapper of another tool returns a full result, and is refused a park", { timeout: 20_000 }, async () => {

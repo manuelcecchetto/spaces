@@ -1,6 +1,8 @@
 // The app's mark as what a whole sheet shows while it waits: the ring draws itself round, rests, and is taken away
 // from where it began, again and again. The window draws the same one before any copy of the app has loaded
 // (`src/ring.rs`). For a wait that fills a space or the window; a button or a row keeps its small `Spinner`.
+// The same ring, small and still, is the agent's mark (`ringMark`): on the closed notch and a phone's Ask button, where
+// it draws itself in the same loop while the agent works.
 
 import { PathBuilder, div } from "gpui-kit";
 import { calm } from "./motion.js";
@@ -35,31 +37,60 @@ function part(ms) {
  *
  *   if (this.items === null) return div().size_full().flex().items_center().justify_center().child(ring("groceries-wait", cx));
  *
- * @param {string} id @param {Context} cx @param {{ width?: number, color?: string, shown?: boolean }} [options]
+ * Small, inside a button, give it a `thick` band (36 reads at 24 wide) and `quiet: 0`, so it starts at once.
+ *
+ * @param {string} id @param {Context} cx
+ * @param {{ width?: number, color?: string, shown?: boolean, thick?: number, quiet?: number }} [options]
  */
 export function ring(id, cx, options) {
   const width = options?.width ?? 84;
-  const scale = width / SHAPE.width;
-  const height = SHAPE.height * scale;
-  const box = div().relative().flex_none().w(width).h(height);
+  const box = div().relative().flex_none().w(width).h((SHAPE.height * width) / SHAPE.width);
   if (options?.shown === false) return void waits.delete(id), box;
+  const quiet = options?.quiet ?? TURN.quiet;
   const now = Date.now();
   const wait = waits.get(id) ?? { at: now, armed: 0 };
   waits.set(id, wait);
   const still = calm();
   if (!still && now - wait.armed > 100) {
     wait.armed = now;
-    cx.timer.after(16, (cx) => {
+    // A small one moves a few points a second: half the frames are enough, and its view is drawn half as often.
+    cx.timer.after(width < 40 ? 33 : 16, (cx) => {
       wait.armed = 0;
       cx.notify();
     });
   }
   const waited = now - wait.at;
-  if (!still && waited < TURN.quiet) return box;
-  const [from, to] = still ? [0, 1] : part(waited);
-  if (to - from < 0.004) return box;
+  if (!still && waited < quiet) return box;
+  const [from, to] = still ? [0, 1] : part(waited - quiet + TURN.quiet);
+  return box.child(band(from, to, width, options?.color ?? tone(cx).fg, options?.thick));
+}
+
+/**
+ * The ring standing still, as a mark: the agent's, where a sparkle would be anywhere else. `share` draws only that
+ * much of the way round, for something that fills as it is pulled.
+ * @param {Context} cx @param {{ width?: number, color?: string, thick?: number, share?: number }} [options]
+ */
+export function ringMark(cx, options) {
+  const width = options?.width ?? 24;
+  return div()
+    .relative()
+    .flex_none()
+    .w(width)
+    .h((SHAPE.height * width) / SHAPE.width)
+    .child(band(0, Math.min(1, Math.max(0, options?.share ?? 1)), width, options?.color ?? tone(cx).fg, options?.thick ?? 36));
+}
+
+/**
+ * The band of the ring between two shares of the way round, from its left side clockwise: what lies between the
+ * ellipse of its outer edge and that of its inner one, which sits a little higher so the near side is thicker.
+ * @param {number} from @param {number} to @param {number} width @param {string} color @param {number} [thick]
+ */
+function band(from, to, width, color, thick = SHAPE.thick) {
+  const scale = width / SHAPE.width;
+  const height = SHAPE.height * scale;
+  if (to - from < 0.004) return div();
   const [cx0, cy, rx, ry] = [width / 2, height / 2, width / 2, SHAPE.ry * scale];
-  const inner = { rx: rx - SHAPE.thick * scale, ry: ry - (SHAPE.thick * scale) / 2, cy: cy - SHAPE.near * scale };
+  const inner = { rx: rx - thick * scale, ry: ry - (thick * scale) / 2, cy: cy - SHAPE.near * scale };
   const count = Math.max(2, Math.ceil((to - from) * STEPS));
   /** @type {[number, number][]} */
   const outside = [];
@@ -71,5 +102,5 @@ export function ring(id, cx, options) {
     inside.push([cx0 + inner.rx * Math.sin(angle), inner.cy - inner.ry * Math.cos(angle)]);
   }
   const path = PathBuilder.fill().add_polygon([...outside, ...inside.reverse()], true).build();
-  return box.child(window.paint_path(path, options?.color ?? tone(cx).fg).absolute().top_0().left_0().w(width).h(height));
+  return window.paint_path(path, color).absolute().top_0().left_0().w(width).h(height);
 }

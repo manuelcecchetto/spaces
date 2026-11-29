@@ -8,7 +8,7 @@ import { View, div } from "gpui-kit";
 import { h_flex, v_flex, Button, Popover, Textarea, TextareaState } from "gpui-base";
 import { chats, files, follow } from "./lib/brain.js";
 import { emit, on } from "./lib/bus.js";
-import { depth, radius, space, tone, type } from "./theme.js";
+import { depth, dim, radius, space, tone, type } from "./theme.js";
 import { phone } from "host";
 import { attachments, icon, iconButton, menu, menuItem, menuLabel, photoMenu, pressed } from "./ui.js";
 import { providerLogo } from "./marks.js";
@@ -202,6 +202,8 @@ export default class Composer extends View {
     // What is attached stays with the words, which stay in the field as the person moves between conversations.
     if (props?.place !== undefined) this.place = props.place;
     this.asking = props?.asking === true;
+    /** The space a new conversation sent from here is made in, when it is opened in full from that space. @type {string | undefined} */
+    this.space = typeof props?.space === "string" ? props.space : undefined;
     /** The conversation this writes to and stops, the one in sight; undefined starts a new one. @type {number | undefined} */
     this.chat = props?.chat;
     /** The agent is working in that conversation. */
@@ -229,7 +231,7 @@ export default class Composer extends View {
     // On a phone, sending puts the keyboard away, as ChatGPT does: the answer is what is read next.
     if (TOUCH && this.focused) this.lead.focus();
     const fresh = this.chat === undefined;
-    const sent = chats.send(this.chat, message, { files: attached, returnTo: fresh ? "chat" : this.place, ...(fresh ? this.pending : {}) });
+    const sent = chats.send(this.chat, message, { files: attached, returnTo: fresh ? "chat" : this.place, ...(fresh ? this.pending : {}), ...(fresh && this.space !== undefined ? { space: this.space } : {}) });
     if (fresh) {
       this.pending = {};
       // Open with the local bubble now, not after the brain creates the conversation.
@@ -529,7 +531,7 @@ export default class Composer extends View {
       .bg(fill)
       .shadow(shadow)
       .text_color(ink)
-      .when(enabled, (el) => el.cursor_pointer().hover((style) => style.opacity(0.9)).active(pressed).on_click(onClick))
+      .when(enabled, (el) => el.cursor_pointer().hover((style) => style.opacity(dim.hover)).active(pressed).on_click(onClick))
       .child(icon(glyph, TOUCH ? 20 : 16));
   }
 }

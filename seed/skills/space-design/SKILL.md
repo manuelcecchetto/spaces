@@ -46,7 +46,8 @@ The space is theirs. Build it so that "make it warmer", "bigger numbers", "show 
 small change, not a rewrite:
 
 - Take every colour, size, font, corner and distance from `theme.js` (`tone(cx)`, `type`, `space`, `radius`,
-  and `shape` for how the parts draw cards, figures, labels, rows and bars). Then a change to the theme, the
+  `dim`, and `shape` for how the parts draw cards, figures, labels, rows and bars). A colour or a family
+  written in the space's view is refused at publish (`checks.json`); a space's own go in its `theme` export. Then a change to the theme, the
   app's or the space's own `theme` export, restyles the space with no change to its code.
 - When the person says how they want things to look, change the look where it belongs: the space's `theme`
   export for one space (the spaces within it follow), `theme.js` for the whole app. Name only what differs.

@@ -1,0 +1,86 @@
+# Releases
+
+Self-update, builds on GitHub, signing, the Windows PC, the DMG window, the icon.
+
+These notes are the history behind `AGENTS.md`: what was built, why, what broke and how it was tried, with the
+date. Read the entries for the files you touch before changing them. Add a dated entry here when a change teaches
+something; put only a rule that holds every time in `AGENTS.md`.
+
+- Open source (2026-11-28): Apache-2.0 (`LICENSE`, `NOTICE`, `TRADEMARKS.md` for the name and ring). A build ships
+  `THIRD-PARTY-LICENSES.txt`, written by `scripts/licenses.mjs` from `cargo metadata` for the target (the packages
+  the program links, not build scripts) and `brain/node_modules`, each licence text once; `bundle.sh` and
+  `package.ps1` call it, so a new dependency needs nothing. A vendored copy keeps its upstream licence file. Nothing
+  that names a person, a machine, an address or an account goes in this repository: signing identities come from
+  the environment (`SPACES_SIGN_IDENTITY`, `SPACES_IOS_IDENTITY`), and `.wrangler` is ignored (its cache held the
+  Cloudflare account). The public history starts at one commit; the history before it is private.
+- Spaces updates itself (`brain/src/update.ts`, topic `update`, Settings › General). The brain reads
+  `https://usespaces.app/update.json` 20 s after start and every 6 hours: `{ manifest, signature }`, the manifest a JSON
+  text in base64 (`version`, `url`, `sha256`, `size`, `date`, `notes`) signed with Ed25519. Only the public key is in
+  the code (`KEY`); the private key is `~/.spaces-signing/update-ed25519.pem`, never in git. A newer version is
+  downloaded into `<home>/update`, checked (size, SHA-256, bundle id, version, `codesign --verify`) and its app copied
+  out; Restart to update (`update.install`) writes a small shell script that waits for the window and the brain to end,
+  swaps the bundle beside itself (the old one kept until the new one is in place) and runs `open -n` on it, logging to
+  `~/Library/Logs/Spaces/update.log`; the brain ends the window with SIGTERM. An app the brain does not run from a
+  bundle (`target/`), or one translocated or on a disk image, does not update. The new version merges its original as
+  any new version does. A release runs `python3 scripts/release-manifest.py <dmg> --notes "…"` after the upload,
+  which writes `site/static/update.json`, and the site is deployed with it: publishing that file is what offers the
+  update to every copy, so it needs the owner's yes like the rest of a release. A copy older than the first build with
+  this file has no updater and is updated by hand once.
+  Tested 2026-11-19 with a scratch 0.1.6 bundle against a local server and a test key (`SPACES_UPDATE_URL`,
+  `SPACES_UPDATE_KEY`, which also let the image be on 127.0.0.1): a click on Restart to update came back as 0.1.7 with
+  its home; a description signed with another key and an image with one byte changed were refused, nothing staged.
+  Node's `fetch` (undici) threw an uncaught assertion in its parser against that server, which ended the brain; the
+  updater uses `node:http`.
+- The source stays private: the DMG is the only thing published. It lives in the R2 bucket `spaces-downloads`, served
+  at `https://download.usespaces.app/` (the bucket's custom domain; its root lists nothing), one object per version
+  (`Spaces-<version>-arm64.dmg`, uploaded with `npx wrangler r2 object put … --remote` and
+  `--content-disposition 'attachment; filename="Spaces.dmg"'`). The site links only to `/download/Spaces.dmg`, which
+  `site/static/_redirects` sends there with a 302, so a new version is an upload, a new line there and `BUILD`, and
+  `check()` accepts an address `_redirects` serves. 0.1.0 went out 2026-11-16, ad-hoc signed and not notarized, so
+  the page says how to Open Anyway. Set `notarized` only once the uploaded DMG was built with the Developer ID.
+  The app's interface and brain ship as readable JS and TS inside the bundle; only the Rust kernel is compiled.
+- The Windows build is made on a PC reached over ssh (which one is the releaser's own note, not this file's):
+  PowerShell (no `&&`), a checkout that is not a git repository (`git archive HEAD` here, `scp`, `tar -xf` there),
+  Rust with MSVC, then `scripts\windows\package.ps1 -NoBuild` writes
+  `target\windows\Spaces-Setup-<version>.exe`. The installer goes to R2 as `Spaces-Setup-<version>.exe`, and `_redirects` sends
+  `/download/Spaces-Setup.exe` there. Installed silently (`/VERYSILENT`) and started in the desktop session it ran.
+- Signing and notarizing (2026-11-19): `SPACES_SIGN_IDENTITY="Developer ID Application: <name> (<team id>)"
+  SPACES_SIGN_KEYCHAIN=~/Library/Keychains/spaces-codesign.keychain-db sh scripts/dmg.sh` builds, signs, notarizes
+  (notarytool profile `spaces-notary` in that keychain, `SPACES_NOTARY_PROFILE`) and staples; about 3 minutes at
+  Apple. Unlock the keychain first with the password in `~/.spaces-signing/keychain-password` (it is not the login
+  keychain, whose password the owner does not have). `scripts/sign.sh` signs every Mach-O file inside out (found by
+  their bytes, `scripts/macho.py`) with the hardened runtime and a timestamp, retrying the timestamp server, which
+  dropped one of 14 the first time. Entitlements: the kernel needs `allow-jit` (QuickJS's JIT maps its code with
+  `MAP_JIT`), Node `allow-jit`, `allow-unsigned-executable-memory` and
+  `disable-library-validation` (`scripts/entitlements/`). Check a build as a download would be: a quarantined copy
+  (`xattr -w com.apple.quarantine "0081;<hex time>;Safari;"`) through `spctl -a -t open --context
+  context:primary-signature` for the DMG and `spctl -a -t exec` for the app, both "Notarized Developer ID". A worktree
+  whose `brain/node_modules` is a link once packed the link (codesign: "invalid destination for symbolic link in
+  bundle"); `bundle.sh` copies its contents now.
+  A release is bundled from the main checkout's own `brain/node_modules`: after a merge that moves the engine run
+  `npm ci` in `brain/` before `scripts/dmg.sh`. 0.1.25's first image (2026-11-28) carried pi 1.5.2 under 1.7 code,
+  notarized fine, and its brain stopped five times at start; only the stranger's-Mac run showed it.
+- Releases are built on GitHub since 0.1.26 (2026-11-28): the public repository `manuelcecchetto/spaces` holds only
+  the clean lineage (local branch `public`: each release is one `git commit-tree` of branch `open-source`'s tree on
+  top of it, never main's history), and its `.github/workflows/release.yml` builds a tag `v<version>` for the Mac
+  (signed and notarized from repository secrets, `SPACES_NOTARY_KEY*` in `scripts/dmg.sh`), Windows and Linux into a
+  draft release. Then by hand: publish the draft (the REST API by release id; `gh release edit` does not find a
+  draft by tag), `scripts/release-manifest.py` with the DMG downloaded from the release, `_redirects` and `BUILD`,
+  and the site deploy. R2 is no longer used. A just-published asset can answer 404 for some minutes: read it back
+  before deploying the site. The phone is `UPLOAD=1 sh scripts/ipa.sh` from this Mac.
+- The disk image's window (2026-11-27): `scripts/dmg.sh` packs the app with dmgbuild (1.6.5, in a virtual environment
+  of its own under `target/dmg-tools`, made on the first run) from `scripts/dmg_settings.py`, which writes Finder's
+  `.DS_Store` itself, so no Finder is scripted. The picture (`assets/dmg/`, drawn by `scripts/dmg_art.py`, committed)
+  is the icon's pavement from above with a painted ring round Applications; sizes and spots are
+  `scripts/dmg_layout.py`. Three things cost a round each: the window's size includes the 32-point title bar while
+  icons and picture are measured from under it; a Finder with the path and status bars on (the owner's) takes 56
+  points off the bottom, so nothing that matters is in the last 56 and the picture runs 40 past the window; and Finder
+  writes the icons' names black on a light Mac and white on a dark one, so the ground is a mid grey both read on, not
+  the icon's near-black. Seen mounted on a dark Mac with both bars on; not seen on a light one, and the signed,
+  notarized run of the whole script was not made. dmgbuild still calls `hdiutil`, which macOS 27 warns about.
+- The icon is drawn in code by `scripts/icon.py` (Pillow only, no generated image): a white circle painted on a
+  city pavement, a space marked out on the ground. The pavement is drawn flat from above and then seen through a
+  camera (`DISTANCE`, `ELEVATION`, `TURN`), so the ring is a true circle in perspective; the tile has the bright
+  rim of an iOS icon (`rim`). One run writes `assets/icon.png`, `assets/icon.icns`, and the tile alone for the
+  app's home (`seed/assets/spaces.png`) and the landing page (`site/app-icon.png`). `src/dock.rs` shows `icon.png`
+  in the Dock when the app runs from `target/`.

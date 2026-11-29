@@ -7,7 +7,7 @@ import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Button, Popover } from "gpui-base";
 import { ShimmerText, Spinner } from "gpui-component";
 import { arrived, enter, motion } from "./motion.js";
-import { depth, frame, radius, shape, space, tone, type } from "./theme.js";
+import { depth, dim, frame, radius, shade, shape, space, tone, type } from "./theme.js";
 import { back } from "./lib/bus.js";
 import { agent, files, updates } from "./lib/brain.js";
 import { ago } from "./lib/format.js";
@@ -29,7 +29,7 @@ export { motion };
  * give it to your own with `.active(pressed)`.
  * @param {import("gpui-kit").NativeElement} style
  */
-export const pressed = (style) => style.opacity(0.62);
+export const pressed = (style) => style.opacity(dim.pressed);
 
 /**
  * Makes a surface laid over something else take the pointer: a press or a scroll on it ends there. GPUI hands both
@@ -477,8 +477,8 @@ export const dialogButton = ({ colors, shadows }, { id, label, glyph, kind = "qu
     .when(kind === "main", (el) => el.bg(colors.accent).text_color(colors.onAccent).shadow(shadows.action))
     .when(kind === "danger", (el) => el.bg(colors.bad).text_color(colors.onAccent))
     .when(kind === "quiet", (el) => el.bg(colors.raised).text_color(colors.fg))
-    .when(disabled, (el) => el.opacity(0.45))
-    .when(!disabled, (el) => el.cursor_pointer().hover((style) => style.opacity(0.88)).active(pressed).on_click(onClick))
+    .when(disabled, (el) => el.opacity(dim.disabled))
+    .when(!disabled, (el) => el.cursor_pointer().hover((style) => style.opacity(dim.hover)).active(pressed).on_click(onClick))
     .when(Boolean(glyph), (el) => el.child(icon(glyph ?? "", 14)))
     .child(label);
 
@@ -527,21 +527,18 @@ export const margin = () => (narrow() ? space.md : space.xl);
  * On a phone the menu button floats in the sheet's top-left corner (main.js): its box, and its inset from the sheet's
  * top and left edges. A page's title stands on the same line, beside it, so no band above the sheet holds it.
  */
-export const MENU_BUTTON = { box: 44, inset: 6, mark: 24 };
+export const MENU_BUTTON = { box: 36, inset: 8, mark: 18 };
 /**
- * The paper under a button that floats over a phone's sheet (the menu button, the closed notch): the glass colours
- * are laid over the blurred window, and over a page's text they let it show through. Give it its size and position,
- * and the button inside it `colors.glass`. @param {number} box @param {Context} cx
+ * The disc under a button that floats over a phone's sheet (the menu button, the closed notch): the sheet's own
+ * colour, so a page's text never shows through it, with no outline and no shadow. Give it its size and position,
+ * and the button inside it `colors.raised`, the light wash that makes it a soft disc. @param {number} box @param {Context} cx
  */
 export const afloat = (box, cx) =>
   div()
     .flex_none()
     .size(box)
     .rounded_full()
-    .border(1)
-    .border_color(tone(cx).line)
-    .bg(cx.theme().is_dark ? "#000000" : "#ffffff")
-    .shadow(depth(cx).glass);
+    .bg(tone(cx).pane);
 /** How far a page's first line moves right on a phone to clear the menu button. */
 const LEAD = phone() === null ? 0 : MENU_BUTTON.inset + MENU_BUTTON.box + space.xs - MARGIN;
 
@@ -805,7 +802,7 @@ export const setting = ({ title, words, control, below, leading }, cx) =>
             .gap(2)
             .child(div().text_size(type.body).text_color(tone(cx).fg).child(title))
             .when(Boolean(words), (el) =>
-              el.child(div().text_size(type.small).line_height(1.45).text_color(tone(cx).muted).child(words ?? "")),
+              el.child(div().text_size(type.small).line_height(1.4).text_color(tone(cx).muted).child(words ?? "")),
             ),
         )
         .when(Boolean(control), (el) => el.child(h_flex().flex_none().items_center().gap(space.sm).child(control ?? div()))),
@@ -897,10 +894,10 @@ export const attachments = (files, colors, options) => {
                 .justify_center()
                 .size(16)
                 .rounded_full()
-                .bg(file.image && file.tile ? "#000000a6" : colors.raised)
-                .text_color(file.image && file.tile ? "#ffffff" : colors.muted)
+                .bg(file.image && file.tile ? shade.fill : colors.raised)
+                .text_color(file.image && file.tile ? shade.ink : colors.muted)
                 .cursor_pointer()
-                .hover((style) => style.text_color(file.image && file.tile ? "#ffffff" : colors.fg))
+                .hover((style) => style.text_color(file.image && file.tile ? shade.ink : colors.fg))
                 .on_click((_event, cx) => options?.onRemove?.(index, cx))
                 .child(icon("x", 10)),
             ),

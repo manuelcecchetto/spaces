@@ -13,7 +13,7 @@ import { follow } from "./lib/brain.js";
 import { loadPele } from "./diagram.js";
 import { loadMath } from "./math.js";
 import { hold } from "./motion.js";
-import { tone, type, wear } from "./theme.js";
+import { paper, tone, type, wear } from "./theme.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 
@@ -66,15 +66,15 @@ export default class Look extends View {
     // The sheet is a little see-through, over the window's glass. Here nothing is under it, and alone it is drawn
     // over black: a light sheet comes out as grey as a card, and the cards on it disappear. So it lies on paper of
     // its own, white or black, which is what the glass under it reads as.
-    const paper = cx.theme().is_dark ? "#000000" : "#ffffff";
+    const under = paper(cx);
     if (this.fill !== undefined && this.view !== undefined)
       return div()
         .w_full()
-        .bg(paper)
+        .bg(under)
         .child(v_flex().w_full().h(this.fill).bg(colors.pane).relative().child(div().absolute().top(8).left_0().right_0().bottom_0().child(this.view)));
     return div()
       .w_full()
-      .bg(paper)
+      .bg(under)
       .child(
         v_flex()
           .w_full()

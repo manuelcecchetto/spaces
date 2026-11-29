@@ -19,10 +19,10 @@ import { pathToFileURL } from "node:url";
 import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import type { Context } from "@earendil-works/chord/context";
 import type { Models, ProviderResponse } from "@earendil-works/pi-ai";
-import { AgentDoc, type AgentChange, AssistantEntry, CompactionTask, configure, type ConversationId, defineExtension, defineTask, defineTool, type Extension, GenerationTask, type Harness, hook, hookTask, type JsonObject, type PromptSection, ProviderDoc, type Registry, section, SubmissionSettled, type TaskId, type ToolExecutionApi, type ToolExecutionResult, type ToolPark, type ToolRegistration, ToolTask, type Wrap } from "@earendil-works/pi-durable";
+import { AgentDoc, type AgentChange, AssistantEntry, CompactionEntry, CompactionTask, configure, type ConversationId, defineExtension, defineTask, defineTool, type Extension, GenerationTask, type Harness, hook, hookTask, type JsonObject, type PromptSection, ProviderDoc, type Registry, section, SubmissionSettled, type TaskId, type ToolExecutionApi, type ToolExecutionResult, type ToolPark, type ToolRegistration, ToolTask, type Wrap } from "@earendil-works/pi-durable";
 import type { BashExecution } from "@earendil-works/pi-durable/tools";
 import * as schema from "@earendil-works/pi-schema";
-import { FROM_APP, NOTE_CODE } from "./chat.ts";
+import { compactedSize, cut, FROM_APP, NOTE_CODE } from "./chat.ts";
 import { ADDITIONS, HOME, LIVE } from "./home.ts";
 import { device, onlyHere } from "./device.ts";
 import { getSecret } from "./secrets.ts";
@@ -565,6 +565,9 @@ const ranKey = (chat: number) => `ran-${chat}`;
 const childSpaces = new Map<number, string>();
 /** How an addition's child run's agent is made, as `agent.run`'s: set by `startAdditions`. */
 let childAgent: ((ask: ChildRun) => Promise<AgentChange>) | undefined;
+/** What a child run that started is recorded as (the `runs` topic); none: it is not recorded. */
+type ChildStarted = { chat: number; parent: number; space: string | null; title: string; model: string | null; submission: number };
+let childStarted: ((run: ChildStarted) => void) | undefined;
 
 /** The text of an assistant entry's answer, for what a child run said. */
 async function answerText(api: ToolExecutionApi, chat: number, answer: unknown, context: Context): Promise<string> {
@@ -620,6 +623,15 @@ function callNow(api: ToolExecutionApi, context: Context, file = ""): ToolCallNo
 				const handle = await api.conversation(id as ConversationId, context);
 				if (handle === undefined) throw new Error(`the run ${id} is gone`);
 				const submission = await handle.submit({ type: "input", content: ask.prompt, notify: { taskId: api.taskId, key: ranKey(id) } }, context);
+				const model = (change as { model?: { provider: string; modelId: string } }).model;
+				childStarted?.({
+					chat: id,
+					parent: Number(api.conversationId),
+					space: typeof ask.space === "string" ? ask.space : null,
+					title: cut(ask.prompt.trim().split("\n")[0] ?? "", 80),
+					model: model === undefined ? null : `${model.provider}/${model.modelId}`,
+					submission: submission.id as unknown as number,
+				});
 				if (ask.wait === false) return { chat: id };
 				const settled = await submission.wait(context);
 				if (settled.status === "done" && "answer" in settled && settled.answer !== undefined) return { chat: id, text: await answerText(api, id, settled.answer, context) };
@@ -980,11 +992,14 @@ export function startAdditions(
 		workOf: (chat: number) => { cwd: string; instructions: string | null };
 		/** The agent a tool's child run (`call.run`) is made with, as `agent.run` makes one; none: tools cannot start runs. */
 		childAgent?: (ask: ChildRun) => Promise<AgentChange>;
+		/** Told of each child run once it is submitted, to record it. */
+		childStarted?: (run: ChildStarted) => void;
 	} & Acts,
 ): void {
 	registry = into;
 	spaceOf = (chat) => about.spaceOf(chat) ?? childSpaces.get(chat);
 	childAgent = about.childAgent;
+	childStarted = about.childStarted;
 	acts = { move: about.move, goOn: about.goOn };
 	const where = (conversation: unknown): Where => {
 		const chat = Number(conversation);
@@ -1042,11 +1057,19 @@ export function startAdditions(
 						let use: ToolCallDone["context"] = null;
 						try {
 							const page = await api.entries({ order: "descending" }, 40, undefined, context);
-							const reply = page.items.map((entry) => entry.model?.[0]).find((message) => message?.role === "assistant" && (message.usage?.totalTokens ?? 0) > 0);
-							if (reply?.role === "assistant") {
+							// The newest reply with usage, unless a compaction came after it: then the context is the
+							// summary and what it kept, estimated as the window's meter does (`compactedSize` in chat.ts).
+							const at = page.items.findIndex((entry) => entry.model?.[0]?.role === "assistant" && ((entry.model[0] as AssistantMessage).usage?.totalTokens ?? 0) > 0);
+							const reply = at < 0 ? undefined : (page.items[at]?.model?.[0] as AssistantMessage);
+							if (reply !== undefined) {
 								const model = `${reply.provider}/${reply.model}`;
 								const usage = reply.usage;
 								use = { used: usage.input + usage.cacheRead + usage.cacheWrite + usage.output, window: about.windowOf(model) ?? null, model };
+								const compaction = page.items.slice(0, at).find((entry) => CompactionEntry.is(entry));
+								if (compaction !== undefined) {
+									const kept = compaction.head === undefined ? [] : (await api.entries({ minEntryId: compaction.head, maxEntryId: compaction.id, order: "ascending" }, 400, undefined, context)).items;
+									use = { ...use, used: compactedSize([...kept, compaction], compaction) };
+								}
 							}
 						} catch (error) {
 							console.error(`additions, reading the context of chat ${chat}: ${String(error)}`);

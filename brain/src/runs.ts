@@ -19,6 +19,12 @@ export type Run = {
 	/** Its conversation, which `chat.entries`, `chat.watch` and `chat.output` read. */
 	chat: number;
 	space: string | null;
+	/** The conversation that started it (a chat, or another run's), so a window can show it under that one; null for none. */
+	parent: number | null;
+	/** Who started it, as `caller()` says: "host", a device's id, `agent:<chat>`, `addition:<file>`. */
+	by: string | null;
+	/** The start of what it was asked, to name it by when it has no name. */
+	title: string | null;
 	model: string | null;
 	status: RunStatus;
 	startedAt: number;
@@ -80,7 +86,8 @@ export class RunStore {
 	}
 
 	private list(): Json {
-		return this.runs.map(({ submission: _, ...run }) => run) as unknown as Json;
+		// A record from before runs said who started them has no parent.
+		return this.runs.map(({ submission: _, ...run }) => ({ ...run, parent: run.parent ?? null, by: run.by ?? null, title: run.title ?? null })) as unknown as Json;
 	}
 
 	private async save(): Promise<void> {
@@ -92,8 +99,8 @@ export class RunStore {
 	}
 
 	/** Records a run that started, keeping the newest `KEPT`. */
-	async start(run: Omit<Run, "status" | "endedAt" | "usage" | "text" | "error">): Promise<void> {
-		const started: Run = { ...run, status: "running", endedAt: null, usage: null, text: null, error: null };
+	async start(run: Omit<Run, "status" | "endedAt" | "usage" | "text" | "error" | "parent" | "by" | "title"> & Partial<Pick<Run, "parent" | "by" | "title">>): Promise<void> {
+		const started: Run = { parent: null, by: null, title: null, ...run, status: "running", endedAt: null, usage: null, text: null, error: null };
 		this.runs = [...this.runs, started].slice(-KEPT);
 		await this.save();
 	}

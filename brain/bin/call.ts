@@ -17,7 +17,11 @@ socket.on("error", (error) => {
 	console.error(`no brain is listening on ${SOCKET}: ${error.message}`);
 	process.exit(1);
 });
-socket.write(`${JSON.stringify({ id: 1, method, params: JSON.parse(params) })}\n`);
+const sent = JSON.parse(params);
+// From the agent's shell (SPACES_CHAT), a run is started for that conversation, which the window shows it under.
+const asker = Number(process.env.SPACES_CHAT);
+if (method === "agent.run" && sent.parent === undefined && Number.isSafeInteger(asker)) sent.parent = asker;
+socket.write(`${JSON.stringify({ id: 1, method, params: sent })}\n`);
 createInterface({ input: socket }).once("line", (line) => {
 	const answer = JSON.parse(line) as { result?: unknown; error?: string };
 	if (answer.error !== undefined) console.error(answer.error);

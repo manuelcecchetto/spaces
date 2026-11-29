@@ -58,8 +58,8 @@ const code = (rows) => {
     .flex_none()
     .p(QUIET * module)
     .rounded(radius.card)
-    .bg("#ffffff")
-    .child(window.paint_path(path.build(), "#000000").size(side));
+    .bg("#ffffff") // fixed colour: a code is read black on white, whatever the look
+    .child(window.paint_path(path.build(), "#000000").size(side)); // fixed colour
 };
 
 export default class PhoneSettings extends View {

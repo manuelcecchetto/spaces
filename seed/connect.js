@@ -13,7 +13,7 @@ import { follow, providers } from "./lib/brain.js";
 import { emit } from "./lib/bus.js";
 import { picker, pickerState } from "./parts.js";
 import { depth, mono, radius, space, tone, type } from "./theme.js";
-import { button, icon, pill, rule, setting } from "./ui.js";
+import { button, icon, pill, pressed, rule, setting } from "./ui.js";
 import { providerMark } from "./marks.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
@@ -245,7 +245,7 @@ export default class Connect extends View {
         .when(provider.connected, (el) => el.shadow([{ spread: 1, color: colors.ok }, ...shadows.card]))
         .child(div().size(28).text_color(colors.fg).child(logo(one.logo, 28)))
         .child(div().pt(space.xs).text_size(15).font_medium().text_color(colors.fg).child(one.title))
-        .child(div().min_h(36).text_size(type.small).line_height(1.45).text_color(colors.muted).child(words))
+        .child(div().min_h(36).text_size(type.small).line_height(1.4).text_color(colors.muted).child(words))
         .child(h_flex().pt(space.xs).child(actions));
     };
     const tiles = FEATURED.map(tile).filter((one) => one !== null);
@@ -275,7 +275,7 @@ export default class Connect extends View {
         .text_color(colors.fg)
         .cursor_pointer()
         .hover((style) => style.bg(colors.menu))
-        .active((style) => style.opacity(0.62))
+        .active(pressed)
         .on_click((_event, cx) => (choose(one.id), cx.notify()))
         .child(logo(one.logo, 16))
         .child(one.title)

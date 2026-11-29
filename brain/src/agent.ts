@@ -9,9 +9,9 @@ import { createBashTool, createEditTool, createReadTool, createWriteTool } from 
 import { fitImages, lazyProcessor } from "./fit-images.ts";
 import { contextGc } from "./context-gc.ts";
 import { claudeCwd } from "./claude-cwd.ts";
-import { arr, bool, num, obj, opt, str, unknown } from "@earendil-works/pi-schema";
+import { arr, bool, num, obj, opt, str, union, unknown } from "@earendil-works/pi-schema";
 import { additionsReport, shellPrepare } from "./additions.ts";
-import { Answer } from "./calls.ts";
+import { Answer, type Asked, type Choice } from "./calls.ts";
 import { afterLoad, announcePublished, behindOriginal, errorsSince, listPages, listPlaced, listSpaces, PublishError, publish, SEED, unpublished } from "./app.ts";
 import { expand, tilde } from "./hints.ts";
 import { addData, getData, listKeys, setData } from "./data.ts";
@@ -159,7 +159,7 @@ export type AgentHost = {
 	 * Shows a question whose call is parked in `task` (`ask_question` without a secret), until `unpark`: its answer is
 	 * delivered to the call, so it waits through a restart of the brain. Without these, every question waits in memory.
 	 */
-	readonly park?: (chat: number, question: { id: string; task: number; question: string; options: readonly string[] }) => void;
+	readonly park?: (chat: number, question: Asked) => void;
 	readonly unpark?: (chat: number, id: string) => void;
 	/** The guide the runtime generated for writing scripts. */
 	readonly guide: string;
@@ -343,17 +343,24 @@ export function createAgentRegistry(host: AgentHost) {
 	 * holding one: the card then showed one button reading `["A", "B", "C"]` (2026-11-24), and a press on it answered
 	 * all three. Such text is read as the list it is.
 	 */
-	const answers = (options: unknown): string[] => {
-		const list = typeof options === "string" ? [options] : Array.isArray(options) ? options : [];
+	const answers = (options: unknown): Choice[] => {
+		const list: unknown[] = typeof options === "string" ? [options] : Array.isArray(options) ? options : [];
+		// An answer is its words, or a record with a `label`: whatever else the record holds goes to the card as it is.
+		const choice = (one: unknown): Choice[] =>
+			typeof one === "string"
+				? [{ label: one }]
+				: typeof one === "object" && one !== null && !Array.isArray(one) && typeof (one as { label?: unknown }).label === "string" && (one as { label: string }).label.trim() !== ""
+					? [one as Choice]
+					: [];
 		return list.flatMap((one) => {
-			if (typeof one !== "string") return [];
+			if (typeof one !== "string") return choice(one);
 			const trimmed = one.trim();
-			if (!trimmed.startsWith("[")) return [one];
+			if (!trimmed.startsWith("[")) return choice(one);
 			try {
 				const parsed: unknown = JSON.parse(trimmed);
-				return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [one];
+				return Array.isArray(parsed) ? parsed.flatMap(choice) : choice(one);
 			} catch {
-				return [one];
+				return choice(one);
 			}
 		});
 	};
@@ -367,7 +374,23 @@ export function createAgentRegistry(host: AgentHost) {
 			"not for permission to do what was asked.",
 		parameters: obj({
 			question: str({ description: "The question, in one or two sentences" }),
-			options: opt(arr(str(), { description: "Short answers to pick from" })),
+			options: opt(
+				arr(
+					union([
+						str(),
+						obj(
+							{
+								label: str({ description: "The answer, in a few words: what you are told when it is picked" }),
+								words: opt(str({ description: "One line under it, when the label alone does not say what picking it means" })),
+								image: opt(str({ description: "A picture of it: the full path of an image file on this computer" })),
+							},
+							{ open: true },
+						),
+					]),
+					{ description: "Short answers to pick from: each a few words, or a record when it needs a line of explanation or a picture" },
+				),
+			),
+			extra: opt(obj({}, { open: true, description: "More for the card that shows the question, handed to it as it is" })),
 			secret: opt(
 				str({
 					description:
@@ -393,9 +416,12 @@ export function createAgentRegistry(host: AgentHost) {
 					}
 					// Kept with the call, so a rerun after a restart shows the same question, not a new one.
 					const id = await api.memo("question.id", randomBytes(12).toString("hex"), context);
-					const options = answers(args.options);
-					host.park(chat, { id, task: Number(api.taskId), question: args.question, options });
-					return { kind: "sleep", signals: [Answer.key("answer")], checkpoint: { id, question: args.question, options } };
+					// When it was asked is kept too: what counts down from it shows the same time after a restart.
+					const at = await api.memo("question.at", Date.now(), context);
+					const choices = answers(args.options);
+					const extra = (args.extra ?? null) as Json;
+					host.park(chat, { id, task: Number(api.taskId), question: args.question, choices, extra, at });
+					return { kind: "sleep", signals: [Answer.key("answer")], checkpoint: { id, question: args.question, choices, extra, at } as never };
 				}
 				if (args.secret !== undefined) {
 					checkSecretName(args.secret);
@@ -405,7 +431,7 @@ export function createAgentRegistry(host: AgentHost) {
 							`\`export const secrets\` reads it with \`secret("${args.secret}")\`.`,
 					);
 				}
-				return text(await host.ask(api.conversationId as number, args.question, answers(args.options)));
+				return text(await host.ask(api.conversationId as number, args.question, answers(args.options).map((one) => one.label)));
 			} catch (error) {
 				return failure(`No answer: ${error instanceof Error ? error.message : String(error)}`);
 			}
@@ -567,11 +593,12 @@ export function createAgentRegistry(host: AgentHost) {
 	// One image processor for `read` and every other tool's pictures (`fit-images.ts`), loaded at the first image.
 	const images = lazyProcessor();
 	// Pi Durable's coding tools, as `createCodingTools` makes them, with `bash` asking the additions before each command
-	// (`brain.shell`: a prefix, variables of its environment); without one it runs as before.
+	// (`brain.shell`: a prefix, variables of its environment); without one it runs as before. A command is told which
+	// conversation it works for (SPACES_CHAT), so a run it starts with `bin/call.ts` is recorded under that one.
 	registry.install(
 		defineExtension({
 			name: "coding-tools",
-			tools: [createReadTool({ images }), createWriteTool(), createEditTool(), createBashTool({ prepare: (execution, api) => shellPrepare(execution, Number(api.conversationId)) })],
+			tools: [createReadTool({ images }), createWriteTool(), createEditTool(), createBashTool({ prepare: (execution, api) => ((execution.env.SPACES_CHAT = String(api.conversationId)), shellPrepare(execution, Number(api.conversationId))) })],
 		}),
 	);
 	registry.install(app());

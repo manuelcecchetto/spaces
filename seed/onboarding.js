@@ -31,7 +31,7 @@ import Connect from "./connect.js";
 import { follow, settings } from "./lib/brain.js";
 import { emit } from "./lib/bus.js";
 import { calm, enter, motion, restage } from "./motion.js";
-import { between, compose, depth, frame, radius, space, tone, type, wear, wearComposed, wornNow } from "./theme.js";
+import { between, clear, compose, depth, frame, radius, space, tone, type, wear, wearComposed, wornNow } from "./theme.js";
 import { button, icon, navLabel, navRow, shortcut } from "./ui.js";
 import { ShimmerText } from "gpui-component";
 import { SIDE } from "./layout.js";
@@ -310,7 +310,7 @@ export default class Onboarding extends View {
           .gap(8)
           .items_center()
           .justify_center()
-          .rounded_b(12)
+          .rounded_b(radius.box)
           .bg(colors.window)
           .text_size(type.small)
           .text_color(colors.muted)
@@ -424,7 +424,7 @@ export default class Onboarding extends View {
             .when(!lit, (el) => el.hover((style) => style.text_color(colors.muted)))
             .on_click((_event, cx) => this.pick(index, cx))
             .child(SCENES[index].persona)
-            .child(div().h(3).w_full().rounded_full().bg(lit ? colors.accent : "#00000000")),
+            .child(div().h(3).w_full().rounded_full().bg(lit ? colors.accent : clear)),
         )
         .when(after !== "", (el) => el.child(div().child(after)));
     };

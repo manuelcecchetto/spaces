@@ -31,7 +31,7 @@ import { h_flex, v_flex, Button, Input, Popover } from "gpui-base";
 import { go } from "./lib/bus.js";
 import { day, dayName, number, shiftDay } from "./lib/format.js";
 import { arrived, count, enter, motion, tween } from "./motion.js";
-import { depth, mono, radius, sans, shape, space, tone, type } from "./theme.js";
+import { depth, dim, mono, radius, sans, shape, space, tone, type } from "./theme.js";
 import { icon, iconButton, margin, menu, menuItem, menuLabel, narrow, pressed, sheetWidth } from "./ui.js";
 import { phone } from "host";
 
@@ -137,7 +137,7 @@ export const stat = ({ value: given, unit, label, hint, color, size = type.stat,
       h_flex()
         .items_baseline()
         .gap(6)
-        .child(numeric(div().text_size(size === type.stat ? shape.figure : size).font_weight(shape.weight).line_height(1.15).text_color(color ?? colors.fg).child(String(value))))
+        .child(numeric(div().text_size(size === type.stat ? shape.figure : size).font_weight(shape.weight).line_height(1.2).text_color(color ?? colors.fg).child(String(value))))
         .when(Boolean(unit), (el) => el.child(div().text_size(type.ui).text_color(colors.muted).child(unit ?? ""))),
     )
     .when(Boolean(hint), (el) => el.child(div().text_size(type.small).text_color(colors.muted).child(hint ?? "")));
@@ -161,7 +161,7 @@ export const tiles = (items, cx) => {
           .gap(2)
           .px(10)
           .py(8)
-          .rounded(10)
+          .rounded(radius.control)
           .bg(colors.wash)
           .child(div().truncate().text_size(type.body).text_color(item.color ?? colors.fg).child(String(item.value)))
           .child(div().truncate().text_size(type.small).text_color(colors.muted).child(item.label)),
@@ -217,7 +217,7 @@ export const delta = (now, before, cx, options) => {
 
 /** @param {string} words @param {string} ink @param {string} fill */
 const badge = (words, ink, fill) =>
-  div().flex_none().px(6).py(1).rounded(6).bg(fill).text_size(type.small).font_medium().text_color(ink).child(words);
+  div().flex_none().px(6).py(1).rounded(radius.small).bg(fill).text_size(type.small).font_medium().text_color(ink).child(words);
 
 /**
  * The figures a space is about, in one strip across the top: each a tile with its value, a `delta` against the
@@ -448,7 +448,7 @@ export const steps = (list, cx, options) => {
   const words = (/** @type {number} */ index) =>
     div()
       .text_size(index === at ? type.ui : type.small)
-      .line_height(1.35)
+      .line_height(1.4)
       .when(index === at, (el) => el.font_medium())
       .text_color(index === at ? colors.fg : list[index].done ? colors.muted : colors.faint)
       .child(list[index].title);
@@ -618,14 +618,14 @@ export const bars = (rows, cx, options) => {
  */
 export const thumb = ({ src, glyph, color, size = 28 }, cx) =>
   src
-    ? image(src).flex_none().size(size).rounded(8).object_fit("cover")
+    ? image(src).flex_none().size(size).rounded(radius.control).object_fit("cover")
     : div()
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
         .size(size)
-        .rounded(8)
+        .rounded(radius.control)
         .bg(tone(cx).raised)
         .text_color(color ?? tone(cx).muted)
         .child(icon(glyph ?? "circle", Math.round(size * 0.44)));
@@ -770,11 +770,11 @@ export const check = (id, done, onToggle, cx) => {
     .relative()
     .flex_none()
     .size(side)
-    .rounded(7)
+    .rounded(radius.small)
     .cursor_pointer()
     .active(pressed)
     .on_click(onToggle)
-    .child(div().absolute().top_0().left_0().size(side).rounded(5).border(1).border_color(colors.lineStrong))
+    .child(div().absolute().top_0().left_0().size(side).rounded(radius.small).border(1).border_color(colors.lineStrong))
     .child(
       // The fill: nothing in the middle of the box, or all of it.
       div()
@@ -784,7 +784,7 @@ export const check = (id, done, onToggle, cx) => {
         .items_center()
         .justify_center()
         .overflow_hidden()
-        .rounded(5)
+        .rounded(radius.small)
         .bg(colors.accent)
         .text_color(colors.onAccent)
         .left(done ? 0 : side / 2)
@@ -821,7 +821,7 @@ export const addRow = (state, cx, options) => {
         .items_center()
         .justify_center()
         .size(28)
-        .rounded(8)
+        .rounded(radius.control)
         .border(1)
         .border_dashed()
         .border_color(colors.lineStrong)
@@ -854,8 +854,8 @@ export const action = ({ id, label, glyph, kind = "quiet", disabled = false, onC
     .border_color(kind === "ink" ? colors.accent : colors.lineStrong)
     .bg(kind === "ink" ? colors.accent : colors.raised)
     .text_color(kind === "ink" ? colors.onAccent : colors.fg)
-    .when(disabled, (el) => el.opacity(0.5))
-    .when(!disabled, (el) => el.cursor_pointer().hover((style) => style.opacity(0.86)).active(pressed).on_click(onClick))
+    .when(disabled, (el) => el.opacity(dim.disabled))
+    .when(!disabled, (el) => el.cursor_pointer().hover((style) => style.opacity(dim.hover)).active(pressed).on_click(onClick))
     .when(Boolean(glyph), (el) => el.child(icon(glyph ?? "", 14)))
     .child(label);
 };
@@ -896,7 +896,7 @@ export const segmented = (id, options, chosen, onChoose, cx) => {
           .left(2 + left)
           .w(widths[at] ?? 0)
           .h(26)
-          .rounded(6)
+          .rounded(radius.small)
           .bg(colors.raised)
           .spring("left", motion.land),
       ),
@@ -911,7 +911,7 @@ export const segmented = (id, options, chosen, onChoose, cx) => {
           .gap(6)
           .w(widths[index])
           .h_full()
-          .rounded(6)
+          .rounded(radius.small)
           .text_size(type.ui)
           .cursor_pointer()
           .when(option.id === chosen, (el) => el.text_color(colors.fg))
@@ -952,7 +952,7 @@ export const stepper = (id, value, onChange, cx, options) => {
       .border_color(colors.lineStrong)
       .bg(colors.raised)
       .text_color(colors.fg)
-      .when(spent, (el) => el.opacity(0.4))
+      .when(spent, (el) => el.opacity(dim.disabled))
       .when(!spent, (el) => el.cursor_pointer().active(pressed).on_click((_event, cx) => onChange(next, cx)))
       .child(icon(glyph, 15));
   };
@@ -967,7 +967,7 @@ export const stepper = (id, value, onChange, cx, options) => {
         .justify_center()
         .items_baseline()
         .gap(space.xs)
-        .child(div().text_size(22).text_color(colors.fg).child(value.toFixed(decimals)))
+        .child(div().text_size(type.title).text_color(colors.fg).child(value.toFixed(decimals)))
         .when(Boolean(options?.unit), (el) => el.child(div().text_size(type.small).text_color(colors.muted).child(options?.unit ?? ""))),
     )
     .child(nudge("plus", step));

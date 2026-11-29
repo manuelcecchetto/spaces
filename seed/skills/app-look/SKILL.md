@@ -26,9 +26,13 @@ Then write down, in a few lines, what makes the look recognisable, and keep it f
 ## 2. Values first: `theme.js`
 
 Change `dark` and `light` (both; a look that is only dark, such as a terminal, still gives light a fitting
-version), `depth` (shadows: none for a flat look), `type`, `radius`, `space`, `sans` and `mono`, and `shape` (how the
+version), `depth` (shadows: none for a flat look), `type`, `radius`, `space`, `dim`, `sans` and `mono`, and `shape` (how the
 parts of a space are drawn: `card` "fill", "outline" or "none", `label` "caps", `numbers` "mono", `row`, `bar`,
 `track`). Many devices are a value here; set every one that applies before touching a component.
+
+A colour or a family the look needs and the theme lacks gets a name here (`dark.ruleInk`, a second family beside
+`sans`), and the components read it: `checks.json` refuses one written in a component, so that the next change of
+look finds it. Add to the theme freely; the rules never say which values a look may have.
 
 ## 3. Then the places, in this order
 

@@ -1,19 +1,23 @@
 # Builds usespaces.app into site/dist: python3 site/build.py [--live]
 #
-# Six pages, a 404, and what search engines and language models read beside them (sitemap.xml, robots.txt, llms.txt,
-# llms-full.txt, JSON-LD in each page). The words are in words.py, the drawings in draw.py, the look in style.css and
-# the little motion in site.js. static/ is copied as it is: the icons scripts/icon.py draws, the share picture og.py
-# draws, and Cloudflare's _headers.
+# The site is made of parts (parts/<name>.py, each with its words in tables at its top, its drawings, its .css and
+# its .js): front (the nav, the hero, the AI accounts, the last call, the foot), product (what a space can be,
+# examples, how it works), devices (other devices and shared Spaces), download (every system, what is new) and trust
+# (your data, open source, the questions). A part gives sections of the first page (HOME) and pages (PAGES); this file
+# orders them, wraps each page, and writes what search engines and language models read beside them (sitemap.xml,
+# robots.txt, llms.txt, llms-full.txt, JSON-LD in each page). style.css is the look every part shares, draw.py the
+# pavement, the icons and the examples' tiles, personas.py the hero's ten windows. static/ is copied as it is: the
+# icons scripts/icon.py draws, the share picture og.py draws, Cloudflare's _headers and _redirects.
 #
 # Without --live the build is a draft: every page says noindex and robots.txt turns crawlers away. A build is checked
 # before it is kept (see check()): a title or description too long for a result page, a link to a page that does not
 # exist, or anything loaded from another site stops it.
 import datetime, hashlib, html, json, os, re, shutil, sys
+from html.parser import HTMLParser
 
 import draw
-import personas
 import words as W
-from draw import ic, logo
+from parts import kit, front, product, devices, download, trust
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "dist")
@@ -52,25 +56,28 @@ def attr(text):
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# What every page has: the head, the bar at the top, the last call, the foot.
+# The first page's sections, top to bottom, each from the part that owns it; and which parts' styles a page needs.
+
+PARTS = {"front": front, "product": product, "devices": devices, "download": download, "trust": trust}
+HOME_ORDER = [("front", "hero"), ("front", "ai"), ("product", "does"), ("product", "examples"), ("product", "how"),
+              ("devices", "devices"), ("download", "platforms"), ("trust", "yours"), ("trust", "questions")]
+# trust's questions page shows what the other parts draw nothing of; a part's page needs front (the frame) and itself.
+
 
 def schema_software():
-    data = {
-        "@context": "https://schema.org", "@type": "SoftwareApplication", "name": W.NAME, "alternateName": "Spaces for Mac",
-        "url": W.SITE + "/", "description": plain(W.HOME["description"]), "slogan": W.TAGLINE,
-        "applicationCategory": "ProductivityApplication", "operatingSystem": "macOS 13.5 or later", "processorRequirements": "Apple silicon",
-        "image": W.SITE + "/og.jpg",
-        "featureList": [plain(title) for _, title, _ in W.DOES["cards"]],
+    return {
+        "@context": "https://schema.org", "@type": "SoftwareApplication", "name": W.NAME,
+        "url": W.SITE + "/", "description": plain(front.META["description"]), "slogan": W.TAGLINE,
+        "applicationCategory": "ProductivityApplication",
+        "operatingSystem": "macOS 13.5 or later (Apple silicon), Windows 10 or 11 (64-bit), Linux (x86_64)",
+        "image": W.SITE + "/og.jpg", "license": "https://www.apache.org/licenses/LICENSE-2.0",
+        "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+        "softwareVersion": kit.BUILD["version"], "downloadUrl": W.SITE + "/download/", "datePublished": kit.BUILD["date"],
     }
-    if W.BUILD:
-        data["softwareVersion"] = W.BUILD["version"]
-        data["downloadUrl"] = W.SITE + W.BUILD["url"]
-        data["datePublished"] = W.BUILD["date"]
-    return data
 
 
 def schema_site():
-    return {"@context": "https://schema.org", "@type": "WebSite", "name": W.NAME, "url": W.SITE + "/", "description": plain(W.SUMMARY)}
+    return {"@context": "https://schema.org", "@type": "WebSite", "name": W.NAME, "url": W.SITE + "/", "description": plain(front.SUMMARY)}
 
 
 def schema_trail(path, name):
@@ -84,63 +91,17 @@ def schema_questions(items):
         {"@type": "Question", "name": plain(q), "acceptedAnswer": {"@type": "Answer", "text": plain(a)}} for q, a in items]}
 
 
-def nav(here):
-    links = "".join(f'<a href="{href}"{" aria-current=\"page\"" if href == here else ""}>{label}</a>' for href, label in W.NAV)
-    return f'''<header class="nav">
-  <a class="brand" href="/"><img class="appicon" src="{ASSET["icon"]}" alt="" width="30" height="30"><span>{W.NAME}</span></a>
-  <nav class="links" aria-label="Main">{links}</nav>
-  <a class="btn light small" href="/download/">{ic("download", 14)}Download</a>
-  <details class="menu"><summary aria-label="Menu">{ic("menu", 18)}</summary><nav aria-label="Main, on a small screen">{links}</nav></details>
-</header>'''
-
-
-def call():
-    """The last call of a page: the circle alone, the call standing in it."""
-    return f'''<section class="get" id="get">
-  <div class="get-in" data-reveal>
-    {draw.ground("call-ground", **draw.CALL_GROUND)}
-    <div class="get-copy">
-      <h2 class="title center">{W.FINAL["heading"]}</h2>
-      <p class="sub center">{W.FINAL["sub"]}</p>
-      <div class="cta"><a class="btn light" href="/download/">{ic("download", 15)}{W.DOWNLOAD}</a></div>
-      <p class="fine">{W.FINAL["fine"]}</p>
-    </div>
-  </div>
-</section>'''
-
-
-def foot():
-    columns = "".join(f'<div class="f-col"><b>{title}</b>{"".join(f"""<a href="{href}">{label}</a>""" for href, label in links)}</div>'
-                      for title, links in W.FOOT["columns"])
-    note = W.FOOT["note"] if LIVE else f'{W.FOOT["draft"]} {W.FOOT["note"]}'
-    return f'''<footer class="foot">
-  <div class="f-brand"><a class="brand" href="/"><img class="appicon" src="{ASSET["icon"]}" alt="" width="26" height="26" loading="lazy"><span>{W.NAME}</span></a><p>{W.FOOT["line"]}</p></div>
-  {columns}
-  <p class="f-note">{note}</p>
-</footer>'''
-
-
-def top(heading, lede, extra=""):
-    """The dark tile a page other than the first opens with: its heading on the pavement, the circle's far side below."""
-    return f'''<section class="hero page">
-  {draw.ground("page-ground", **draw.PAGE_GROUND)}
-  <div class="page-head"><h1 class="rise">{heading}</h1><p class="rise">{lede}</p>{extra}</div>
-</section>'''
-
-
-def more(link):
-    label, href = link
-    return f'<a class="more" href="{href}">{label}{ic("arrow-right", 15)}</a>'
-
-
-def write(path, meta, body, schemas=(), index=True):
-    """One page: `path` is its address ("/", "/examples/"), `meta` its title and description."""
+def write(path, meta, body, schemas=(), index=True, parts=("front",)):
+    """One page: `path` is its address ("/", "/examples/"), `meta` its title and description, `parts` whose styles
+    and scripts it loads."""
     address = W.SITE + path
-    bar, end = nav(path), foot()
+    bar, end = front.nav(path), front.foot(draft=not LIVE)
     sprite = draw.sprite()  # last: by now the body, the bar and the foot have named the icons they draw
     robots = "" if LIVE and index else '<meta name="robots" content="noindex">\n'
     canonical = f'<link rel="canonical" href="{address}">' if index else ""  # the 404 has no address of its own
     data = "".join(f'<script type="application/ld+json">{json.dumps(s, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")}</script>\n' for s in schemas)
+    styles = [ASSET["style"]] + ([ASSET["personas"]] if path == "/" else []) + [CSS[p] for p in parts if p in CSS]
+    scripts = [ASSET["script"]] + [JS[p] for p in parts if p in JS]
     page = f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{html.escape(meta["title"])}</title>
@@ -154,9 +115,9 @@ def write(path, meta, body, schemas=(), index=True):
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="/favicon.ico" sizes="32x32"><link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<link rel="stylesheet" href="{ASSET["style"]}">{f'<link rel="stylesheet" href="{ASSET["personas"]}">' if path == "/" else ""}
+{"".join(f'<link rel="stylesheet" href="{href}">' for href in styles)}
 <script>{FIT}</script>
-<script src="{ASSET["script"]}" defer></script>
+{"".join(f'<script src="{src}" defer></script>' for src in scripts)}
 {data}</head><body>
 {sprite}
 {bar}
@@ -182,167 +143,28 @@ def finish(file, page):
 # The pages.
 
 def home():
-    H, A, D, E, O, Q = W.HERO, W.AI, W.DOES, W.EXAMPLES, W.HOW, W.QUESTIONS
-    return f'''<section class="hero">
-  <div class="hero-copy">
-    <h1 class="rise">{H["headline"]}</h1>
-    <p class="rise">{H["sub"]}</p>
-    <div class="cta rise"><a class="btn light" href="/download/">{W.DOWNLOAD}</a><a class="btn ghost" href="#how">{H["second"]}</a></div>
-    <p class="fine rise">{H["fine"]}</p>
-  </div>
-  <div class="stage" id="stage">
-    <div class="stage-in">
-      {draw.ground("hero-ground", **draw.HERO_GROUND)}
-      {personas.stage_html()}
-    </div>
-  </div>
-</section>
-
-<section class="ai" id="ai">
-  <p>{A["line"]}</p>
-  <ul class="providers">{"".join(f"<li>{logo(mark)}<span>{name}</span></li>" for name, mark in A["providers"])}</ul>
-</section>
-
-<section class="band black" id="does">
-  <div class="wrap">
-    <h2 class="title center" data-reveal>{D["heading"]}</h2>
-    <p class="sub center" data-reveal>{D["sub"]}</p>
-    {draw.showcase(D["cards"], W.WORKS)}
-  </div>
-</section>
-
-<section class="band" id="examples">
-  <div class="wrap">
-    <div class="split-head" data-reveal><h2 class="title">{E["heading"]}</h2><p class="sub">{E["sub"]}</p></div>
-    <div class="tiles">{draw.life_tiles(E["said"])}</div>
-    <p class="after" data-reveal>{more(E["more"])}</p>
-  </div>
-</section>
-
-<section class="band" id="how">
-  <div class="wrap">
-    <div class="split-head" data-reveal><h2 class="title">{O["heading"]}</h2><p class="sub">{O["sub"]}</p></div>
-    <div class="steps">{draw.steps(O)}</div>
-    <p class="after" data-reveal>{more(O["more"])}</p>
-  </div>
-</section>
-
-<section class="band" id="questions">
-  <div class="wrap two">
-    <div data-reveal><h2 class="title">{Q["heading"]}</h2><p class="after left">{more(Q["more"])}</p></div>
-    <div class="qa" data-reveal>{"".join(f'<details{" open" if i == 0 else ""}><summary>{q}{ic("plus", 18)}</summary><p>{a}</p></details>' for i, (q, a) in enumerate(Q["items"]))}</div>
-  </div>
-</section>
-{call()}'''
+    return "\n\n".join(PARTS[part].HOME[section]() for part, section in HOME_ORDER) + "\n" + front.call()
 
 
-def works():
-    P = W.WORKS
-    arts = {
-        "chat": lambda: draw.mini_chat(W.HOW["ask"]),
-        "files": lambda: draw.mini_files(*P["files"]),
-        "build": lambda: draw.mini_build(W.HOW["built"], W.HOW["building"]),
-        "schedule": lambda: draw.mini_schedule(P["schedule"]),
-        "command": lambda: draw.mini_command(*P["command"]),
-        "history": lambda: draw.mini_history(P["history"]),
-        "looks": draw.mini_looks,
-    }
-    chapters = "".join(
-        f'<article class="chapter" data-reveal><div class="ch-text"><span class="num">{i + 1:02d}</span><h2>{heading}</h2>'
-        f'{"".join(f"<p>{p}</p>" for p in paragraphs)}</div><div class="art">{arts[art]()}</div></article>'
-        for i, (heading, paragraphs, art) in enumerate(P["chapters"]))
-    glance = "".join(f"<div><dt>{name}</dt><dd>{fact}</dd></div>" for name, fact in P["glance"])
-    return f'''{top(P["heading"], P["lede"])}
-<section class="band tight"><div class="wrap chapters">{chapters}</div></section>
-<section class="band" id="glance"><div class="wrap two">
-  <h2 class="title small" data-reveal>{P["glance_heading"]}</h2>
-  <dl class="glance" data-reveal>{glance}</dl>
-</div></section>
-{call()}'''
-
-
-def shown():
-    P = W.SHOWN
-    tips = "".join(f'<article class="tip" data-reveal><h3>{title}</h3><p>{why}</p><p class="eg"><span>For example</span>{example}</p></article>'
-                   for title, why, example in P["tips"])
-    return f'''{top(P["heading"], P["lede"])}
-<section class="band" id="work"><div class="wrap">
-  <div class="split-head" data-reveal><h2 class="title small">{P["work"][0]}</h2><p class="sub">{P["work"][1]}</p></div>
-  <div class="tiles">{draw.work_tiles(W.EXAMPLES["said"])}</div>
-</div></section>
-<section class="band" id="life"><div class="wrap">
-  <div class="split-head" data-reveal><h2 class="title small">{P["life"][0]}</h2><p class="sub">{P["life"][1]}</p></div>
-  <div class="tiles">{draw.life_tiles(W.EXAMPLES["said"])}</div>
-</div></section>
-<section class="band" id="first"><div class="wrap">
-  <div class="split-head" data-reveal><h2 class="title small">{P["tips_heading"]}</h2><p class="sub">{P["tips_sub"]}</p></div>
-  <div class="tips">{tips}</div>
-</div></section>
-{call()}'''
-
-
-def privacy():
-    P = W.PRIVACY
-    local = "".join(f"<li><b>{what}</b><span>{how}</span></li>" for what, how in P["local"])
-    head = "".join(f"<th>{h}</th>" for h in P["leaves_head"])
-    rows = "".join("<tr>" + "".join(f'<td data-th="{h}">{cell}</td>' for h, cell in zip(P["leaves_head"], row)) + "</tr>" for row in P["leaves"])
-    paragraphs = lambda items: "".join(f"<p>{p}</p>" for p in items)
-    return f'''{top(P["heading"], P["lede"])}
-<section class="band tight"><div class="wrap rows">
-  <div class="two" id="local"><h2 class="title small" data-reveal>{P["local_heading"]}</h2><ul class="facts" data-reveal>{local}</ul></div>
-  <div class="two" id="leaves"><h2 class="title small" data-reveal>{P["leaves_heading"]}</h2>
-    <div data-reveal><table class="leaves"><thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table><div class="text">{paragraphs(P["leaves_after"])}</div></div></div>
-  <div class="two" id="yours"><h2 class="title small" data-reveal>{P["yours_heading"]}</h2><div class="text" data-reveal>{paragraphs(P["yours"])}</div></div>
-  <div class="two" id="site"><h2 class="title small" data-reveal>{P["site_heading"]}</h2><div class="text" data-reveal>{paragraphs(P["site"])}</div></div>
-</div></section>
-{call()}'''
-
-
-def slug(text):
-    return re.sub(r"[^a-z0-9]+", "-", plain(text).lower()).strip("-")
-
-
-def asked():
-    P = W.ASKED
-    groups = "".join(
-        f'<div class="two" id="{slug(name)}"><h2 class="title small" data-reveal>{name}</h2><div class="answers" data-reveal>'
-        + "".join(f'<article id="{slug(q)}"><h3>{q}</h3><p>{a}</p></article>' for q, a in items) + "</div></div>"
-        for name, items in P["groups"])
-    return f'''{top(P["heading"], P["lede"])}
-<section class="band tight"><div class="wrap rows">{groups}</div></section>
-{call()}'''
-
-
-def get():
-    P = W.GET
-    if W.BUILD:
-        lede = P["lede"].format(**W.BUILD)
-        extra = (f'<div class="cta rise"><a class="btn light" href="{W.BUILD["url"]}">{ic("download", 15)}{W.DOWNLOAD}</a></div>'
-                 f'<p class="fine rise">{P["fine"].format(**W.BUILD)}</p>')
-        if W.BUILD.get("notarized") is False:
-            extra += f'<p class="fine rise">{P["unchecked"]}</p>'
-        if W.BUILD.get("windows"):
-            extra += f'<p class="fine rise">{P["windows"].format(**W.BUILD)}</p>'
-    else:
-        lede = P["wait_lede"]
-        extra = f'<div class="cta rise"><span class="btn off">{P["wait_chip"]}</span></div>'
-    need = "".join(f'<li><b>{what}</b>{f"<span>{detail}</span>" if detail else ""}</li>' for what, detail in P["need"])
-    first = "".join(f'<li><span class="num">{i + 1:02d}</span><div><b>{what}</b><span>{detail}</span></div></li>' for i, (what, detail) in enumerate(P["first"]))
-    early = "" if W.BUILD else f'<p class="early" data-reveal>{P["early"]}</p>'
-    return f'''{top(P["heading"], lede, extra)}
-<section class="band tight"><div class="wrap rows">
-  <div class="two" id="need"><h2 class="title small" data-reveal>{P["need_heading"]}</h2><ul class="facts" data-reveal>{need}</ul></div>
-  <div class="two" id="first"><h2 class="title small" data-reveal>{P["first_heading"]}</h2><ol class="facts numbered" data-reveal>{first}</ol></div>
-  {early}
-</div></section>'''
+def pages():
+    """Every page but the first, in the order the sitemap and llms.txt list them: (part, its record)."""
+    order = ["/how-it-works/", "/examples/", "/devices/", "/download/", "/privacy/", "/open-source/", "/questions/", "/changelog/"]
+    found = {one["path"]: (name, one) for name, part in PARTS.items() for one in getattr(part, "PAGES", [])}
+    return [found[path] for path in order if path in found] + [found[path] for path in found if path not in order]
 
 
 def missing():
-    P = W.MISSING
-    links = "".join(f'<li><a href="{path}"><b>{name}</b><span>{what}</span></a></li>' for path, name, what in W.PAGES)
-    return f'''{top(P["heading"], P["lede"])}
+    links = "".join(f'<li><a href="{one["path"]}"><b>{one["name"]}</b><span>{one["summary"]}</span></a></li>' for _, one in pages())
+    return f'''{kit.top(MISSING["heading"], MISSING["lede"])}
 <section class="band tight"><div class="wrap"><ul class="facts links-list">{links}</ul></div></section>'''
 
+
+MISSING = {
+    "title": "Page not found: Spaces",
+    "description": "There is no page at this address on usespaces.app.",
+    "heading": "Nothing here",
+    "lede": "There is no page at this address. The ones that exist are below.",
+}
 
 # ---------------------------------------------------------------------------------------------------------------------
 # For machines.
@@ -365,22 +187,31 @@ def robots():
             f"User-agent: *\nAllow: /\n\nSitemap: {W.SITE}/sitemap.xml\n")
 
 
+def facts():
+    """What a machine should quote: each part's own, once."""
+    seen, out = set(), []
+    for part in PARTS.values():
+        for what, fact in getattr(part, "FACTS", []):
+            if what not in seen:
+                seen.add(what)
+                out.append((what, fact))
+    return out
+
+
 def llms():
-    facts = "\n".join(f"- {name}: {markdown(fact)}" for name, fact in W.WORKS["glance"][1:])
-    pages = "\n".join(f"- [{name}]({W.SITE}{path}): {what}" for path, name, what in W.PAGES)
-    state = (f"Version {W.BUILD['version']} can be downloaded from {W.SITE}/download/." if W.BUILD
-             else "There is no public build yet, and no price or release date has been announced.")
+    listed = "\n".join(f"- [{one['name']}]({W.SITE}{one['path']}): {one['summary']}" for _, one in pages())
     return f"""# {W.NAME}
 
-> {W.SUMMARY}
+> {plain(front.SUMMARY)}
 
-{state}
+Version {kit.BUILD['version']} ({kit.BUILD['date']}) can be downloaded from {W.SITE}/download/ for Mac, Windows and Linux.
 
-{facts}
+{chr(10).join(f"- {what}: {markdown(fact)}" for what, fact in facts())}
 
 ## Pages
 
-{pages}
+- [Home]({W.SITE}/): what Spaces is, what a space can be, devices, downloads and the first questions.
+{listed}
 
 ## Optional
 
@@ -388,38 +219,102 @@ def llms():
 """
 
 
-def llms_full():
-    out = [f"# {W.NAME}: {W.TAGLINE}", f"> {W.SUMMARY}", f"Source: {W.SITE}/. Written {TODAY}."]
-    out += [f"## {plain(W.DOES['heading'])}", plain(W.DOES["sub"])]
-    out += [f"- **{title}.** {markdown(text)}" for _, title, text in W.DOES["cards"]]
-    out += [f"## {W.WORKS['heading']}", markdown(W.WORKS["lede"])]
-    for heading, paragraphs, _ in W.WORKS["chapters"]:
-        out += [f"### {heading}", *map(markdown, paragraphs)]
-    out += [f"### {W.WORKS['glance_heading']}", "\n".join(f"- {name}: {markdown(fact)}" for name, fact in W.WORKS["glance"])]
-    out += [f"## Examples: {W.SHOWN['heading'].lower()}", markdown(W.SHOWN["lede"]),
-            "Each line is a sentence a person could type into Spaces to get that space.",
-            "\n".join(f"- {name}: “{W.EXAMPLES['said'][key]}”" for name, key in EXAMPLE_NAMES)]
-    out += [f"### {W.SHOWN['tips_heading']}", "\n".join(f"- **{title}.** {why} For example: “{eg}”." for title, why, eg in W.SHOWN["tips"])]
-    P = W.PRIVACY
-    out += [f"## {P['heading']}", markdown(P["lede"]), f"### {P['local_heading']}",
-            "\n".join(f"- {what}: {markdown(how)}" for what, how in P["local"]), f"### {P['leaves_heading']}",
-            "| " + " | ".join(P["leaves_head"]) + " |\n| --- | --- | --- |\n" + "\n".join("| " + " | ".join(map(markdown, row)) + " |" for row in P["leaves"]),
-            *map(markdown, P["leaves_after"]), f"### {P['yours_heading']}", *map(markdown, P["yours"]),
-            f"### {P['site_heading']}", *map(markdown, P["site"])]
-    out += [f"## {W.ASKED['heading']}"]
-    for name, items in W.ASKED["groups"]:
-        out += [f"### {name}"] + [f"**{plain(q)}**\n{markdown(a)}" for q, a in items]
-    G = W.GET
-    out += [f"## Download: {G['heading']}", markdown(G["lede"].format(**W.BUILD) if W.BUILD else G["wait_lede"]),
-            f"### {G['need_heading']}", "\n".join(f"- {what}{': ' + markdown(detail) if detail else ''}" for what, detail in G["need"]),
-            f"### {G['first_heading']}", "\n".join(f"{i + 1}. {what}: {markdown(detail)}" for i, (what, detail) in enumerate(G["first"]))]
+# The wrappers of what is drawn of the product in each part: a window, a phone, a diagram. Their words are a picture's.
+DRAWN = re.compile(r"(?:^| )(?:stage|persona|dv-(?:stage|scene|pic|diagram|mac|pc|phone|winask)|dl-(?:stage|shot|win|phone)"
+                   r"|ts-(?:fig|net|pic|win)|fr-(?:phone|pic|win)|pd-(?:pic|win|stage|art|shot|phone|fig))(?: |$)")
+
+
+class Reader(HTMLParser):
+    """A page's words as Markdown, for llms-full.txt: its headings, paragraphs, lists, tables and answers. What is
+    drawn (a window, a phone, a diagram: anything marked aria-hidden or role="img", and every svg) is left out."""
+    BLOCKS = {"h1": "# ", "h2": "## ", "h3": "### ", "h4": "#### ", "p": "", "li": "- ", "dt": "**", "dd": "", "summary": "**", "td": "", "th": ""}
+    VOID = {"br", "img", "input", "hr", "meta", "link", "use", "path", "rect", "circle", "line", "polyline", "polygon", "ellipse", "stop"}
+
+    def __init__(self):
+        super().__init__()
+        self.out, self.stack, self.hidden, self.text, self.row, self.href = [], [], 0, None, None, []
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag in self.VOID:
+            if tag == "br" and self.text is not None:
+                self.text.append(" ")
+            return
+        off = (self.hidden or a.get("aria-hidden") == "true" or a.get("role") == "img" or tag in ("svg", "script", "style", "figure")
+               or bool(DRAWN.search(a.get("class") or "")))
+        self.stack.append((tag, off))
+        self.hidden += 1 if off else 0
+        if self.hidden:
+            return
+        if tag == "tr":
+            self.row = []
+        if tag in self.BLOCKS and self.text is None:
+            self.text, self.block = [], tag
+        elif self.text is not None:
+            if tag in ("b", "strong") and self.block not in ("dt", "summary", "h1", "h2", "h3", "h4"):
+                self.text.append("**")
+            if tag == "code":
+                self.text.append("`")
+            if tag == "a":
+                self.href.append(a.get("href", ""))
+                self.text.append("[")
+
+    def handle_endtag(self, tag):
+        if tag in self.VOID or not self.stack:
+            return
+        while self.stack:
+            open_, off = self.stack.pop()
+            self.hidden -= 1 if off else 0
+            if open_ == tag:
+                break
+        if self.hidden or off:
+            return
+        if self.text is not None and tag != self.block:
+            if tag in ("b", "strong") and self.block not in ("dt", "summary", "h1", "h2", "h3", "h4"):
+                self.text.append("**")
+            if tag == "code":
+                self.text.append("`")
+            if tag == "a" and self.href:
+                href = self.href.pop()
+                self.text.append(f"]({W.SITE + href if href.startswith('/') else href})")
+            if tag in ("span", "b", "i", "em", "strong", "div"):
+                self.text.append(" ")
+        if self.text is not None and tag == self.block:
+            words = re.sub(r"\s+", " ", "".join(self.text)).strip().replace(" ,", ",").replace(" .", ".").replace("** **", " ")
+            words = re.sub(r"\[\s+", "[", re.sub(r"\s+\]", "]", words))
+            self.text = None
+            if not words:
+                return
+            if tag in ("td", "th") and self.row is not None:
+                self.row.append(words)
+            elif tag in ("dt", "summary"):
+                self.out.append(f"**{words}**")
+            else:
+                self.out.append(self.BLOCKS[tag] + words)
+        if tag == "tr" and self.row:
+            self.out.append("| " + " | ".join(self.row) + " |")
+            self.row = None
+
+    def handle_data(self, data):
+        if not self.hidden and self.text is not None:
+            self.text.append(data)
+
+
+def read(body):
+    reader = Reader()
+    reader.feed(body)
+    lines, out = reader.out, []
+    for i, line in enumerate(lines):  # list items and table rows stay together; everything else gets air
+        tight = out and line[:2] in ("- ", "| ") and lines[i - 1][:2] == line[:2]
+        out.append(("\n" if tight else "\n\n") + line)
+    return "".join(out).strip()
+
+
+def llms_full(bodies):
+    out = [f"# {W.NAME}: {W.TAGLINE}", f"> {plain(front.SUMMARY)}", f"Source: {W.SITE}/. Written {TODAY}."]
+    for path, name, body in bodies:
+        out += [f"<!-- {W.SITE}{path} -->", read(body)]
     return "\n\n".join(out) + "\n"
-
-
-# The spaces the examples page draws, in its order, each with the key of its sentence.
-EXAMPLE_NAMES = [("Pull requests", "prs"), ("CI", "ci"), ("Signups", "signups"), ("Meetings", "meetings"), ("Errors", "errors"),
-                 ("Release", "release"), ("Mail", "mail"), ("Money", "money"), ("Sleep", "sleep"), ("Diet", "diet"),
-                 ("Reading", "reading"), ("Lisbon trip", "trip"), ("Focus", "focus"), ("Habits", "habits")]
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -478,28 +373,32 @@ if __name__ == "__main__":
     # The scale of the first page's stage, set before the first paint so nothing moves: the room there is over the
     # width it is drawn at (style.css). CSS alone did it with tan(atan2()), which the WebKit of some iPhones reads as
     # radians: the stage was drawn upside down at -1.29, folded over the headline. Without this, style.css has steps.
-    global FIT
     FIT = ('(()=>{const f=()=>{const n=innerWidth<=760,s=Math.min(1,(innerWidth-(n?16:40))/(n?1100:1600));'
            'document.documentElement.style.setProperty("--fit",Math.max(.1,s).toFixed(4))};f();addEventListener("resize",f)})()')
     ASSET = {"style": hashed("style.css"), "personas": hashed("personas.css"), "script": hashed("site.js"), "icon": hashed("icon-64.png", os.path.join(HERE, "static"))}
+    kit.ASSET["icon"] = ASSET["icon"]
     os.remove(os.path.join(OUT, "icon-64.png"))
+    here = os.path.join(HERE, "parts")
+    CSS = {name: hashed(f"{name}.css", here) for name in PARTS if os.path.exists(os.path.join(here, f"{name}.css"))}
+    JS = {name: hashed(f"{name}.js", here) for name in PARTS if os.path.exists(os.path.join(here, f"{name}.js"))}
 
-    everything = [question for _, items in W.ASKED["groups"] for question in items]
-    pages = [  # (address, its words, its body, its structured data)
-        ("/", W.HOME, home, [schema_site(), schema_software()]),
-        ("/how-it-works/", W.WORKS, works, [schema_trail("/how-it-works/", "How it works")]),
-        ("/examples/", W.SHOWN, shown, [schema_trail("/examples/", "Examples")]),
-        ("/privacy/", W.PRIVACY, privacy, [schema_trail("/privacy/", "Your data")]),
-        ("/questions/", W.ASKED, asked, [schema_trail("/questions/", "Questions"), schema_questions(everything)]),
-        ("/download/", W.GET, get, [schema_trail("/download/", "Download"), schema_software()]),
-    ]
-    for path, meta, body, schemas in pages:
-        write(path, meta, body(), schemas)
-    write("/404", W.MISSING, missing(), index=False)
-    WRITTEN["sitemap.xml"] = sitemap([path for path, *_ in pages])
+    bodies = [("/", "Home", home())]
+    write("/", front.META, bodies[0][2], [schema_site(), schema_software()], parts=tuple(PARTS))
+    for part, one in pages():
+        body = one["body"]()
+        schemas = [schema_trail(one["path"], one["name"])]
+        if one["path"] == "/questions/":
+            schemas.append(schema_questions(trust.QUESTIONS))
+        if one["path"] == "/download/":
+            schemas.append(schema_software())
+        # The questions page shows the devices part's own questions, drawn by trust; every page ends with front's call.
+        write(one["path"], one, body, schemas, parts=("front", part) if part != "front" else ("front",))
+        bodies.append((one["path"], one["name"], body))
+    write("/404", MISSING, missing(), index=False)
+    WRITTEN["sitemap.xml"] = sitemap([path for path, *_ in bodies])
     WRITTEN["robots.txt"] = robots()
     WRITTEN["llms.txt"] = llms()
-    WRITTEN["llms-full.txt"] = llms_full()
+    WRITTEN["llms-full.txt"] = llms_full(bodies)
     for file, text in WRITTEN.items():
         finish(file, text)
 

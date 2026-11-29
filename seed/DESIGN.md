@@ -24,6 +24,19 @@ components as well as the values in `theme.js`, and replaces the rules here that
   jumping; a menu opens from the control that owns it. In the rail, the spaces within a space fly out beside its
   icon, and the pointer may take a diagonal path to them without the flyout changing under it.
 
+## Where values live
+
+The look is values in one file, so that it can be changed in one place: by its owner asking, or by a space wearing
+its own. That is the whole point of the rule, and its only one: it says *where* a value is written, never *which*
+value. Any colour, family, size or corner is allowed; it goes in `theme.js` (or a space's `theme` export) and is
+read from there.
+
+`checks.json` holds the app's publish rules, and ships with three: a colour written where it is drawn, a font
+family named where it is drawn, and `.line_height(22)` (a bug: it is a multiple). Each refusal says where the value
+goes instead. Sizes, distances and corners are never refused: the scales below are there to be used, and a number
+that fits none of them is allowed. The file is the owner's like the rest: a rule is added, loosened or removed by
+asking, and a restyle that needs a rule gone removes it in the same publish.
+
 ## Colour
 
 Colour comes from `tone(cx)` in `theme.js` and nowhere else:
@@ -46,7 +59,10 @@ Colour comes from `tone(cx)` in `theme.js` and nowhere else:
 
 No colour literals outside `theme.js` and a space's own `theme`, no gradients in views (a space's backdrop page may
 have them), no emoji as icons. Every colour has a light and a dark
-value, and the system picks.
+value, and the system picks. A colour the theme lacks is added there, under a name that says what it is for, never written where it is drawn.
+The few that are the same in every palette are named in `theme.js` too: `clear` (no colour at all), `paper(cx)`
+(what the glass reads as where nothing is behind the window), `scrim` (the veil under what stands in front) and
+`shade` (a dark patch over a picture and the ink on it).
 
 ## Depth
 
@@ -73,6 +89,9 @@ fill (`panel`, `menu`, `accent`).
   length, `type.ui` (13) for controls and secondary text, `type.small` (12) for labels, times and shortcuts,
   `type.title` (22) for the title of a page, `type.display` (28) for the one line home opens with,
   `type.stat` (24) for a figure and `type.hero` (32) for the one figure a space is about.
+- `type.tiny` (11) for the smallest print: a time beside a step, a count.
+- Line heights are multiples of the text size: 1.2 for a figure or a title, 1.4 for a label of two lines, 1.5 for
+  text, 1.6 for what is read at length.
 - Hierarchy comes from weight and from `muted` and `faint`, not from more sizes or colours.
 
 ## Components
@@ -146,7 +165,7 @@ app should look different everywhere.
 - The way to the agent from a space is the notch (`notch.js`): the window's outer layer hanging from its top
   edge over the middle of the sheet, the theme's `window` tint over the `pane`, with nothing of its own. Closed it
   says "Ask anything", or what the agent is doing ("Working" and the time, "Done", "Needs your answer"). Under the
-  pointer it opens downwards (540): the conversation the space uses by its name, with History, New chat and Open;
+  pointer it opens downwards (540): the conversation the space uses by its name, with History, New chat and Open (for a new one too: a full page that starts it in the space, with the whole prompt field);
   what the person said, as a bubble on the right; the agent's last words and the tool call it is on, or its
   answer; and the field, whose button stops the work while nothing is typed. How fresh a space that updates
   itself is stands at the end of its title's line instead (`freshness` in `ui.js`, ⌘R), not on a line of its own. A click on it, or ⌘K, puts the keyboard in the field. Its bottom edge (a small bar marks it), its
@@ -167,13 +186,21 @@ app should look different everywhere.
   the two curves run side by side, never a rounder box inside a squarer one.
 - Related rows go in one `group(cx)` with `row(cx)` children and a `rule(cx)` between them. Never a card per
   row.
-- Distances are `space` from `theme.js`: 4, 8, 12, 20, 32. Radii are `radius`: 6 for a chip, 8 for controls and
-  rows, 12 for boxes and the sheet, 20 for the prompt field and a bubble; a pill is fully round.
+- Distances are `space` from `theme.js`: 4, 8, 12, 20, 32, between the parts of a layout. Radii are `radius`: 6 for
+  a chip, 8 for controls and rows, 12 for boxes and the sheet, 16 for a card, 20 for the prompt field and a bubble;
+  a pill is fully round. How much a control fades is `dim`: `hover`, `pressed`, `disabled`.
+- The measures of one thing (a row 32 high, an icon 14, the 6 between an icon and its label, the inset that lines
+  text up with an icon) are plain numbers where they are drawn: they are that thing's shape, not the look, and
+  naming each would only hide them.
 - A space stands under the space it is within in the sidebar, 20 further in, and the row of a space with spaces
   within it brings out a chevron under the pointer that folds them away; folded, it ends with a faint chevron.
   A thin line runs down from under a space's icon past the spaces within it and curves into each one, ending at
   the last (`guides` in `main.js`, as BoardUI's sidebar tree).
   A row that opens again comes in by opening its place.
+- Work other work started is listed where it came from: the conversations a conversation's agent started (`runs`)
+  stand under its row as "5 agents", tied to it with the same line, open while one works and folded once all ended,
+  each run a row with a spinner, its cost, or "failed". Runs no conversation started are a folded "Background" group
+  under the conversations. A run is read and stopped, never written to: the field's place says what it is.
 - Rows are 32 high in the sidebar, 30 in a menu and 44 in a group. In the sidebar a row sits 8 from the edge
   and its icon 12 further in, so the icon is in the middle of the rail.
 
@@ -207,6 +234,10 @@ moves as one.
   A wait that fills the window or a whole space is the app's ring (`ring` in `ring.js`, and the window's own before
   the app has loaded): nothing for the first half second, then the ring draws itself round, rests, and is taken away
   from where it began. Words come only once the wait is long. A button, a row or a step keeps the small spinner.
+  The ring is also the agent's mark, never a sparkle: still on the closed notch and a phone's Ask button (`ringMark`),
+  drawing itself round there while the agent works, and filling with the finger in a pull to update. A button that
+  floats over a phone's sheet is a soft disc 36 across: a light wash (`raised`) with no outline and no shadow
+  (`afloat` in `ui.js`), not glass.
 - **Less motion.** When the person asked the system to reduce motion (`calm()` in `motion.js`), what comes in
   is simply there, a figure is at its value at once, and nothing moves by itself. The introduction
   (`onboarding.js`) is the one thing that turns by itself, a scene every few seconds, and only until the person
@@ -236,6 +267,9 @@ and plain: what goes away is simply gone, except the chrome, which glides shut.
 - Counts agree with their number: "1 run", "2 runs", never "1 runs" (`plural` in `lib/format.js`). Numbers are
   figures ("8 books", not "eight books") with a space before a unit ("12 km", "42 MB"), and a figure that is compared
   is never cut short.
-- A question to the person is one short sentence with two to four answers of a few words each.
+- A question to the person is one short sentence with two to four answers of a few words each. Answers are pills;
+  ones that need a line of explanation are rows, ones that are seen are tiles with a picture. The agent's own pick is
+  outlined in the accent and says "Default"; a question that will answer itself says with what and in how long, with
+  "Keep waiting" beside it.
 - What the person sends while the agent works reads as a step of that work: "Steering" until the agent has
   read it, then "You steered", with their words after it.

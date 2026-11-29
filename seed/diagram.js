@@ -22,7 +22,7 @@
 // Text Pele cannot read is shown as it was written, so a mistake is visible and can be corrected.
 
 import { div, PathBuilder } from "gpui-kit";
-import { mono, space, tone, type } from "./theme.js";
+import { mono, radius, space, tone, type } from "./theme.js";
 import { margin, sheetWidth } from "./ui.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
@@ -167,7 +167,7 @@ const LAYOUTS = new Map();
 export function drawDiagram(source, colors, room) {
   const spec = layout(source.trim(), room);
   if (spec === null)
-    return div().w_full().p(space.md).rounded(8).bg(colors.sunken).font_family(mono).text_size(type.small).line_height(1.5).text_color(colors.muted).whitespace_normal().child(source.trim());
+    return div().w_full().p(space.md).rounded(radius.control).bg(colors.sunken).font_family(mono).text_size(type.small).line_height(1.5).text_color(colors.muted).whitespace_normal().child(source.trim());
   const ink = { bg: colors.panel, fg: colors.fg, muted: colors.muted, line: colors.muted, surface: colors.raised, alt: colors.wash, border: colors.lineStrong, accent: colors.accent };
   const marks = { ok: [colors.ok, colors.okSoft], bad: [colors.bad, colors.badSoft], warn: [colors.warn, colors.wash], now: [colors.accent, colors.accentSoft] };
   const paint = (/** @type {string | null} */ name) => (name === null ? null : (ink[name] ?? name));

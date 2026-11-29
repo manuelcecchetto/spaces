@@ -1,6 +1,6 @@
 # gpui-base 0.9.1, patched
 
-A copy of gpui-base 0.9.1 from crates.io, used through `[patch.crates-io]` in the root `Cargo.toml`. Five changes.
+A copy of gpui-base 0.9.1 from crates.io, used through `[patch.crates-io]` in the root `Cargo.toml`. Six changes.
 
 ## The text field reports its length
 
@@ -48,3 +48,15 @@ and every edit slides it as a decoration slides (`slide_text_styles` in `editor/
 rewrite clear it. `InputEvent::Select` is emitted from prepaint when the active selection differs from the last frame's
 (`last_selected_range`), while events are on. Together they let a script build a rich composer (2026-11-27,
 text-styles). Not upstream; remove when gpui-base gives plain fields styled ranges and a selection event.
+
+## A scroll area at its end hands the wheel to the one around it
+
+`src/scroll_bounce.rs` (`ScrollBounce`, the capture listener that calls `claim_scroll`). An inner area took every wheel
+packet over it while it could scroll at all, so an opened tool call's output in the conversation (a `TextView` with
+`scrollable(true)` inside the `MessageScroller`) kept the wheel at its top and bottom and only stretched: the
+conversation could not be scrolled from over it. Now it claims a packet only when it can move that way, when it is
+stretched past an edge, or when the gesture already moved it (`latched`, cleared by a `Started` phase or a pause of
+`MOMENTUM_GAP`), as macOS and browsers chain nested scrolls. Its offset rests a fraction off its end, so "can move"
+has half a point of slack. Tests: `a_gesture_that_starts_at_the_inner_end_scrolls_the_outer_area`,
+`a_mouse_wheel_at_the_inner_end_scrolls_the_outer_area` (both fail on the old claim). Remove it when gpui-base chains
+nested scroll areas itself.

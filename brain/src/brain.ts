@@ -21,6 +21,7 @@ import { expand, modelOf, projectNotes, thinkingOf, tilde, toolsOf, workOf } fro
 import { RunStore } from "./runs.ts";
 import { forModel, upload as uploaded } from "./files.ts";
 import { runCommand, settleCommands, stopAll, stopCommand, type CommandsHost } from "./commands.ts";
+import { cut } from "./chat.ts";
 import { type AgentChoice, asChange, attachedNote, ChatStore, type Picked, type SendMode } from "./chats.ts";
 import { aboutData, addData, dataKey, deleteData, describeKeys, getData, loadData, setData } from "./data.ts";
 import { choose, keep, pick, picked, receive, UPLOADS, upload } from "./files.ts";
@@ -307,6 +308,13 @@ startAdditions(registry, {
 			run.cwd = folder;
 		}
 		return asChange(await agent(typeof ask.space === "string" ? ask.space : undefined, undefined, run));
+	},
+	// A tool's own run is recorded as `agent.run`'s are, under the conversation whose tool started it.
+	childStarted: (run) => {
+		void runStore
+			.start({ name: null, startedAt: Date.now(), by: `agent:${run.parent}`, ...run })
+			.then(() => runStore.settle(run.chat))
+			.catch(() => undefined);
 	},
 	workOf: (chat) => {
 		const space = chats?.spaceOf(chat) ?? runStore?.spaceOf(chat);
@@ -923,6 +931,10 @@ const thinkingOfParams = (params: Record<string, Json>) => THINKING.find((level)
 handle(
 	"agent.run",
 	async (params) => {
+		// Read before the first await: who asks, and with it the conversation whose agent did.
+		const by = caller();
+		const asker = /^agent:(\d+)$/.exec(by)?.[1];
+		const parent = typeof params.parent === "number" && Number.isSafeInteger(params.parent) ? params.parent : asker === undefined ? null : Number(asker);
 		const space = typeof params.space === "string" ? params.space : undefined;
 		const id = typeof params.id === "string" && params.id !== "" ? params.id : undefined;
 		if (id !== undefined && runStore.chatOf(id) !== undefined) throw new Error(`a session named "${id}" is already running`);
@@ -960,6 +972,9 @@ handle(
 			name: id ?? null,
 			chat,
 			space: space ?? null,
+			parent,
+			by,
+			title: cut(string(params, "prompt").trim().split("\n")[0] ?? "", 80),
 			model: choice.model === undefined ? null : `${choice.model.provider}/${choice.model.modelId}`,
 			startedAt: Date.now(),
 			submission: submission.id as unknown as number,
@@ -967,7 +982,7 @@ handle(
 		const { text, usage } = await runStore.settle(chat);
 		return params.details === true ? { text, chat, usage } : text;
 	},
-	"A session of its own in the background, answered with its text: { prompt, space?, model?: \"provider/model\", id?, thinkingLevel?, tools?: [names] | { remove }, modelTools?, instructions? (after the space's), maxTurns?, cwd?, files?: [upload src], details? }. With details: true it answers { text, chat, usage }. Each run is on the topic runs, and chat.entries/chat.watch read its chat. With an id, agent.stop ends it.",
+	"A session of its own in the background, answered with its text: { prompt, space?, model?: \"provider/model\", id?, parent? (the chat that starts it, so a window shows it under that one), thinkingLevel?, tools?: [names] | { remove }, modelTools?, instructions? (after the space's), maxTurns?, cwd?, files?: [upload src], details? }. With details: true it answers { text, chat, usage }. Each run is on the topic runs with its parent, who started it (by) and a title, and chat.entries/chat.watch read its chat. With an id, agent.stop ends it.",
 );
 handle(
 	"agent.stop",

@@ -681,8 +681,8 @@ export const agent = {
    * agent's tools, so its prompt can also ask for a change to the app's data. With `space`, it runs where that
    * space works (its folder, and what its `SPACE.md` says), as `here` does. `model` (`provider/model`, one of the
    * `settings` topic's `models`) runs it on that model. `id`, a name you pick, lets `agent.stop(id)` end it; its
-   * promise then rejects.
-   * @param {string} prompt @param {{ space?: string, model?: string, id?: string }} [more] @returns {Promise<string>}
+   * promise then rejects. `parent`, a conversation's id, says which one starts it: the sidebar lists the run under it.
+   * @param {string} prompt @param {{ space?: string, model?: string, id?: string, parent?: number }} [more] @returns {Promise<string>}
    */
   run: (prompt, more) =>
     call("agent.run", {
@@ -690,6 +690,7 @@ export const agent = {
       ...(more?.space ? { space: more.space } : {}),
       ...(more?.model ? { model: more.model } : {}),
       ...(more?.id ? { id: more.id } : {}),
+      ...(typeof more?.parent === "number" ? { parent: more.parent } : {}),
     }),
   /** Stops a session `run` started with this `id`. @param {string} id @returns {Promise<{ stopped: boolean }>} */
   stop: (id) => call("agent.stop", { id }),

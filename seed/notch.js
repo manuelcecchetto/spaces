@@ -37,12 +37,13 @@ import { emit, on } from "./lib/bus.js";
 import { prose, picture } from "./lib/pictures.js";
 import { ago, clock, span } from "./lib/format.js";
 import { arrived, enter, motion } from "./motion.js";
-import { depth, frame, mono, radius, space, tone, type } from "./theme.js";
+import { clear, depth, dim, frame, mono, paper, radius, space, tone, type } from "./theme.js";
 import * as host from "host";
 import { phone } from "host";
 import { NOTCH } from "./layout.js";
 /** Closes or leaves the menu bar's panel; a window of an older Spaces (another computer) has no tray. @param {"close" | "open"} what */
 const tray = (what) => /** @type {any} */ (host).tray?.(what);
+import { ringMark, ring } from "./ring.js";
 import { MENU_BUTTON, Pan, afloat, fieldInset, attachments, icon, iconButton, photoMenu, pressed, sheetFoot, solid } from "./ui.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
@@ -452,6 +453,17 @@ export default class Notch extends View {
     cx.notify();
   }
 
+  /** Opens what the notch shows in full: its conversation, or a new one of the space with the words written here. @param {Context} cx */
+  openFull(cx) {
+    if (this.chat !== undefined) return void (emit("select", this.chat), this.tray && tray("open"));
+    if (this.space === undefined) return;
+    const text = this.words.value();
+    this.words.set_value("");
+    window.sessionStorage.removeItem(this.draftKey("draft"));
+    emit("new-in", { space: this.space, text });
+    cx.notify();
+  }
+
   /** Shows another conversation of the space, or a new one with null: the one the space uses from now on. @param {number | null} chat @param {Context} cx */
   pick(chat, cx) {
     if (this.tray) {
@@ -775,7 +787,7 @@ export default class Notch extends View {
           .top(below)
           .transition("top", this.held !== undefined ? HELD : motion.glide)
           .rounded_t(round)
-          .bg(cx.theme().is_dark ? "#000000" : "#ffffff")
+          .bg(paper(cx))
           .child(
         v_flex()
           .size_full()
@@ -807,7 +819,7 @@ export default class Notch extends View {
             // Let go, it goes down with the notch instead of waiting for it.
             .top(this.leaving ? this.tall : 0)
             .transition("top", motion.glide)
-            .bg(cx.theme().is_dark ? "#000000" : "#ffffff")
+            .bg(paper(cx))
             .rounded_b(end)
             .child(
               div()
@@ -875,7 +887,7 @@ export default class Notch extends View {
   }
 
   /**
-   * The closed notch on a phone: a glass button with the agent's mark, a spinner while it works, and a dot when a
+   * The closed notch on a phone: a round button with the agent's mark, the ring, which draws itself round while it works, and a dot when a
    * question waits (amber), it finished (green) or it stopped (red). @param {string} state @param {Context} cx
    */
   knob(state, cx) {
@@ -889,9 +901,9 @@ export default class Notch extends View {
       .justify_center()
       .rounded_full()
       .cursor_pointer()
-      .bg(colors.glass)
+      .bg(colors.raised)
       .active(pressed)
-      .child(state === "working" ? Spinner.new().size("small").color(colors.accent) : icon("sparkles", 24).text_color(colors.accent))
+      .child(state === "working" ? ring("notch-knob-wait", cx, { width: 20, thick: 36, quiet: 0, color: colors.accent }) : (ring("notch-knob-wait", cx, { shown: false }), ringMark(cx, { width: 20, color: colors.fg })))
       .when(dot !== null, (el) =>
         el.child(div().absolute().top(1).right(1).size(11).rounded_full().border(2).border_color(colors.window).bg(dot ?? colors.ok)),
       );
@@ -919,7 +931,7 @@ export default class Notch extends View {
         .child(div().flex_none().text_color(colors.fg).child(state === "done" ? "Done" : "It stopped"))
         .child(div().min_w_0().truncate().text_color(colors.faint).child(title));
     }
-    return row.child(icon("sparkles", 14).text_color(colors.accent)).child(div().flex_none().text_color(colors.muted).child("Ask anything"));
+    return row.child(ringMark(cx, { width: 18, color: colors.accent })).child(div().flex_none().text_color(colors.muted).child("Ask anything"));
   }
 
   /** The open notch's title row: whose conversation, and what it can do with it. @param {Context} cx */
@@ -954,10 +966,12 @@ export default class Notch extends View {
           .tooltip(this.tray ? "Conversations" : `Conversations in ${this.name}`),
       )
       .child(iconButton("notch-new", "square-pen", (_event, cx) => this.pick(null, cx), cx).tooltip(this.tray ? "New conversation" : `New conversation in ${this.name}`))
-      .when(this.chat !== undefined, (el) =>
+      // Open in full: the conversation, or a new one of the space on a page of its own, with the whole prompt field
+      // (the model, thinking, the context). What is written here goes along.
+      .when(this.chat !== undefined || !this.tray, (el) =>
         el.child(
-          iconButton("notch-open", "maximize-2", () => (emit("select", this.chat), this.tray && tray("open")), cx).tooltip(
-            this.tray ? "Open it in the window" : "Open the conversation",
+          iconButton("notch-open", "maximize-2", (_event, cx) => this.openFull(cx), cx).tooltip(
+            this.tray ? "Open it in the window" : this.chat === undefined ? `Open a new conversation in ${this.name} in full` : "Open the conversation",
           ),
         ),
       )
@@ -1051,7 +1065,7 @@ export default class Notch extends View {
           .child(this.plus(cx))
           // Just before the field, so the next stop after it is the field.
           .child(div().id("notch-lead").size(0).track_focus(this.lead).tab_index(0))
-          .child(Input.new(this.words).flex_1().min_w_0().h(touch ? 40 : 32).px(0).border(0).bg("#00000000").text_size(touch ? 17 : type.body).text_color(colors.fg))
+          .child(Input.new(this.words).flex_1().min_w_0().h(touch ? 40 : 32).px(0).border(0).bg(clear).text_size(touch ? 17 : type.body).text_color(colors.fg))
           // While the agent works, what is sent steers it; the field says so while it is empty.
           .when(state === "working" && !typed, (el) => el.child(div().flex_none().text_size(type.small).text_color(colors.faint).child("steers the work")))
           .child(
@@ -1067,7 +1081,7 @@ export default class Notch extends View {
                   .bg(colors.fg)
                   .text_color(colors.pane.slice(0, 7))
                   .cursor_pointer()
-                  .hover((style) => style.opacity(0.9))
+                  .hover((style) => style.opacity(dim.hover))
                   .active(pressed)
                   .on_click(() => this.chat !== undefined && chats.stop(this.chat, "notch"))
                   .tooltip("Stop")
@@ -1137,7 +1151,7 @@ export default class Notch extends View {
             .overflow_y_scrollbar()
             .px(space.xs)
             .text_size(type.body)
-            .line_height(1.55)
+            .line_height(1.5)
             .text_color(colors.fg)
             .child(prose(`notch-${turn.answer?.id}`, turn.answer?.text ?? "", turn.answer?.images, colors, { alone: ALONE, beside: BESIDE })),
         ),
@@ -1203,7 +1217,7 @@ export default class Notch extends View {
             .px(10)
             .items_center()
             .gap(space.sm)
-            .rounded(10)
+            .rounded(radius.control)
             .bg(colors.raised)
             .map(enter(`notch-call-${call.id}`, cx, { keep: true, order: 0, rise: 6 }))
             .text_size(type.ui)

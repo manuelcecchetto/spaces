@@ -1,0 +1,133 @@
+# Models, providers and tools
+
+Providers and accounts, pi patches, model names and catalogue, web search, code mode, MCP, Settings › Agent, the person's own instructions.
+
+These notes are the history behind `AGENTS.md`: what was built, why, what broke and how it was tried, with the
+date. Read the entries for the files you touch before changing them. Add a dated entry here when a change teaches
+something; put only a rule that holds every time in `AGENTS.md`.
+
+- Code mode (`brain/src/codemode.ts`): pi-durable's `codemode` tool, so the agent writes one JavaScript script that
+  calls its other tools (`tools.bash`, `tools.read`, `tools.data_get`, MCP tools) as nested calls and only the script's
+  output reaches the model. QuickJS in a worker thread (`CodemodeSandbox`, 256 MB), `models: false` (no classifier or
+  image models in scripts). The other tools stay offered directly. On unless config.json has `codeMode: false`
+  (Settings › Agent › Tools › Scripts); `applyCodeMode` installs or uninstalls the extension at start and in
+  `applyConfig`. Tried 2026-11-22 in a scratch window on Haiku 5.5: one step ran four `bash` calls and answered
+  right; off, the model said it had no such tool, on again it had. The Nov 17 debug binary showed "could not start"
+  (`connect` missing in `host`): use the release `spaces` of the same Rust for a scratch window.
+- Every provider row in Settings › Models and in `connect.js` leads with `providerMark` (`seed/marks.js`): its mark
+  from `seed/assets/logos/` (MIT, `@lobehub/icons-static-svg`; `-color.svg` in brand colours through `image()`,
+  the rest in one colour through `svg()` tinted by the text), its first letter for a provider with none, and a
+  dot for its state (green signed in, amber signing in, red failed, grey signed out). An account takes its
+  provider's mark. A brand colour that disappears on the dark tile (Fireworks' purple) uses the one-colour file.
+  The composer's model menu and pill draw `providerLogo` (the same mark with no tile, 14 pt) before each provider's
+  group and the model in force, and name each model without its brand (`shortName`: "Opus 5.5" under Claude).
+- Model names: Claude Code labels a model the Anthropic catalogue does not know yet "<Label> (Claude Code)"
+  ("Fable (Claude Code)" for claude-fable-5-2); `brain/src/model-name.ts` names it from its id instead ("Claude Fable
+  5.2"), as T3 Code's `formatModelSlugName` does. Test: `brain/test/model-name.test.ts`.
+- Models newer than the pi release (GPT-6.2 on ChatGPT, 2026-11: pi-ai 1.6.0 still stops at 6.1) come from pi's
+  catalogue online (pi.dev), which `ModelRuntime.create()` does not read by default and which is read only for a
+  provider signed in to. `refreshCatalogue` in `main.ts` reads it after the start, every six hours and after each
+  sign-in, into pi's `models-store.json`. Before, a new Mac had no 6.2 (a teammate, 2026-11-20); the owner's had it
+  only from a hand-written `~/.pi/agent/models.json`. Verified with an empty `PI_CODING_AGENT_DIR` and a stand-in
+  ChatGPT login: no 6.2 before the refresh, 6.2 after it and after an offline restart.
+- Nothing a person sees says pi: Settings, home and the agent speak of Spaces. Providers are shown by what people
+  pay for (`NAMES` and `providerName` in `providers.ts`, also on each model of the `settings` topic as
+  `providerName`): one Claude, which is Claude Code (the plan, its accounts "Claude · <name>"), with pi's
+  `anthropic` provider listed as "Anthropic API" under Another provider. Settings has Models (the model, thinking
+  and accounts; `providers` is an old id that opens it), Agent, Updates, Keys and General (id `app`). A space's menu
+  has "Runs on…" once more than one provider can be used, which writes its SPACE.md's `model` (`space.model`).
+- Providers are pi's (`brain/src/providers.ts`): `ModelRuntime` reads pi's own `auth.json` and `models.json`,
+  so signing in or out in Settings changes pi in the terminal too. Run the app with
+  `PI_CODING_AGENT_DIR=<scratch dir>` before testing a sign-in or sign-out; never against the real one.
+- Providers that ship with the app are pi packages listed in `PACKAGES` in `providers.ts`, loaded with jiti from
+  the `pi.extensions` entry of their `package.json` (Node does not strip TypeScript under `node_modules`) and
+  registered with `registerNativeProvider`. `@earendil-works/pi-claude-code` is pinned to a commit of its GitHub
+  repository; it is not on npm. Its Opus models reject a request with thinking off ("thinking.type.disabled is
+  not supported"), so a call without a thinking level (`think` in `main.ts`) passes one.
+- `brain/patches/` holds fixes to packages that upstream does not have yet, applied by `patch-package` after every
+  `npm install` (`postinstall`). The pi-claude-code patch keeps a request at Anthropic's four cache breakpoints
+  (upstream issue #40); drop it when the pinned commit has that fix. It also makes `createClaudeCodeProvider`
+  take an account (`{ id, name, configDir }`): upstream has no multi-account support (pi issue #5502 was closed
+  unbuilt), so keep that part of the patch until it does.
+  It also sends a tool result marked as an error as text only, with a note that its images were left out: Anthropic
+  rejects an image there ("all content must be type `text` if `is_error`"), Claude Code drops it, and the relay
+  then threw "Claude Code request lost a image block in user message N" on every later request of that conversation
+  (2026-11-20: a failed `run_steps` of the computer tool, which returns a screenshot). `brain/test/claude-code-error-image.test.ts`.
+  It also lets `createClaudeCodeProvider` take `cwdOf(sessionId)`: Claude Code tells the model the directory it was
+  started in ("Primary working directory"), the connector started it in the brain's own (`/` for the app), and every
+  conversation on Claude was told `/` and spent a step on `pwd`. `brain/src/claude-cwd.ts` notes each conversation's
+  agent `cwd` under its Pi session id in a `beforeRequest` hook, and the connector starts `claude` there.
+  `brain/test/claude-cwd.test.ts` (a stand-in `claude` that must answer `auth status` first). Verified 2026-11-20 in a
+  scratch home with Haiku: it quoted "Primary working directory: <home>/app". A scratch window needs a binary built from
+  the current `src/`/`vendor/`: the Nov 17 debug binary could not resolve the `bus` module and showed "could not start".
+- More accounts of a provider are config.json's `accounts`, each registered as a provider of its own by
+  `syncAccounts` in `brain/src/providers.ts` at start and on every config change, named "<Claude|ChatGPT> · <name>".
+  Claude: `{ provider: "claude-code", id: "claude-code-<n>", name, folder }`. Claude Code keeps each login in its own
+  Keychain entry when `CLAUDE_CONFIG_DIR` is set (`Claude Code-credentials-<sha256(folder)[0:8]>`); signing in and
+  out runs `claude auth login --claudeai` / `logout` with that folder (`claudeLogin`, as pi-gna's
+  `resources/pi-auth.mts` does), and nothing is stored in pi's auth.json. `claudeEnv` throws for an id that is neither
+  `claude-code` nor a Claude account, so no cleanup can sign the default login out. ChatGPT:
+  `{ provider: "openai-codex", id: "openai-codex-<n>", name }`, a copy of pi's `openai-codex` provider under that id
+  with its models re-tagged (`copyProvider`), so pi keeps its OAuth login apart in auth.json (one credential per
+  provider id; pi in the terminal ignores ids it does not know) and the stream takes the account from that token.
+  Its sign-in page gets `prompt=login` so the browser asks which account; pi's "login method" question is answered
+  "browser" and its paste prompt reworded. "Add account" (`addAccount`) signs in at once; its steps stand under the
+  provider's line (the `login` topic's `adding`), and the account is listed only once signed in. Every sign-in of
+  an account goes through `checkAccount`: one signed in as the provider's own login or another account's (same
+  email / same `chatgpt_account_id`) is signed out and refused, saying to switch account on claude.ai or
+  chatgpt.com or use a private window (the steps have "Copy link"), since the provider's page signs in whoever the
+  browser is; an account still named "New account" takes the email (Claude: `claude auth status --json`; ChatGPT:
+  the access token's profile claim). An add that does not end signed in takes the account away again, its reason
+  kept under the provider's line. Evidence: 2026-11-17 the person's adds vanished with the reason drawn in the
+  removed row; reproduced with a stand-in `claude` (`PI_CLAUDE_CODE_COMMAND`) that signs a folder in as the pasted
+  "code", which is how to test this without real accounts. Remove signs it out (and deletes an app-made Claude folder). Which provider an id is a login
+  of is `kindOf`. The model of a conversation is chosen in `agent(space, chat)` in `main.ts`: the person's choice,
+  then the space's `model:` (inherited, `modelOf` in `hints.ts`), then an addition's `brain.model`
+  (`chooseModel` in `additions.ts`); a name that cannot be used is logged and passed over. While testing, sign in
+  and out only with scratch accounts, never the person's own: `claude auth status` is read-only, and a ChatGPT login
+  copied into a scratch `PI_CODING_AGENT_DIR` is safe only while it is unexpired (a refresh rotates the token).
+- A provider error the person met is reproduced with `node brain/bin/replay.mjs <home> <conversation> <last entry>
+  [connector dir]`: it sends the conversation's history up to that entry through one pi-claude-code checkout,
+  reading `brain.sqlite` read-only. Compare an old and a new checkout (`git worktree add` of the connector, with
+  its `node_modules` linked). Evidence: 2026-11-14, the "tool_use.id: String should match pattern" 400 of a
+  conversation switched to Claude Code came back on the old pin and was gone on the new one. A replay does not
+  carry what Claude Code adds at that moment (reminders, attachments), so a request-shape error may not come back.
+- MCP (bt-mcp): OAuth for an http server with no Authorization header of its own (pi-mcp's `createMcpAuthProvider`,
+  state in the secret `mcp-oauth-<server>`, `mcp.signIn`/`finishSignIn`/`signOut`), resources (three tools offered once
+  a server has the capability, and `mcp.resources`/`templates`/`read`), `toMcpModelContent`, structured results for
+  scripts (`createMcpResultSchema`, any JSON when the server's schema does not compile), one code mode namespace per
+  server (`mcp-<server>`, and an addition's tools under its file's name), progress and `list_changed`, the
+  `mcp-notifications` topic, config.json `codeModeLimits` (a deadline written into the script's options line, the only
+  place pi-durable reads one). Sampling and elicitation stay unadvertised (`mcp.test.ts` reads what `initialize` sent).
+- The agent searches and reads the web with `web_search` and `web_fetch` (`brain/src/web.ts`): `mcp.ts`'s MCP
+  client over streamable HTTP to Exa's hosted server (`https://mcp.exa.ai/mcp`, tools `web_search_exa` and
+  `web_fetch_exa`), which works without an account at a rate limit. The secret `EXA_API_KEY` (asked with
+  `ask_question` as a secret) is sent as `x-api-key`; requests carry a generic client name and nothing about the
+  person. `webSearch: false` in config.json leaves the tools out. Chosen 2026-11-15 from
+  the independent boards (openbenchmarks, Artificial Analysis): the top group is within a few points, and Exa is the
+  only one of it that needs no key.
+- Settings › Agent (`seed/settings/agent.js`) shows and changes what the agent reaches beyond the app: `webSearch`
+  and the `EXA_API_KEY` secret, `computerUse` with Cua Driver's state (`computerStatus()` runs `cua-driver --version`
+  and `permissions status --json`, which never start its daemon; without the daemon both grants are `null`, unknown),
+  `mcpServers` (each one's `enabled`, tool count or problem; the rest is edited in config.json, opened with `open -t`),
+  and `instructions` and `skills`, chosen with `settings.choose`: the host's file dialog with `directories`, which
+  returns paths and copies nothing, unlike `files.pick`. config.json applies as soon as it is saved, from Settings or
+  by hand: the brain watches the home folder (editors replace the file), then `applyConfig` installs the `app`
+  extension again (web tools), calls `mcp.reload()` (a server whose entry did not change keeps running) and
+  publishes `settings`.
+- MCP servers (`brain/src/mcp.ts`, on `@earendil-works/pi-mcp`): the built-in `computer` (Cua Driver) and the
+  person's `mcpServers` in config.json (the shape Claude Code, Codex and Cursor share; `${NAME}` is a stored secret
+  or an environment variable). Every server tool is registered deferred as `mcp__<server>__<tool>`, offered only once
+  loaded by `tool_search` or `use_computer`: Cua Driver 0.52 lists 61 tools with 193 KB of schemas, about 50k tokens a
+  request if offered at once. Tool lists are kept in `<home>/mcp-tools.json`, so the tools are registered at start
+  without starting a server and a loaded tool keeps its name across restarts; the extension `mcp` is installed again
+  when a list changes (the registry publishes at once). The computer starts only on `use_computer`, because
+  `cua-driver mcp` launches CuaDriver.app's daemon; it connects, lists the tools, checks the grants
+  (`check_permissions` with `prompt:false`, as the driver's own identity), and loads the core loop with
+  `control.addTools`. `computerUse: false` turns it off. Accessibility and Screen Recording belong to
+  CuaDriver.app (`cua-driver permissions grant`), never to Spaces. A call that only reads (`readOnlyHint`) is
+  `replay: "safe"`; every other call is never repeated after a restart.
+- The person's own instructions and skills reach every conversation only when their copy's `config.json` names them
+  (`"instructions": ["~/.pi/agent/AGENTS.md"]`, `"skills": ["~/.pi/agent/skills"]`; section `personal` in
+  `brain/src/agent.ts`, read at each conversation's start). The app ships with neither key; never put a path of the
+  developer's into the seed. `writeConfig` keeps keys it does not know, so Settings does not drop them.

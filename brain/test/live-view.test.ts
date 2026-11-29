@@ -59,3 +59,13 @@ test("with nothing live, nothing extra is said", () => {
 	assert.equal(view.turns[0].compacted, undefined);
 	assert.equal(view.turns[0].retryAt, undefined);
 });
+
+test("after a compaction the context is the summary and what was kept, until the next reply says", () => {
+	const big = (id: number) => ({ ...call(id, `c${id}`), model: [{ ...call(id, `c${id}`).model[0], usage: { input: 150_000, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 150_001, cost: { total: 0 } } }] });
+	const summary = { ...compaction(4), head: 3, model: [{ role: "user", content: "x".repeat(4_000), timestamp: 4 }] };
+	const after = reduce({ entries: [said(1, "go"), big(2), big(3), summary] as never, docs: {} }, [], () => 200_000);
+	assert.ok(after.context !== null && after.context.used < 5_000, `estimated from the summary and the kept reply, not 150k (${after.context?.used})`);
+	assert.equal(after.context?.window, 200_000);
+	const next = reduce({ entries: [said(1, "go"), big(2), big(3), summary, call(5, "c5")] as never, docs: {} }, [], () => 200_000);
+	assert.equal(next.context?.used, 2, "the next reply's usage wins");
+});

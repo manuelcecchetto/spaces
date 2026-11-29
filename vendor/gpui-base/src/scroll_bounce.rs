@@ -135,9 +135,11 @@ impl ScrollBounceMotion {
 /// focus remain owned by the child. No colors, padding, or dimensions are
 /// imposed.
 ///
-/// Nested scroll areas follow the platform: the innermost one under the
-/// pointer takes the whole gesture, at its ends too, and bounces there
-/// rather than handing the rest to the area around it. A disabled
+/// Nested scroll areas chain as on macOS and in browsers: the innermost one
+/// under the pointer that can move the way the wheel goes takes the gesture,
+/// and keeps it to its end (bouncing there) once it has moved. A gesture that
+/// starts with it already at its end, going outward, goes to the area around
+/// it, so a box inside a page never traps the page's scroll. A disabled
 /// `ScrollBounce` still scrolls its child and keeps the gesture from the
 /// areas around it; it only stops at the ends instead of stretching.
 pub struct ScrollBounce {
@@ -221,6 +223,12 @@ struct State {
     /// Sign of the stream being suppressed, when it is known to be momentum
     /// that cannot reverse. `None` suppresses both directions.
     suppressed_direction: Option<f32>,
+    /// The current wheel gesture moved this area, so it keeps the gesture to
+    /// the end, its momentum too, instead of handing it outward at an edge.
+    latched: bool,
+    /// When the last wheel packet arrived: a pause longer than
+    /// `MOMENTUM_GAP` starts a new gesture (a mouse wheel has no phases).
+    last_packet_at: Option<Instant>,
 }
 
 impl State {
@@ -385,11 +393,38 @@ impl Element for ScrollBounce {
         if self.scroll_wheel {
             let hitbox = prepaint.hitbox.id;
             let handle = self.handle.clone();
-            window.on_mouse_event(move |_: &ScrollEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture
-                    && hitbox.should_handle_scroll(window)
-                    && max_scroll_extent(handle.as_ref()) > px(0.)
-                {
+            let state = prepaint.state.clone();
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
+                    return;
+                }
+                let max = max_scroll_extent(handle.as_ref());
+                if max <= px(0.) {
+                    return;
+                }
+                let dy = event.delta.pixel_delta(window.line_height()).y;
+                let mut state = state.borrow_mut();
+                let now = cx.background_executor().now();
+                let paused = state
+                    .last_packet_at
+                    .replace(now)
+                    .is_none_or(|at| now.saturating_duration_since(at) >= MOMENTUM_GAP);
+                if event.touch_phase == TouchPhase::Started || paused {
+                    state.latched = false;
+                }
+                // Displaced past an edge: the area is mid-bounce and keeps it.
+                let displaced = state.overscroll.offset() != 0.;
+                let offset = handle.offset().y;
+                // Half a point of slack: a list's offset rests a fraction off
+                // its end, which would otherwise keep the wheel there.
+                let can_move = (dy > px(0.) && offset < px(-0.5))
+                    || (dy < px(0.) && offset > -max + px(0.5));
+                if can_move {
+                    state.latched = true;
+                }
+                // A packet that moves nothing (a gesture's start or end) goes
+                // to the innermost area, as before: it only begins or releases.
+                if state.latched || can_move || displaced || dy == px(0.) {
                     claim_scroll(hitbox, cx);
                 }
             });
@@ -1013,7 +1048,7 @@ mod tests {
         scroll_at(cx, 150., -200., TouchPhase::Moved);
         assert_eq!(areas.inner.offset().y, px(-200.), "the inner area scrolls");
         assert_eq!(areas.outer.offset().y, px(0.), "the outer one does not");
-        // At its end the inner area stretches instead of handing over.
+        // At its end, in the same gesture, the inner area stretches instead of handing over.
         scroll_at(cx, 150., -200., TouchPhase::Moved);
         assert_eq!(areas.inner.offset().y, px(-300.));
         assert_eq!(areas.outer.offset().y, px(0.));
@@ -1022,6 +1057,43 @@ mod tests {
         scroll_at(cx, 150., 0., TouchPhase::Ended);
         scroll_at(cx, 20., -50., TouchPhase::Moved);
         assert_eq!(areas.outer.offset().y, px(-50.));
+    }
+
+    #[gpui::test]
+    fn a_gesture_that_starts_at_the_inner_end_scrolls_the_outer_area(cx: &mut TestAppContext) {
+        let (areas, cx) = nested(cx, true);
+        scroll_at(cx, 150., 0., TouchPhase::Started);
+        scroll_at(cx, 150., -500., TouchPhase::Moved);
+        scroll_at(cx, 150., 0., TouchPhase::Ended);
+        cx.executor().advance_clock(Duration::from_secs(2));
+        draw(cx);
+        assert_eq!(areas.inner.offset().y, px(-300.), "the inner area is at its end");
+        let outer_before = areas.outer.offset().y;
+        // A new gesture going further down passes the inner area to the outer one.
+        scroll_at(cx, 150., 0., TouchPhase::Started);
+        scroll_at(cx, 150., -50., TouchPhase::Moved);
+        assert_eq!(areas.inner.offset().y, px(-300.));
+        assert!(areas.outer.offset().y < outer_before, "the outer area scrolls");
+        scroll_at(cx, 150., 0., TouchPhase::Ended);
+        // Going back up, the inner area takes it again.
+        cx.executor().advance_clock(Duration::from_secs(2));
+        scroll_at(cx, 150., 0., TouchPhase::Started);
+        let outer_now = areas.outer.offset().y;
+        let y = 150. + (outer_now - outer_before).as_f32();
+        scroll_at(cx, y, 30., TouchPhase::Moved);
+        assert!(areas.inner.offset().y > px(-300.), "the inner area scrolls back");
+        assert_eq!(areas.outer.offset().y, outer_now);
+    }
+
+    #[gpui::test]
+    fn a_mouse_wheel_at_the_inner_end_scrolls_the_outer_area(cx: &mut TestAppContext) {
+        let (areas, cx) = nested(cx, false);
+        scroll_at(cx, 150., -500., TouchPhase::Moved);
+        assert_eq!(areas.inner.offset().y, px(-300.));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        scroll_at(cx, 150., -40., TouchPhase::Moved);
+        assert_eq!(areas.inner.offset().y, px(-300.));
+        assert_eq!(areas.outer.offset().y, px(-40.), "a new wheel tick at the end goes outward");
     }
 
     #[gpui::test]

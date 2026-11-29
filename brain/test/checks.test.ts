@@ -2,9 +2,10 @@
 // can turn off (`check` in app.ts). Run: `node --test brain/test/*.test.ts`.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
 
 const home = mkdtempSync(join(tmpdir(), "checks-"));
@@ -78,6 +79,38 @@ test("a checks.json that is wrong says so, and nothing in it turns off the gate'
 	await assert.rejects(publish("A folder that is not there", ["spaces/list"]), /no-such-folder/);
 	rmSync(join(app, "spaces", "list", "SPACE.md"));
 	assert.equal(ruleProblems(app, new Map([["x.js", new Set([1])]]), { off: [], rules: [], problems: [] }).length, 0);
+});
+
+test("the default app ships rules it keeps itself: every line of seed/ passes seed/checks.json", () => {
+	const seed = fileURLToPath(new URL("../../seed", import.meta.url));
+	const checks = readChecks(seed);
+	assert.deepEqual(checks.problems, []);
+	assert.deepEqual(checks.rules.map((rule) => rule.name), ["colours", "fonts", "line-height"]);
+	const every = new Map<string, Set<number>>();
+	for (const path of readdirSync(seed, { recursive: true, encoding: "utf8" })) {
+		if (!path.endsWith(".js") || path.includes("node_modules")) continue;
+		const lines = readFileSync(join(seed, path), "utf8").split("\n").length;
+		every.set(path.split("\\").join("/"), new Set(Array.from({ length: lines }, (_, at) => at + 1)));
+	}
+	assert.ok(every.has("main.js") && every.has("settings/phone.js"), "the seed's files were found");
+	assert.deepEqual(ruleProblems(seed, every, checks), []);
+	// The rules say where a value lives, never which value: each is refused in a space and passes once it is the theme's.
+	const lines = (text: string) => {
+		writeFileSync(join(app, "probe.js"), text);
+		return ruleProblems(app, new Map([["probe.js", new Set([1])]]), checks).length;
+	};
+	assert.equal(lines('div().bg("#ff0000")'), 1);
+	assert.equal(lines("div().bg(`#ff0000`)"), 1);
+	assert.equal(lines('div().shadow([{ spread: 1, color: "#ff000033" }])'), 1);
+	assert.equal(lines('div().bg("#ffffff") // fixed colour: a code is read black on white'), 0);
+	assert.equal(lines("div().bg(tone(cx).accent)"), 0);
+	assert.equal(lines('export const theme = { dark: { accent: "#e5709b" }, radius: { card: 24 } };'), 0);
+	assert.equal(lines('div().font_family("Impact")'), 1);
+	assert.equal(lines("div().font_family(mono)"), 0);
+	assert.equal(lines("div().line_height(22)"), 1);
+	assert.equal(lines('div().line_height("22px").line_height(1.5).line_height(lineHeight.prose)'), 0);
+	assert.equal(lines("div().text_size(17).p(7).rounded(9).gap(3)"), 0, "sizes, distances and corners are never refused");
+	rmSync(join(app, "probe.js"));
 });
 
 test("an addition has no way to the gate: the brain it is given offers nothing that checks or skips a publish", () => {

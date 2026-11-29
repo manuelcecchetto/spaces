@@ -25,15 +25,16 @@ import Settings, { SECTIONS, sectionOf, spaceSection } from "./settings.js";
 import { app, chats, commands, data, follow, local, updates, writtenHere } from "./lib/brain.js";
 import { away, computers, emit, on } from "./lib/bus.js";
 import { route } from "./lib/links.js";
-import { ago, period } from "./lib/format.js";
+import { ago, period, plural } from "./lib/format.js";
+import { SHOWN, family, runCost, runLabel } from "./runs.js";
 import { REFRESH_PULL, RefreshPull } from "./lib/pull-refresh.js";
 import * as host from "host";
 import { backdrop, phone, ready } from "host";
 import { call } from "brain";
 import { looks } from "./lib/page.js";
 import { arrived, enter, hold, motion, moving, restage } from "./motion.js";
-import { ring } from "./ring.js";
-import { depth, frame, installTheme, radius, space, tone, type, wear } from "./theme.js";
+import { ringMark, ring } from "./ring.js";
+import { depth, frame, installTheme, paper, radius, scrim, space, tone, type, wear } from "./theme.js";
 import { MENU_BUTTON, Pan, afloat, ROW, sheetFoot, backLink, button, dialog, dialogActions, dialogButton, icon, iconButton, menu, freshness, menuItem, menuLabel, navLabel, navRow, pressed, rule, setFresh, setSheet, setWayBack, keys, shortcut, solid } from "./ui.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
@@ -153,6 +154,14 @@ export default class Window extends View {
     /** The conversation the sheet shows. With none, and no space, it shows home. @type {number | undefined} */
     this.chatId = typeof open.chat === "number" ? open.chat : undefined;
     /**
+     * A new conversation of a space opened in full (the notch's open button): the sheet shows the conversation's
+     * page, empty, and its first message makes it in that space. `newFor` is the space asked for, taken up by the
+     * "select" sent with it. @type {string | undefined}
+     */
+    this.newIn = typeof open.newIn === "string" && this.chatId === undefined ? open.newIn : undefined;
+    /** @type {string | undefined} */
+    this.newFor = undefined;
+    /**
      * The trail: what the sheet shows when it shows a space, and the way the person came to it. The first step is
      * where they started (a space picked in the sidebar, or home when one of its links brought them), each link
      * they followed added a step, and going back takes the last one off. Every step stays drawn, the ones under
@@ -201,6 +210,12 @@ export default class Window extends View {
     this.question = cx.new(Question, { skip: this.chatId });
     /** What the agent asked and waits on, in any conversation. @type {{ chat: number }[]} */
     this.asked = [];
+    /** The conversations other work started (`runs.js`), listed under the one that started them. @type {import("./runs.js").Run[]} */
+    this.runs = [];
+    /** Whether the runs were told yet: until then a conversation that is not listed may still be one. */
+    this.runsKnown = false;
+    /** The groups of runs the person opened or folded away, by the row they stand under; others open while one works. @type {Map<string, boolean>} */
+    this.runsOpen = new Map();
     // The way to the agent from a space, hanging from the top of the window over it (`notch.js`): the conversation
     // the space uses, or the conversation of the sidebar whose agent brought the person here.
     this.notch = cx.new(Notch, {});
@@ -328,6 +343,12 @@ export default class Window extends View {
 
     follow(cx, "chats", (list, cx) => this.listed(list, cx));
     follow(cx, "questions", (list) => (this.asked = list ?? []));
+    follow(cx, "runs", (list) => {
+      this.runs = Array.isArray(list) ? list : [];
+      this.runsKnown = true;
+      this.gone();
+      this.backing();
+    });
     follow(cx, "assistants", (map) => ((this.assistants = map ?? {}), this.arrange()));
     follow(cx, "spaces", (ids, cx) => this.load(ids, cx));
     follow(cx, "space-settings", (ids) => (this.spaceSettings = ids ?? []));
@@ -396,12 +417,15 @@ export default class Window extends View {
     });
     on(cx, "action-error", (error) => window.push_toast({ title: error.text }));
     on(cx, "select", (id, cx) => {
-      if (this.trail.length > 0 || this.section !== undefined || this.chatId !== id)
-        this.turn(id === undefined ? this.home : this.chat, cx);
+      const was = this.newIn;
+      this.newIn = id === undefined ? this.newFor : undefined;
+      this.newFor = undefined;
+      if (this.trail.length > 0 || this.section !== undefined || this.chatId !== id || this.newIn !== was)
+        this.turn(this.sheetChat(), cx);
       this.chatId = id;
       this.backing();
       // The keyboard goes to the field of what is now in sight; what had it may be gone (home's field, the notch).
-      if (phone() === null) emit("type", id === undefined ? "home" : "chat");
+      if (phone() === null) emit("type", id === undefined && this.newIn === undefined ? "home" : "chat");
       this.cut(0);
       this.section = undefined;
       this.unread.delete(id);
@@ -409,6 +433,14 @@ export default class Window extends View {
       this.attached = {};
       this.remember();
       this.arrange();
+    });
+    // A new conversation of a space, in full: `{ space, text }` from the notch's open button. The words written in
+    // the notch go to the page's field.
+    on(cx, "new-in", (message) => {
+      if (typeof message?.space !== "string" || !this.spaces.some((entry) => entry.id === message.space)) return;
+      this.newFor = message.space;
+      emit("select", undefined);
+      if (typeof message.text === "string" && message.text.trim() !== "") emit("draft", { place: "chat", text: message.text });
     });
     // The agent of a conversation shows a space: the conversation comes along, in the notch, so the person is not
     // taken away from it. It is sent before the "open" that shows the space. A conversation that moved to the space
@@ -440,6 +472,8 @@ export default class Window extends View {
     // A space, or a page of one, as a trail of its own: `emit("open", "<space id>")` from the sidebar and home,
     // `{ space, page, id, title }` from the agent's `show`.
     on(cx, "open", (place, cx) => {
+      // A new conversation of a space not sent is left with the space it was of.
+      this.newIn = undefined;
       const away = this.elsewhere;
       this.elsewhere = undefined;
       const id = typeof place === "string" ? place : place?.space;
@@ -540,27 +574,50 @@ export default class Window extends View {
     // The conversation that was open is gone: home, when it is what the sheet shows. `chatId` still names it while a
     // space or Settings is in front, and the person stays there: it is only forgotten, so leaving Settings or the
     // trail does not go back to it.
-    if (this.chatId !== undefined && this.chatId >= 0 && !list.some((chat) => chat.id === this.chatId)) {
-      if (this.trail.length === 0 && this.section === undefined) emit("select", undefined);
-      else ((this.chatId = undefined), this.remember());
-    }
+    this.gone();
     this.backing();
+  }
+
+  /** Leaves a conversation that is no longer there: neither listed nor a run's. */
+  gone() {
+    const id = this.chatId;
+    if (id === undefined || id < 0 || !this.runsKnown || this.loading.has("chats")) return;
+    if (this.chats.some((chat) => chat.id === id) || this.runs.some((run) => run.chat === id)) return;
+    if (this.trail.length === 0 && this.section === undefined) emit("select", undefined);
+    else ((this.chatId = undefined), this.remember());
+  }
+
+  /** The run the conversation in full is, when other work started it. */
+  run() {
+    return this.runs.find((run) => run.chat === this.chatId);
   }
 
   /** Where Back goes, by name, for the phone's pill: the step before on the trail, or a conversation's space. */
   wayBackTitle() {
     if (this.trail.length > 1) return this.trail[this.trail.length - 2]?.title ?? null;
-    if (this.trail.length === 0 && this.spaceId === undefined && this.section === undefined && this.chatId !== undefined) return this.backName ?? null;
+    if (this.trail.length === 0 && this.spaceId === undefined && this.section === undefined && (this.chatId !== undefined || this.newIn !== undefined)) return this.backName ?? null;
     return null;
   }
 
   /** Tells the conversation in full the name of its space, for its way back (`back`); none for one of no space. */
   backing() {
-    const home = this.chats.find((chat) => chat.id === this.chatId)?.space;
-    const name = home === undefined ? undefined : this.spaces.find((entry) => entry.id === home)?.name;
-    if (name === this.backName) return;
+    const home = this.chatId === undefined ? this.newIn : this.chats.find((chat) => chat.id === this.chatId)?.space;
+    // A run's way back is the conversation that started it.
+    const run = this.run();
+    const starter = run === undefined ? undefined : this.chats.find((chat) => chat.id === family([run], this.chats).under.keys().next().value);
+    const name = starter?.title ?? (home === undefined ? undefined : this.spaces.find((entry) => entry.id === home)?.name);
+    const space = this.chatId === undefined ? this.newIn : undefined;
+    const said = JSON.stringify([name, space, run?.status, run?.usage?.cost]);
+    if (said === this.backSaid) return;
+    this.backSaid = said;
     this.backName = name;
-    this.chat.set_props({ back: name });
+    this.backSpace = space;
+    this.chat.set_props({ back: name, space, run: run === undefined ? undefined : { label: runLabel(run), status: run.status, model: run.model, cost: runCost(run), error: run.error } });
+  }
+
+  /** What the sheet shows with no space and no Settings: the conversation, a new one of a space, or home. */
+  sheetChat() {
+    return this.chatId === undefined && this.newIn === undefined ? this.home : this.chat;
   }
 
   /**
@@ -588,7 +645,7 @@ export default class Window extends View {
     if (at < 0) return;
     this.cut(at);
     if (this.trail.length === 1 && this.trail[0].home) this.cut(0);
-    if (this.trail.length === 0) (this.turn(this.chatId === undefined ? this.home : this.chat, cx), this.arrange());
+    if (this.trail.length === 0) (this.turn(this.sheetChat(), cx), this.arrange());
     else ((this.how = "pop"), this.moved(cx));
   }
 
@@ -806,6 +863,10 @@ export default class Window extends View {
   back(cx) {
     // In Settings, Back leaves it, as the sidebar's Back row does.
     if (this.section !== undefined) return this.leave(cx);
+    // From a run, back to the conversation that started it.
+    const run = this.trail.length === 0 ? this.run() : undefined;
+    const starter = run === undefined ? undefined : family([run], this.chats).under.keys().next().value;
+    if (starter !== undefined) return void emit("select", starter);
     const chat = this.trail.length === 0 && this.section === undefined ? this.chats.find((entry) => entry.id === this.chatId) : undefined;
     if (chat?.space !== undefined && this.spaces.some((entry) => entry.id === chat.space)) {
       emit("beside", { space: chat.space, chat: null });
@@ -813,6 +874,8 @@ export default class Window extends View {
       emit("open", chat.space);
       return;
     }
+    // A new conversation of a space not sent yet: back to the space.
+    if (this.trail.length === 0 && this.section === undefined && this.newIn !== undefined && this.spaces.some((entry) => entry.id === this.newIn)) return void emit("open", this.newIn);
     this.backTo(this.trail.length - 2, cx);
   }
 
@@ -1231,7 +1294,7 @@ export default class Window extends View {
    */
   remember() {
     const trail = this.trail.map(({ home, space, page, id, title }) => (home ? { home: true, title } : { space, page, id, title }));
-    window.sessionStorage.setItem("open", JSON.stringify({ chat: this.chatId, section: this.section, trail }));
+    window.sessionStorage.setItem("open", JSON.stringify({ chat: this.chatId, section: this.section, trail, ...(this.newIn === undefined ? {} : { newIn: this.newIn }) }));
     // The conversation in sight, open in full or brought along to the space's notch: the agent does not notify about
     // what the person is looking at.
     const chat = this.section !== undefined ? null : this.trail.length === 0 ? (this.chatId ?? null) : (this.attached[this.spaceId ?? ""] ?? null);
@@ -1435,7 +1498,7 @@ export default class Window extends View {
       .on_action("zoom_reset", (_event, cx) => this.zoomBy(0, cx))
       // ⌘K opens the notch of the open space with the keyboard in its field.
       // ⌘K puts the keyboard where the agent is asked: the notch over a space, else the field of the conversation or home.
-      .on_action("ask", () => emit(current !== undefined ? "notch" : "type", current !== undefined ? "type" : this.chatId === undefined ? "home" : "chat"))
+      .on_action("ask", () => emit(current !== undefined ? "notch" : "type", current !== undefined ? "type" : this.chatId === undefined && this.newIn === undefined ? "home" : "chat"))
       // ⌘1 to ⌘9: the spaces at the top of the sidebar, in its order.
       .map((el) => NTH.reduce((el, n) => el.on_action(`space_${n}`, () => this.nth(n)), el))
       .child(
@@ -1470,7 +1533,7 @@ export default class Window extends View {
                         div()
                           .size_full()
                           .map(enter(`stage-${this.stage}`, cx, { order: 0, rise: 8 }))
-                          .child(this.section !== undefined ? this.settingsPane() : this.chatId === undefined ? this.home : this.chat),
+                          .child(this.section !== undefined ? this.settingsPane() : this.sheetChat()),
                   )
                   .child(this.parking(cx))
                   .child(this.pinned(asking, cx))
@@ -1565,7 +1628,7 @@ export default class Window extends View {
           : div()
               .size_full()
               .map(enter(`stage-${this.stage}`, cx, { order: 0, rise: 8 }))
-              .child(this.section !== undefined ? this.settingsPane() : this.chatId === undefined ? this.home : this.chat),
+              .child(this.section !== undefined ? this.settingsPane() : this.sheetChat()),
       )
       .child(this.parking(cx))
       .child(this.pinned(asking, cx, home + (current !== undefined ? HANG : 0)))
@@ -1576,7 +1639,7 @@ export default class Window extends View {
       .size_full()
       .relative()
       // No desktop is blurred behind a phone's window: the glass's tint is laid over the paper of the appearance.
-      .bg(cx.theme().is_dark ? "#000000" : "#ffffff")
+      .bg(paper(cx))
       .track_focus(this.focus)
       .on_action("go_back", (_event, cx) => this.back(cx))
       // A pan to the right from the left edge, that nothing in the sheet took, pulls the drawer out.
@@ -1609,7 +1672,7 @@ export default class Window extends View {
             }, cx, { box: MENU_BUTTON.box, mark: MENU_BUTTON.mark })
               .rounded_full()
               .text_color(colors.fg)
-              .bg(colors.glass),
+              .bg(colors.raised),
           ),
       ))
       // The way back, as ChatGPT's switch: a glass pill in the middle of the top, level with the menu button.
@@ -1626,10 +1689,7 @@ export default class Window extends View {
                 .flex_none()
                 .h(MENU_BUTTON.box)
                 .rounded_full()
-                .border(1)
-                .border_color(colors.line)
-                .bg(cx.theme().is_dark ? "#000000" : "#ffffff")
-                .shadow(depth(cx).glass)
+                .bg(colors.pane)
                 .child(
                   h_flex()
                     .id("phone-back")
@@ -1637,17 +1697,17 @@ export default class Window extends View {
                     .max_w(220)
                     .items_center()
                     .gap(4)
-                    .pl(12)
-                    .pr(18)
+                    .pl(8)
+                    .pr(14)
                     .rounded_full()
-                    .bg(colors.glass)
-                    .text_size(type.body)
+                    .bg(colors.raised)
+                    .text_size(type.ui)
                     .font_medium()
                     .text_color(colors.fg)
                     .cursor_pointer()
                     .active(pressed)
                     .on_click(() => emit("back"))
-                    .child(icon("chevron-left", 20))
+                    .child(icon("arrow-left", 18))
                     .child(div().min_w_0().truncate().child(this.wayBackTitle() ?? "")),
                 ),
             ),
@@ -1661,7 +1721,7 @@ export default class Window extends View {
           .id("phone-scrim")
           .absolute()
           .inset_0()
-          .bg("#00000059")
+          .bg(scrim)
           .opacity(docked ? 0 : out)
           .transition("opacity", follow)
           .when(docked || (out === 0 && !open), (el) => el.invisible())
@@ -1681,7 +1741,7 @@ export default class Window extends View {
           .left(-(wide + 24) * (1 - out))
           .transition("left", follow)
           .w(wide)
-          .bg(cx.theme().is_dark ? "#000000" : "#ffffff")
+          .bg(paper(cx))
           .when(!docked, (el) => el.shadow(depth(cx).sheet))
           .child(
             v_flex()
@@ -1974,7 +2034,8 @@ export default class Window extends View {
         .justify_center().items_center().gap(6)
         .opacity(Math.min(1, Math.max(0, (lift - 10) / 18)))
         .text_size(type.small).text_color(ready ? colors.fg : colors.muted)
-        .when(distance > 0, (el) => el.child(icon("refresh-cw", 12)).child(ready ? "Release to update" : "Pull to update")),
+        // The ring draws itself as far as the pull has come, and is whole when letting go updates.
+        .when(distance > 0, (el) => el.child(ringMark(cx, { width: 22, share: distance / REFRESH_PULL, color: ready ? colors.fg : colors.muted })).child(ready ? "Release to update" : "Pull to update")),
     );
     const scroller = div()
       .id(`scroll-${step.n}`)
@@ -2023,7 +2084,7 @@ export default class Window extends View {
                     glyph: "square-pen",
                     label: "New chat",
                     rail,
-                    selected: inChat && this.chatId === undefined,
+                    selected: inChat && this.chatId === undefined && this.newIn === undefined,
                     trailing: shortcut("⌘N", cx),
                     onClick: () => emit("select", undefined),
                   },
@@ -2153,7 +2214,7 @@ export default class Window extends View {
                   .size(22)
                   .items_center()
                   .justify_center()
-                  .rounded(6)
+                  .rounded(radius.small)
                   .text_color(colors.muted)
                   .cursor_pointer()
                   .hover((style) => style.bg(colors.raised).text_color(colors.fg))
@@ -2461,7 +2522,9 @@ export default class Window extends View {
     let heading = "";
     // Once a conversation of a space is listed with its icon, the others keep an icon's room, so the names line up.
     const inset = this.chats.some((chat) => chat.space !== undefined);
+    const started = family(this.runs, this.chats);
     for (const chat of this.chats) {
+      const runs = started.under.get(chat.id) ?? [];
       const home = chat.space === undefined ? undefined : this.spaces.find((entry) => entry.id === chat.space);
       const when = period(chat.updatedAt);
       if (when !== heading) rows.push(this.slot(`label-${when}`, navLabel((heading = when), cx, this.rail), cx));
@@ -2495,13 +2558,100 @@ export default class Window extends View {
             onClick: () => (chat.space === undefined ? emit("select", chat.id) : this.visit(chat)),
           },
           cx,
-          )).when(waiting, (el) => el.child(this.tint(`chat-${chat.id}`, cx))).when(mark.drawn, (el) => el.child(this.wash(`chat-${chat.id}`, mark.on, cx))),
+          )).when(waiting, (el) => el.child(this.tint(`chat-${chat.id}`, cx))).when(mark.drawn, (el) => el.child(this.wash(`chat-${chat.id}`, mark.on, cx)))
+            .when(runs.length > 0 && !this.rail, (el) => el.children(this.guides(0, [], false, true, cx))),
           cx,
           this.first !== undefined && !this.first.has(chat.id),
         ),
       );
       if (read) arrived(`unread-${chat.id}`, cx, { shown: false });
+      rows.push(...this.runRows(`chat-${chat.id}`, runs, 1, inChat, cx));
     }
+    if (started.loose.length > 0) {
+      rows.push(this.slot("label-background", navLabel("Background", cx, this.rail), cx));
+      rows.push(...this.runRows("background", started.loose, 0, inChat, cx));
+    }
+    return rows;
+  }
+
+  /**
+   * The conversations other work started, under the row they belong to (`key`): one row that counts them and folds
+   * them away, then each run, tied to it with the lines the spaces within a space have (`guides`). They show while
+   * one of them works, unless the person folded them, and stay folded once all ended, unless the person opened them.
+   * @param {string} key @param {import("./runs.js").Run[]} list @param {number} depth @param {boolean} inChat @param {Context} cx
+   */
+  runRows(key, list, depth, inChat, cx) {
+    if (list.length === 0 || this.rail) return [];
+    const colors = tone(cx);
+    const running = list.filter((run) => run.status === "running").length;
+    const failed = list.filter((run) => run.status === "failed").length;
+    const open = this.runsOpen.get(key) ?? (depth > 0 && running > 0);
+    const place = (/** @type {string} */ id, /** @type {number} */ level, /** @type {boolean[]} */ lines, /** @type {boolean} */ last, /** @type {boolean} */ opens, /** @type {import("gpui-kit").Element} */ row) =>
+      this.slot(
+        id,
+        h_flex()
+          .w_full()
+          .relative()
+          .children(this.guides(level, lines, last, opens, cx))
+          .child(div().flex_none().h(1).w(level * INDENT))
+          .child(div().flex_1().min_w_0().child(row)),
+        cx,
+      );
+    const head = navRow(
+      {
+        id: `runs-${key}`,
+        glyph: depth === 0 ? "layers" : "bot",
+        label: depth === 0 ? plural(list.length, "run", "runs") : plural(list.length, "agent", "agents"),
+        trailing: h_flex()
+          .gap(6)
+          .items_center()
+          .text_size(type.small)
+          .when(running > 0, (el) => el.child(Spinner.new().size("xsmall").color(colors.muted)))
+          .when(running === 0 && failed > 0, (el) => el.child(div().text_color(colors.warn).child(`${failed} failed`)))
+          .child(icon(open ? "chevron-down" : "chevron-right", 14).text_color(colors.faint)),
+        onClick: (_event, cx) => {
+          this.runsOpen.set(key, !open);
+          cx.notify();
+        },
+      },
+      cx,
+    );
+    const rows = [place(`runs-${key}`, depth, [], true, open, head)];
+    if (!open) return rows;
+    const shown = list.slice(0, SHOWN);
+    const lines = depth === 0 ? [] : [false];
+    shown.forEach((run, at) => {
+      const last = at === shown.length - 1 && list.length <= SHOWN;
+      const home = run.space === null ? undefined : this.spaces.find((entry) => entry.id === run.space);
+      rows.push(
+        place(
+          `run-${run.chat}`,
+          depth + 1,
+          lines,
+          last,
+          false,
+          navRow(
+            {
+              id: `run-${run.chat}`,
+              glyph: depth === 0 ? (home?.glyph ?? "bot") : undefined,
+              label: runLabel(run),
+              selected: inChat && this.chatId === run.chat,
+              trailing:
+                run.status === "running"
+                  ? Spinner.new().size("xsmall").color(colors.muted)
+                  : div()
+                      .text_size(type.small)
+                      .text_color(run.status === "failed" ? colors.warn : colors.faint)
+                      .child(run.status === "failed" ? "failed" : run.status === "stopped" ? "stopped" : runCost(run) || ago(run.endedAt ?? run.startedAt)),
+              onClick: () => emit("select", run.chat),
+            },
+            cx,
+          ),
+        ),
+      );
+    });
+    if (list.length > SHOWN)
+      rows.push(this.slot(`runs-${key}-more`, div().pl((depth + 1) * INDENT + space.md).py(6).text_size(type.small).text_color(colors.faint).child(`and ${list.length - SHOWN} earlier`), cx));
     return rows;
   }
 
@@ -2881,7 +3031,7 @@ export default class Window extends View {
           .size(22)
           .items_center()
           .justify_center()
-          .rounded(6)
+          .rounded(radius.small)
           .text_color(colors.muted)
           .cursor_pointer()
           .hover((style) => style.bg(colors.raised).text_color(colors.fg))

@@ -1,0 +1,25 @@
+{
+  "rules": [
+    {
+      "name": "colours",
+      "files": "**/*.js",
+      "except": ["theme.js", "space-look.js", "onboarding/**", "lib/pele.js", "lib/mathjax.js", "**/web/**"],
+      "pattern": "^(?!.*// fixed colour).*\\.(bg|text_color|border_color|shadow|paint_path)\\(.*[\"'`]#[0-9a-fA-F]{3,8}\\b",
+      "message": "A colour is written where it is drawn. Take it from the theme (`tone(cx).accent`, `.panel`, `.muted`…); for a colour the theme lacks, add it to `dark` and `light` in theme.js under a name that says what it is for, and read it from `tone(cx)`; a space changes any of them for itself in its `theme` export. Then a change of look reaches it. A colour that must never change with the look (a QR code) ends its line with `// fixed colour`."
+    },
+    {
+      "name": "fonts",
+      "files": "**/*.js",
+      "except": ["theme.js", "space-look.js", "onboarding/**", "**/web/**"],
+      "pattern": "\\.font_family\\(\\s*[\"'`]",
+      "message": "A font family is named where it is drawn. Use `sans` or `mono` from theme.js; to set a space in another family, name it in the space's `theme` export (`sans: \"Georgia\"`), and for the whole app in theme.js."
+    },
+    {
+      "name": "line-height",
+      "files": "**/*.js",
+      "except": ["**/web/**"],
+      "pattern": "\\.line_height\\(\\s*\\d{2,}(\\.\\d+)?\\s*\\)",
+      "message": "`.line_height(22)` is 22 times the text size. Write a multiple (`lineHeight.normal` from theme.js, or 1.5) or a length (`\"22px\"`)."
+    }
+  ]
+}

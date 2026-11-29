@@ -18,6 +18,7 @@ import { clock, number, span } from "./lib/format.js";
 import { entering } from "./motion.js";
 import { frame, mono, radius, space, tone, type } from "./theme.js";
 import { phone } from "host";
+import { call } from "brain";
 import { COLUMN } from "./layout.js";
 import { stepDrawing, toolOf } from "./steps.js";
 import { MENU_BUTTON, attachments, fieldInset, backLink, icon, keys, pressed, sheetFoot } from "./ui.js";
@@ -215,6 +216,11 @@ export default class Chat extends View {
     // In the sheet, the window says which space the conversation is of: its name is the way back.
     if (!this.bound) {
       this.backTo = /** @type {any} */ (props)?.back;
+      // A new conversation opened in full from a space's notch is that space's: its first message makes it there.
+      const space = /** @type {any} */ (props)?.space;
+      if (space !== this.space) ((this.space = space), this.address(this.busy));
+      /** The run this conversation is, when other work started it: it is read and stopped, not written to. */
+      this.run = /** @type {any} */ (props)?.run;
       return;
     }
     this.wanted = props?.chat;
@@ -226,7 +232,7 @@ export default class Chat extends View {
 
   /** Tells the prompt field whom it writes to. @param {boolean} busy */
   address(busy) {
-    this.composer.set_props({ chat: this.id, busy, asking: this.asking });
+    this.composer.set_props({ chat: this.id, busy, asking: this.asking, space: this.id === undefined ? this.space : undefined });
   }
 
   /** @param {number | undefined} id @param {Context} cx */
@@ -406,7 +412,62 @@ export default class Chat extends View {
           .when(this.armed && this.busy && !this.asking, (el) =>
             el.child(div().px(space.sm).text_size(type.small).text_color(tone(cx).muted).child("Press Esc again to stop")),
           )
-          .child(this.asking ? this.question : this.composer),
+          .child(this.run !== undefined && !this.bound ? this.runBar(cx) : this.asking ? this.question : this.composer),
+      );
+  }
+
+  /**
+   * What stands in the field's place under a run (a conversation other work started): what it is and how it is
+   * going, and Stop while it works. Nobody writes to it: what it was asked came from the work that started it.
+   * @param {Context} cx
+   */
+  runBar(cx) {
+    const colors = tone(cx);
+    const run = this.run;
+    const working = run.status === "running";
+    const state = working ? "Working" : run.status === "done" ? "Done" : run.status === "stopped" ? "Stopped" : "Failed";
+    const words = [run.model, run.cost, run.status === "failed" ? run.error : null].filter(Boolean).join(" · ");
+    return h_flex()
+      .id("run-bar")
+      .w_full()
+      .min_h(48)
+      .px(space.md)
+      .py(space.sm)
+      .gap(space.sm)
+      .items_center()
+      .rounded(radius.field ?? radius.card)
+      .border(1)
+      .border_color(colors.line)
+      .bg(colors.panel)
+      .child(working ? Spinner.new().size("xsmall").color(colors.muted) : icon(run.status === "done" ? "check" : run.status === "failed" ? "triangle-alert" : "square", 14).text_color(run.status === "done" ? colors.ok : run.status === "failed" ? colors.warn : colors.muted))
+      .child(
+        v_flex()
+          .flex_1()
+          .min_w_0()
+          .child(div().truncate().text_size(type.ui).text_color(colors.fg).child(`${state} · ${run.label}`))
+          .when(words !== "", (el) => el.child(div().truncate().text_size(type.small).text_color(colors.muted).child(words))),
+      )
+      .when(working && this.id !== undefined, (el) =>
+        el.child(
+          Button.new("run-stop")
+            .flex()
+            .flex_none()
+            .h(28)
+            .px(space.md)
+            .gap(6)
+            .items_center()
+            .rounded(radius.control)
+            .border(1)
+            .border_color(colors.lineStrong)
+            .text_size(type.ui)
+            .text_color(colors.fg)
+            .cursor_pointer()
+            .hover((style) => style.bg(colors.hover))
+            .active(pressed)
+            .on_click(() => void call("chat.stop", { chat: this.id }).catch(() => {}))
+            .child(icon("square", 12))
+            .child("Stop"),
+        ),
       );
   }
 
@@ -513,7 +574,7 @@ export default class Chat extends View {
           div()
             .w_full()
             .text_size(type.prose)
-            .line_height(1.65)
+            .line_height(1.6)
             .text_color(colors.fg)
             .map(this.come(turn.answer?.id ?? "", 6))
             .child(this.prose(`answer-${turn.answer?.id}`, turn.answer?.text ?? "", turn.answer?.images, colors)),
@@ -601,7 +662,7 @@ export default class Chat extends View {
             .p(space.md)
             .when(note.files.length > 0, (el) => el.child(attachments(note.files, colors)))
             .when(note.text !== "", (el) =>
-              el.child(div().text_size(type.body).line_height(1.55).text_color(colors.fg).child(note.text)),
+              el.child(div().text_size(type.body).line_height(1.5).text_color(colors.fg).child(note.text)),
             ),
         ),
       );
@@ -631,7 +692,7 @@ export default class Chat extends View {
           .pb(space.sm)
           .border_b(1)
           .border_color(colors.line)
-          .text_size(13.5)
+          .text_size(type.ui)
           .cursor_pointer()
           .on_click((_event, cx) => this.toggle(() => this.folds.set(key, !open), cx))
           .hover((style) => style.text_color(colors.fg))
@@ -666,7 +727,7 @@ export default class Chat extends View {
         .map(this.come(step.id, 6))
         .px(6)
         .py(6)
-        .text_size(13.5)
+        .text_size(type.ui)
         .line_height(1.6)
         // Muted and italic, set on the text view itself: a markdown view does not take its container's colour.
         .child(TextView.markdown(`thinking-${step.id}`, step.text).selectable(true).text_color(colors.muted).italic());
@@ -752,7 +813,7 @@ export default class Chat extends View {
       div()
         .flex_none()
         .font_family(mono)
-        .text_size(11)
+        .text_size(type.tiny)
         .text_color(colors.faint)
         .child(step.timeout === undefined ? length : `${length} / ${span(step.timeout).replace(/ 00s$/, "")}`),
     ];
@@ -828,7 +889,7 @@ export default class Chat extends View {
         .px(6)
         .py(1)
         .rounded(radius.small)
-        .text_size(11)
+        .text_size(type.tiny)
         .text_color(colors.faint)
         .cursor_pointer()
         .hover((style) => style.text_color(colors.fg).bg(colors.hover))
@@ -867,7 +928,7 @@ export default class Chat extends View {
           .items_center()
           .border_t(1)
           .border_color(colors.line)
-          .text_size(11)
+          .text_size(type.tiny)
           .text_color(colors.faint)
           .child(
             div()
@@ -956,7 +1017,7 @@ export default class Chat extends View {
         .border_color(colors.line)
         .bg(colors.panel)
         .font_family(mono)
-        .text_size(11.5)
+        .text_size(type.tiny)
         .text_color(colors.muted)
         .child(step.target.slice(cut + 1)),
       rest(cut > 0 ? step.target.slice(0, cut) : ""),

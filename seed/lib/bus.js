@@ -24,6 +24,7 @@
 //   notch-shown true | false (notch.js sends it)                                          whether the notch over the space is open
 //   type        "home" | "chat"                                                           the keyboard to that prompt field (composer.js)
 //   draft       { place: "home" | "chat", text }                                          words put in that prompt field, not sent (composer.js)
+//   new-in      { space, text } (notch.js)                                                a new conversation of a space in full (main.js)
 //   keys        null                                                                      the keyboard back to the window, for its shortcuts
 //   drop        [Upload] (brain: files dropped or pasted on the window)                   main.js routes them on as attach
 //   drop-started { id, count }, drop-ended { id } (the host)                              files are being kept; main.js sends attaching

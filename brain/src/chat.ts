@@ -5,7 +5,8 @@
 // the scripts key what they draw by `id`. Each turn says what it cost (`usage`), and the view how full the model's
 // context is (`context`): what the brain knows is passed on, so the app can show it however it likes. The raw
 // entries are `chat.entries`.
-import type { AssistantMessage, ToolResultMessage, Usage, UserMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message, ToolResultMessage, Usage, UserMessage } from "@earendil-works/pi-ai";
+import { estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
 	AssistantEntry,
 	CompactionEntry,
@@ -453,6 +454,11 @@ export function reduce(view: View, waiting: readonly (Said & { readonly at?: num
 			const turn = turns.at(-1) ?? open(String(entry.id), "", (message as { timestamp?: number } | undefined)?.timestamp ?? 0);
 			const at = (message as { timestamp?: number } | undefined)?.timestamp;
 			(turn.compacted ??= []).push({ id: `compaction:${entry.id}`, reason: String((entry.data as { reason?: string } | undefined)?.reason ?? "manual"), ...(at === undefined ? {} : { at }), step: turn.steps.length });
+			// The context is smaller from now on, but no reply has said by how much yet: until the next one does, it is
+			// the summary and what was kept, estimated. Waiting for that reply left the meter full for minutes, or for
+			// good when the conversation went idle after the compaction.
+			const before = context as ContextUse | null;
+			if (before !== null) context = { used: compactedSize(entries, entry), window: before.window, model: before.model };
 		} else if (ToolResultEntry.is(entry) && message !== undefined) {
 			// A turn that was stopped ends with a tool's result, not with words.
 			const turn = turns.at(-1);
@@ -542,6 +548,21 @@ function count(turn: Turn, message: AssistantMessage): void {
 	sum.reasoning += usage.reasoning ?? 0;
 	sum.cost += usage.cost?.total ?? 0;
 	sum.replies += 1;
+}
+
+/**
+ * How big the context is right after a compaction: its summary and the entries it kept (from its `head`), estimated
+ * message by message. Not `estimateContextTokens`, which starts from the newest reply's usage, and that reply's usage
+ * is of the context before the compaction.
+ */
+export function compactedSize(entries: readonly EntryRecord[], compaction: EntryRecord): number {
+	const head = compaction.head;
+	let used = 0;
+	for (const one of entries) {
+		if (one.id === compaction.id || (head !== undefined && one.id >= head && one.id < compaction.id))
+			for (const message of one.model ?? []) used += estimateMessageTokens(message as Message);
+	}
+	return used;
 }
 
 /** How full the context was after a reply: all it read, cached or not, and what it wrote, which the next reply reads. */

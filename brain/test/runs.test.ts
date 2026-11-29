@@ -117,6 +117,15 @@ test("a run is recorded with its answer and spend, and one a restart cut off is 
 		assert.equal(listed.at(-1)?.status, "done");
 		assert.equal(listed.at(-1)?.text, "Three dinners.");
 		assert.equal(listed.at(-1)?.submission, undefined);
+		// A run says who started it when it was told, and nothing otherwise: a window nests it under that conversation.
+		assert.deepEqual([(listed.at(-1) as { parent?: unknown }).parent, (listed.at(-1) as { by?: unknown }).by], [null, null]);
+		const child = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: asChange({ model, thinkingLevel: "off", cwd: home, instructions: null, tools: null }) }, context);
+		answers.setResponses([fauxAssistantMessage("From the child.")]);
+		const asked = await child.submit({ type: "input", content: "Read the sidebar." }, context);
+		await store.start({ name: "lane", chat: child.id as number, space: "sweep", parent: chat, by: `agent:${chat}`, title: "Read the sidebar.", model: "faux/one", startedAt: Date.now(), submission: asked.id as unknown as number });
+		await store.settle(child.id as number);
+		const lane = (current("runs").value as { name: string; parent: number; by: string; title: string; status: string }[]).at(-1);
+		assert.deepEqual([lane?.name, lane?.parent, lane?.by, lane?.title, lane?.status], ["lane", chat, `agent:${chat}`, "Read the sidebar.", "done"]);
 		assert.equal(store.chatOf("dinners"), undefined);
 
 		// A run under way when the brain stops: the next brain finds it running and settles it once the engine answers.

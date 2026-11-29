@@ -205,6 +205,19 @@ export const tone = (cx) => (cx.theme().is_dark ? worn.dark : worn.light);
 /** The shadows of the appearance the system is in. @param {import("gpui-kit").Context} cx */
 export const depth = (cx) => (cx.theme().is_dark ? worn.darkDepth : worn.lightDepth);
 
+// Colours and fades that are the same in every palette, kept here so that no view writes one itself (`checks.json`
+// refuses a colour written where it is drawn). They are values like the rest: change them here.
+/** No colour at all: a fill that must be there and not show. */
+export const clear = "#00000000";
+/** What the glass reads as where nothing is behind the window: a phone, a picture of a space. @param {import("gpui-kit").Context} cx */
+export const paper = (cx) => (cx.theme().is_dark ? "#000000" : "#ffffff");
+/** A veil over the window under what stands in front of it. */
+export const scrim = "#00000059";
+/** A dark patch over a picture, and what is written on it. */
+export const shade = { fill: "#000000a6", ink: "#ffffff" };
+/** How much of its ink a control keeps under the pointer, while held, and while it cannot be used. */
+export const dim = { hover: 0.88, pressed: 0.62, disabled: 0.45 };
+
 /** The same colours as the tokens the native controls draw from: buttons, text editing, markdown, menus, charts. */
 const tokens = (c) => ({
   colors: {

@@ -12,7 +12,7 @@ Why: in a release build the window grew slower with every publish. A publish loa
 few, one render of the root view (`main.js`) took 2 to 21 s of JavaScript, the main thread stayed at 100 % and a
 click took over 5 s. The same app on the interpreter (any debug build) renders in milliseconds. Reproduced
 2026-11-15 by replaying an agent building a space on a scratch home with the release build, with and without this
-patch (`AGENTS.md`, "Facts that cost time once").
+patch (`docs/notes/runtime.md`).
 
 Remove it when a gpui-shell release keeps a long-running runtime fast across application generations with the JIT
 on: rerun that replay against the new version without the patch, and drop the `[patch.crates-io]` entry in the

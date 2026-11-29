@@ -1,0 +1,43 @@
+# The agent's look and pictures
+
+How `look` and `app.look` draw a space off screen, and what that costs.
+
+These notes are the history behind `AGENTS.md`: what was built, why, what broke and how it was tried, with the
+date. Read the entries for the files you touch before changing them. Add a dated entry here when a change teaches
+something; put only a rule that holds every time in `AGENTS.md`.
+
+- The agent's `look({ space })` never moves the person's window. The kernel opens a stage (`follow_stage`,
+  `open_stage`, `Stage` in `src/kernel.rs`): a window that is never shown, with the published copy's
+  `look.js` mounted as an application of its own (a new generation, so its modules are not the window's),
+  draws it until the space has come in, and takes one picture a sheet high per page by moving the content up
+  between them. A GPUI view is only rendered again when notified: change what the stage shows through its
+  entity with `cx.notify()`, or every page is the same frame. Do not cut pictures with `sips --cropOffset`: it
+  is ignored when the crop reaches the bottom edge, and the whole image comes back.
+- `app.look` waits in the same queue as the agent's own `look`, which an agent calls right after it publishes,
+  so a picture asked for at a publish arrives seconds late (7.5 s once): anything brief after a publish (the
+  sidebar's green mark) is missed. Record the screen instead (`pgd-shots/film-pid.sh`, with `FILM_PID` for a
+  scratch home other than the main one).
+- The agent's looks are queued in `brain/src/look.ts`: the host draws one stage at a time and its topics hold only
+  the newest request, so looks asked for together used to overwrite each other and time out.
+- `window.resize` does nothing to a window that is never shown (the look stage): its viewport and
+  `render_to_image` keep the size it was opened with. A shorter picture is cut from a whole one
+  (`look::capture`'s `height`). Evidence: 2026-11-15, the last page of every look and every short space was a
+  full page, repeating the bottom of the page before.
+- A look waits for `look.js` to say `host.ready("stage")` (it holds motion, so the space is drawn as it ends up),
+  draws once to ask for its pictures, waits 250 ms, then captures each page at once. Before, it forced 28 frames
+  45 ms apart and waited 250 ms a page, and the brain ran `sips` on every page: 5.6 s for four pages of Analytics,
+  0.8 s now in a release build. `save` in `src/look.rs` resizes to 1400 px before it lays the glass over grey;
+  in a debug build that loop takes about a second a page, so time looks in release.
+- Pictures for `look` are drawn by the window's own Metal renderer: `window.draw(cx).clear(cx)` builds the frame
+  and `Window::render_to_image()` draws it into a texture and reads it back (`picture` in `src/look.rs`). Nothing
+  is read off the screen, so macOS never asks for Screen Recording, and a covered or hidden window pictures as
+  well as a visible one. `render_to_image` needs gpui-kit's `test-support` feature, which adds functions and
+  changes nothing at run time (the gated paths run only in GPUI's test mode). Only the window's own renderer
+  can draw its frame: a separate headless renderer has its own glyph atlas, so text would be missing. Glass has
+  nothing behind it in such a picture, so `save` lays it over a plain grey of the window's appearance.
+- A window shown at (-30000, -30000) is pulled back by macOS until an edge of it is on the display: the stage
+  showed a 40-point strip at the top left, over everything, during each look. The stage is opened hidden.
+- `node brain/bin/call.ts app.look` answers `{ jpeg }`, the same picture the agent's `look` tool gets
+  (`src/look.rs`). It needs no activation, no permission, and works on a covered window, so prefer it to
+  `screencapture` for checking a change, for the installed app too. It does not show the real blur of the glass
+  or the traffic lights, which macOS draws: only a region capture of the frontmost window does.

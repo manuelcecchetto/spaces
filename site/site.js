@@ -1,6 +1,5 @@
-// The site's motion, kept small: the hero's window turns through ten people's spaces, and the switcher of what a space
-// does moves on by itself until a tab is picked. Everything else is still; the page is whole
-// without this file, showing the first of each.
+// The hero's motion: its window turns through ten people's spaces by itself. Each part of the site has its own
+// script for what moves in it (parts/<name>.js). The page is whole without any of them.
 (() => {
   const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -48,47 +47,4 @@
       new IntersectionObserver(([entry]) => { seen = entry.isIntersecting; hold(); }, { threshold: 0.1 }).observe(stage);
     }
   }
-
-  // What it does: a tab shows its picture; the list moves on by itself every few seconds until a tab is picked, and
-  // waits while the pointer is over it or the section is out of sight.
-  const show = document.querySelector(".showcase");
-  if (show) {
-    const tabs = [...show.querySelectorAll(".sc-tab")];
-    const arts = [...show.querySelectorAll(".sc-art")];
-    const TIME = 6000;
-    let at = 0;
-    let auto = !still;
-    const pick = (i) => {
-      at = (i + tabs.length) % tabs.length;
-      tabs.forEach((t, j) => { t.classList.toggle("on", j === at); t.setAttribute("aria-selected", String(j === at)); });
-      arts.forEach((a, j) => a.classList.toggle("on", j === at));
-    };
-    tabs.forEach((tab, i) => tab.addEventListener("click", () => {
-      auto = false;
-      show.classList.remove("auto");
-      pick(i);
-    }));
-    show.addEventListener("keydown", (e) => {
-      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-      e.preventDefault();
-      auto = false;
-      show.classList.remove("auto");
-      pick(at + (e.key === "ArrowDown" ? 1 : -1));
-      tabs[at].focus();
-    });
-    if (auto) {
-      show.style.setProperty("--sc-time", `${TIME}ms`);
-      show.classList.add("auto");
-      // The bar's animation is the clock: when it ends, the next tab is shown.
-      show.addEventListener("animationend", (e) => {
-        if (auto && e.animationName === "sc-fill") pick(at + 1);
-      });
-      show.addEventListener("pointerenter", () => show.classList.add("held"));
-      show.addEventListener("pointerleave", () => show.classList.remove("held"));
-      if ("IntersectionObserver" in window) {
-        new IntersectionObserver(([entry]) => show.classList.toggle("held", !entry.isIntersecting), { threshold: 0.3 }).observe(show);
-      }
-    }
-  }
-
 })();
