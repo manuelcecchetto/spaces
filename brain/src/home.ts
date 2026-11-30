@@ -37,7 +37,7 @@ export type Config = {
 	readonly notifications?: boolean;
 	/** The agent tells when its work ends or needs an answer, while the person looks elsewhere. On unless turned off. */
 	readonly agentNotifications?: boolean;
-	/** Spaces whose notifications are off (Settings › Notifications), by id. */
+	/** Spaces whose notifications are off (Settings › Spaces), by id. */
 	readonly quietSpaces?: readonly string[];
 	/** Light or dark, or the system's (the default). The host sets it on the app (`src/appearance.rs`). */
 	readonly appearance?: "system" | "light" | "dark";

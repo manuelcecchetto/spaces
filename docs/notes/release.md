@@ -6,6 +6,15 @@ These notes are the history behind `AGENTS.md`: what was built, why, what broke 
 date. Read the entries for the files you touch before changing them. Add a dated entry here when a change teaches
 something; put only a rule that holds every time in `AGENTS.md`.
 
+- 0.1.28 (2026-11-29, desktop only, seven queued branches): branches cut before AGENTS.md became a short map each
+  conflict in it; keep main's file and move what the branch added there into its part's note. Merging `main` into
+  `open-source` now brings `docs/notes/`, which name the build PC, the signing identity and the owner's spaces: scrub
+  them there before the `commit-tree` (the six replacements the old AGENTS.md had on that branch), and scan the diff
+  against the last public commit for names, addresses and team ids. The stranger's-Mac run with
+  `DEVELOPER_DIR=/nonexistent` needs the bundle's `git/bin` on the PATH when the brain's `publish` is called from a
+  script; the app sets it itself. An install on a restyled home: merge the bundle's seed in a clone of `app/`
+  (`recordOriginal`'s tree by hand), check every view with the new executable, then with the app quit fast-forward
+  the home, move `original`, export `live`, and only then open the new build.
 - Open source (2026-11-28): Apache-2.0 (`LICENSE`, `NOTICE`, `TRADEMARKS.md` for the name and ring). A build ships
   `THIRD-PARTY-LICENSES.txt`, written by `scripts/licenses.mjs` from `cargo metadata` for the target (the packages
   the program links, not build scripts) and `brain/node_modules`, each licence text once; `bundle.sh` and

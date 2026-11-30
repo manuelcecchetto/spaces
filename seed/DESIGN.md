@@ -231,6 +231,9 @@ moves as one.
   segmented choice, a tick filling its box, an attached file's tile, the dot of an unread conversation.
 - **Pressing.** Everything that can be pressed gives while it is held (`pressed`: 62% of its ink).
 - **Waiting.** Work in progress shimmers (`ShimmerText`) or spins (`Spinner`).
+  A space whose first data has not come is the ring in its place (`level` in `main.js`), and a part whose own data is
+  slow draws its place instead, breathing between the faint fill and half of it (`loading` in `parts.js`): never an
+  empty state for what is only late, and never an offer to fix a space whose file is still on its way.
   A wait that fills the window or a whole space is the app's ring (`ring` in `ring.js`, and the window's own before
   the app has loaded): nothing for the first half second, then the ring draws itself round, rests, and is taken away
   from where it began. Words come only once the wait is long. A button, a row or a step keeps the small spinner.

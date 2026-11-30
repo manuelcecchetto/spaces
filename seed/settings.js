@@ -18,11 +18,10 @@ import { chats } from "./lib/brain.js";
 import { emit } from "./lib/bus.js";
 import * as agent from "./settings/agent.js";
 import * as app from "./settings/app.js";
-import * as keys from "./settings/keys.js";
+import * as dataSection from "./settings/data.js";
 import * as model from "./settings/model.js";
-import * as notifications from "./settings/notifications.js";
 import * as phoneSection from "./settings/phone.js";
-import * as updates from "./settings/updates.js";
+import * as spacesSection from "./settings/spaces.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {{ id: string, name: string, icon: string, View: import("gpui-kit").ViewClass }} Section */
@@ -30,20 +29,27 @@ import * as updates from "./settings/updates.js";
 /** @param {string} id @param {{ name: string, icon: string, default: import("gpui-kit").ViewClass }} module @returns {Section} */
 const section = (id, module) => ({ id, name: module.name, icon: module.icon, View: module.default });
 
-/** The sections of the app, in the order the sidebar lists them. To add one: a file in `settings/`, and a line here. */
+/**
+ * The sections of the app, in the order the sidebar lists them: the one opened most first, by topic as a Mac's
+ * settings are, and what takes changes back last. To add one: a file in `settings/`, and a line here.
+ */
 export const SECTIONS = [
+  // Appearance, zoom, notifications, Spaces' own version and its update.
+  section("app", app),
   section("model", model),
   section("agent", agent),
-  section("updates", updates),
-  section("notifications", notifications),
+  // The spaces that keep themselves up to date, each with its notifications, and the keys they sign in with.
+  section("spaces", spacesSection),
   // On a phone it lists the computers whose spaces the phone shows: which is shown, another to scan, one to forget.
   section("phone", phoneSection),
-  section("keys", keys),
-  section("app", app),
+  section("data", dataSection),
 ];
 
-/** Sections that were merged into another, by their old id: Providers is part of Models. */
-const MOVED = /** @type {Record<string, string>} */ ({ providers: "model" });
+/**
+ * Sections that were merged into another, by their old id: Providers is part of Models, Notifications of General,
+ * the spaces' Updates and Keys are Spaces.
+ */
+const MOVED = /** @type {Record<string, string>} */ ({ providers: "model", notifications: "app", updates: "spaces", keys: "spaces" });
 /** The section an id opens, the old ids too. @param {string} id */
 export const sectionOf = (id) => MOVED[id] ?? id;
 

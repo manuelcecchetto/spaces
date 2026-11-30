@@ -71,9 +71,14 @@ function verbatim(text) {
   return `${fence}\n${text}\n${fence}`;
 }
 
+/** Characters of code a line of an opened tool call holds at the conversation's widest, to guess how lines wrap. */
+const WRAP_AT = 100;
+
 /**
- * Text that scrolls by itself, up to `most` tall, inside the transcript that scrolls too: a scrolling `div` there does
- * not take the wheel, a text view does. As tall as its lines until then; its text can be selected.
+ * Text up to `most` tall inside the transcript, as pi-gna draws a tool's command and output: text that fits is the
+ * page's, as tall as it is wrapped and with no scroll of its own; only longer text is a box that scrolls. A box
+ * sized by its line breaks alone cut a long command that wraps to a line of 48 points (2026-11-29). Its text can be
+ * selected.
  * @param {string} id @param {string} text @param {number} most @param {string} color
  */
 function scrolling(id, text, most, color) {
@@ -81,12 +86,13 @@ function scrolling(id, text, most, color) {
   // text is part of the page there, wrapped, and "Show all" (`PHONE_LINES`) is how more of it comes in.
   if (phone() !== null)
     return div().w_full().px(space.md).py(space.sm).font_family(mono).text_size(type.small).line_height(1.5).text_color(color).child(text);
-  const lines = text.split("\n").length;
-  return div()
-    .w_full()
-    .h(Math.min(most, 20 * lines + 28))
-    .text_size(type.small)
-    .child(TextView.markdown(id, verbatim(text)).scrollable(true).selectable(true).text_color(color));
+  // Rows as drawn, each line wrapping every `WRAP_AT` characters: 20 points a row and 28 around them.
+  const rows = text.split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / WRAP_AT)), 0);
+  const fits = 20 * rows + 28 < most;
+  const view = TextView.markdown(id, verbatim(text)).selectable(true).text_color(color);
+  return fits
+    ? div().w_full().text_size(type.small).child(view)
+    : div().w_full().h(most).text_size(type.small).child(view.scrollable(true));
 }
 
 /** Lines an opened output shows before "Show all": a few screens of its box, as pi-gna does (`Clipped`). */

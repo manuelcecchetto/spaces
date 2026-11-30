@@ -100,7 +100,7 @@ CALL = {
     "sub": "Download Spaces, sign in to the AI you already use, and ask for the first thing you would otherwise open "
            "another app for.",
     "systems": [("apple", "Mac with Apple silicon"), ("windows", "Windows 10 and 11"), ("linux", "Linux, x86_64")],
-    "after": "iPhone in TestFlight, as a window of your computer. Free and open source.",
+    "after": 'iPhone: <a href="/testflight">join the beta in TestFlight</a>, as a window of your computer. Free and open source.',
 }
 
 FOOT = {

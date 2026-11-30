@@ -13,7 +13,7 @@
 //   go          { space?, page?, id?, title?, file?, line? }                              a link, one step deeper (main.js)
 //   back        null                                                                      one step back, as ⌘[ (main.js)
 //   select      <chat id>, or undefined for a new chat                                    a conversation in full (main.js, chat.js)
-//   settings    undefined, "<section>" ("model", "agent", "updates", "keys", "app"), "space:<id>"   Settings (main.js)
+//   settings    undefined, "<section>" ("app", "model", "agent", "spaces", "phone", "data"), "space:<id>"   Settings (main.js)
 //   onboarding  "open" | "close"                                                          the introduction (main.js)
 //   here        { space, page, id, chat, … } (main.js sends it; the brain keeps it)       where the person is
 //   beside      { space, chat: <id> | null } (brain, before its open)                     the conversation that comes along to a space

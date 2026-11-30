@@ -82,6 +82,14 @@ something; put only a rule that holds every time in `AGENTS.md`.
   (`MessageScroller`) does not take the wheel; a `TextView` with `.scrollable(true)` does, so the boxes are that
   (`scrolling`, the text in a fence, `verbatim`). `brain/test/tool-output.test.ts`; tried in a scratch window with
   "synthetic read <file>" (599 lines, a flag at character 4,000) and "synthetic 2 9000".
+- An opened tool call's boxes are drawn as pi-gna draws them (2026-11-29, tool-scroll): text shorter than its cap
+  (200 for the command, 384 for the output) is the page's, as tall as it wraps and with no scroll of its own; only
+  longer text is a box that scrolls. They were sized by their line breaks, so a one-line command that wrapped to three
+  had a box one line tall (48) that scrolled inside itself. Rows are guessed at `WRAP_AT` (100) characters a line.
+  The wheel over them is chosen once per gesture (`vendor/gpui-base/PATCH.md`, the scroll area at its end): before,
+  scrolling the conversation past an opened output handed the wheel to the box as it slid under the pointer, so the
+  conversation seemed stuck. Tried in a scratch window with `synthetic tool bash` (83 lines of output, a command that
+  wraps three times), scrolling across the box both ways.
 - Sends, stops and question answers respond locally before RPC (2026-11-26, `seed/lib/chat-actions.js`). The brain
   only echoes the optional `chat.send.reference` in `said:<ref>` turn ids (steers already use `note:<ref>`); never
   reconcile by text, since identical consecutive sends are valid. The overlay is separate from each follower's

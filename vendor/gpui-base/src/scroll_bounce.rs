@@ -223,12 +223,6 @@ struct State {
     /// Sign of the stream being suppressed, when it is known to be momentum
     /// that cannot reverse. `None` suppresses both directions.
     suppressed_direction: Option<f32>,
-    /// The current wheel gesture moved this area, so it keeps the gesture to
-    /// the end, its momentum too, instead of handing it outward at an edge.
-    latched: bool,
-    /// When the last wheel packet arrived: a pause longer than
-    /// `MOMENTUM_GAP` starts a new gesture (a mouse wheel has no phases).
-    last_packet_at: Option<Instant>,
 }
 
 impl State {
@@ -264,6 +258,57 @@ const MOMENTUM_GAP: Duration = Duration::from_millis(250);
 struct ScrollOwner(Option<HitboxId>);
 
 impl Global for ScrollOwner {}
+
+/// Which area the current wheel gesture belongs to, as a browser latches it.
+///
+/// The area is chosen once, at the gesture's first packet that moves: the
+/// innermost one under the pointer that can move that way, else the outermost.
+/// It keeps the whole gesture, its momentum too, even when another area
+/// slides under the pointer as the page moves: an opened box in a
+/// conversation scrolled past it does not take the wheel halfway (2026-11-29).
+/// A gesture starts with a `Started` phase or after a pause of
+/// `MOMENTUM_GAP` (a mouse wheel has no phases).
+#[derive(Default)]
+struct Gesture {
+    /// The owning area, by the address of its state, which outlives frames.
+    owner: Option<usize>,
+    /// The owner's hitbox in the frame last painted, to tell whether it is
+    /// still under the pointer.
+    owner_hitbox: Option<HitboxId>,
+    /// When the last event arrived.
+    last_at: Option<Instant>,
+    /// The areas are still reading the current event: set by the first that
+    /// reads it, cleared by the first that acts on it.
+    open: bool,
+    /// An area already claimed the current event.
+    claimed: bool,
+    /// The owner was chosen by an earlier event, so it is settled; within the
+    /// event that chooses it, an area further in may still take it.
+    settled: bool,
+}
+
+impl Global for Gesture {}
+
+/// Note an event in the gesture, once per event however many areas see it.
+/// Events have no id; every area reads one in its claiming listener before
+/// any acts on it (`close_event`), so the first to read it opens it.
+fn note_event(phase: TouchPhase, now: Instant, cx: &mut App) {
+    let gesture = cx.default_global::<Gesture>();
+    if gesture.open {
+        return;
+    }
+    gesture.open = true;
+    let paused = gesture
+        .last_at
+        .replace(now)
+        .is_none_or(|at| now.saturating_duration_since(at) >= MOMENTUM_GAP);
+    gesture.claimed = false;
+    gesture.settled = gesture.owner.is_some();
+    if phase == TouchPhase::Started || paused {
+        gesture.owner = None;
+        gesture.settled = false;
+    }
+}
 
 /// Take the current wheel event from the scroll areas around `hitbox`.
 /// Call it in the capture phase, from a listener registered before the
@@ -394,6 +439,12 @@ impl Element for ScrollBounce {
             let hitbox = prepaint.hitbox.id;
             let handle = self.handle.clone();
             let state = prepaint.state.clone();
+            let me = Rc::as_ptr(&state) as usize;
+            if let Some(gesture) = cx.try_global::<Gesture>()
+                && gesture.owner == Some(me)
+            {
+                cx.global_mut::<Gesture>().owner_hitbox = Some(hitbox);
+            }
             window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
                     return;
@@ -403,29 +454,40 @@ impl Element for ScrollBounce {
                     return;
                 }
                 let dy = event.delta.pixel_delta(window.line_height()).y;
-                let mut state = state.borrow_mut();
-                let now = cx.background_executor().now();
-                let paused = state
-                    .last_packet_at
-                    .replace(now)
-                    .is_none_or(|at| now.saturating_duration_since(at) >= MOMENTUM_GAP);
-                if event.touch_phase == TouchPhase::Started || paused {
-                    state.latched = false;
-                }
+                let me = Rc::as_ptr(&state) as usize;
+                note_event(event.touch_phase, cx.background_executor().now(), cx);
                 // Displaced past an edge: the area is mid-bounce and keeps it.
-                let displaced = state.overscroll.offset() != 0.;
+                let displaced = state.borrow().overscroll.offset() != 0.;
+                let gesture = cx.global::<Gesture>();
+                let owner_here = gesture
+                    .owner_hitbox
+                    .is_some_and(|owner| owner.should_handle_scroll(window));
+                if gesture.settled && owner_here && !displaced {
+                    if gesture.owner == Some(me) {
+                        claim_scroll(hitbox, cx);
+                    }
+                    return;
+                }
+                // A packet that moves nothing (a gesture's start or end) goes
+                // to the innermost area and chooses no owner: it only begins
+                // or releases.
+                if dy == px(0.) {
+                    claim_scroll(hitbox, cx);
+                    return;
+                }
                 let offset = handle.offset().y;
                 // Half a point of slack: a list's offset rests a fraction off
                 // its end, which would otherwise keep the wheel there.
                 let can_move = (dy > px(0.) && offset < px(-0.5))
                     || (dy < px(0.) && offset > -max + px(0.5));
-                if can_move {
-                    state.latched = true;
-                }
-                // A packet that moves nothing (a gesture's start or end) goes
-                // to the innermost area, as before: it only begins or releases.
-                if state.latched || can_move || displaced || dy == px(0.) {
+                // Areas see the event from the outside in: the first takes it
+                // unless one inside it can move.
+                if can_move || displaced || !gesture.claimed {
                     claim_scroll(hitbox, cx);
+                    let gesture = cx.global_mut::<Gesture>();
+                    gesture.owner = Some(me);
+                    gesture.owner_hitbox = Some(hitbox);
+                    gesture.claimed = true;
                 }
             });
         }
@@ -590,10 +652,12 @@ impl Element for ScrollBounce {
             let view = window.current_view();
             let on_scroll = self.on_scroll.clone();
             window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-                if phase != DispatchPhase::Capture
-                    || !hitbox.should_handle_scroll(window)
-                    || !owns_scroll(hitbox, cx)
-                {
+                if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
+                    return;
+                }
+                // Every area has read the event by now: the next is a new one.
+                cx.default_global::<Gesture>().open = false;
+                if !owns_scroll(hitbox, cx) {
                     return;
                 }
                 let mut delta = event.delta.pixel_delta(window.line_height());
@@ -1094,6 +1158,36 @@ mod tests {
         scroll_at(cx, 150., -40., TouchPhase::Moved);
         assert_eq!(areas.inner.offset().y, px(-300.));
         assert_eq!(areas.outer.offset().y, px(-40.), "a new wheel tick at the end goes outward");
+    }
+
+    #[gpui::test]
+    fn an_inner_area_that_slides_under_the_pointer_does_not_take_the_gesture(cx: &mut TestAppContext) {
+        // The pointer starts just above the inner area (100 to 200); the outer
+        // one scrolls and brings the inner one under the pointer, still in the
+        // same gesture.
+        let (areas, cx) = nested(cx, true);
+        scroll_at(cx, 90., 0., TouchPhase::Started);
+        scroll_at(cx, 90., -50., TouchPhase::Moved);
+        assert_eq!(areas.outer.offset().y, px(-50.));
+        scroll_at(cx, 90., -50., TouchPhase::Moved);
+        assert_eq!(areas.inner.offset().y, px(0.), "the inner area does not take it");
+        assert_eq!(areas.outer.offset().y, px(-100.), "the outer one keeps scrolling");
+        scroll_at(cx, 90., 0., TouchPhase::Ended);
+        // A new gesture over the inner area is the inner area's.
+        cx.executor().advance_clock(Duration::from_secs(1));
+        scroll_at(cx, 90., 0., TouchPhase::Started);
+        scroll_at(cx, 90., -30., TouchPhase::Moved);
+        assert_eq!(areas.inner.offset().y, px(-30.));
+        assert_eq!(areas.outer.offset().y, px(-100.));
+    }
+
+    #[gpui::test]
+    fn a_mouse_wheel_keeps_scrolling_the_page_over_a_box_that_slides_in(cx: &mut TestAppContext) {
+        let (areas, cx) = nested(cx, false);
+        scroll_at(cx, 90., -50., TouchPhase::Moved);
+        scroll_at(cx, 90., -50., TouchPhase::Moved);
+        assert_eq!(areas.inner.offset().y, px(0.));
+        assert_eq!(areas.outer.offset().y, px(-100.));
     }
 
     #[gpui::test]

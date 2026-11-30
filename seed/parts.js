@@ -18,6 +18,12 @@
 //   stepper, dateField       a number nudged, a date picked: never typed
 //   toggle, picker           on or off; a choice from a list too long to lay out
 //   dropzone, empty          where a file goes; what a card shows while it holds nothing
+//   loading                  the place of something whose data has not come yet
+//
+// Data that is not there yet is `null`, and a part given null draws its own place, breathing, at the size it will
+// have: `table(cols, null, cx)`, `bars(null, cx)`, a `kpis` cell, a `stat` or a tile whose `value` is null. So a
+// space whose values come one after the other (an updater's first run, a slow connection, a long query) shows each
+// card as its data arrives, with the rest already usable. `[]` and 0 are answers: they draw the empty state.
 //
 // They are plain functions that return elements and take every colour from the theme. A space still draws
 // whatever else it needs directly. `skills/space-design/SKILL.md` says how to put them together.
@@ -30,7 +36,7 @@ import { div, image, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, Button, Input, Popover } from "gpui-base";
 import { go } from "./lib/bus.js";
 import { day, dayName, number, shiftDay } from "./lib/format.js";
-import { arrived, count, enter, motion, tween } from "./motion.js";
+import { arrived, calm, count, enter, motion, tween } from "./motion.js";
 import { depth, dim, mono, radius, sans, shape, space, tone, type } from "./theme.js";
 import { icon, iconButton, margin, menu, menuItem, menuLabel, narrow, pressed, sheetWidth } from "./ui.js";
 import { phone } from "host";
@@ -47,6 +53,44 @@ const numeric = (el) => (figures() ? el.font_family(figures() ?? "") : el);
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {import("gpui-kit").Element} Element */
+
+/** One breath of a placeholder, in milliseconds, and how faint it gets. */
+const BREATH = { span: 1600, low: 0.45 };
+/** When the views that draw placeholders were last asked to draw again, by context. @type {WeakMap<object, number>} */
+const breathing = new WeakMap();
+
+/**
+ * How strong a placeholder is drawn now: it breathes while it waits, all of them together. Asks for the next frame
+ * itself, 20 a second, and stops when nothing draws one any more. Still when the person asked for less motion.
+ * @param {Context} cx
+ */
+const breath = (cx) => {
+  if (calm()) return 1;
+  const now = Date.now();
+  if (now - (breathing.get(cx) ?? 0) > 40) {
+    breathing.set(cx, now);
+    cx.timer.after(50, (cx) => cx.notify());
+  }
+  return BREATH.low + (1 - BREATH.low) * (0.5 + 0.5 * Math.cos((2 * Math.PI * (now % BREATH.span)) / BREATH.span));
+};
+
+/** A bar of the faint fill where words or a figure will be. @param {Context} cx @param {number | string} width @param {number} height */
+const ghost = (cx, width, height) => div().flex_none().w(width).max_w_full().h(height).rounded(Math.min(radius.chip, height / 2)).bg(tone(cx).raised).opacity(breath(cx));
+
+/**
+ * The place of something whose data has not come yet, for what a space draws itself (a chart of "gpui-component", a
+ * drawing): a faint block of that height, breathing. The parts here draw their own when their data is null.
+ *
+ *   this.trend === null ? loading(cx, { height: 180 }) : LineChart.new(…)
+ *
+ * @param {Context} cx @param {{ height?: number, lines?: number }} [options] `lines` draws that many lines of
+ *   words instead of a block, the last one shorter.
+ */
+export const loading = (cx, options) => {
+  if (options?.lines === undefined) return div().w_full().h(options?.height ?? 96).rounded(radius.control).bg(tone(cx).raised).opacity(breath(cx));
+  const lines = Math.max(1, options.lines);
+  return v_flex().w_full().gap(10).py(space.xs).children(Array.from({ length: lines }, (_, at) => ghost(cx, at === lines - 1 && lines > 1 ? "55%" : "100%", 10)));
+};
 /** @typedef {(event: import("gpui-kit").ClickEvent, cx: Context) => void} OnClick */
 
 /**
@@ -120,8 +164,8 @@ export const heading = (title, cx, options) => {
  * A figure that matters, large, with its unit small and quiet beside it: "1,240 of 2,100 kcal". `label` is a
  * quiet line over it when the card's heading does not already say what it counts; `hint` one under it; `color`
  * tints the figure when it is a state (over, done).
- * @param {{ value: string | number, unit?: string, label?: string, hint?: string, color?: string, size?: number,
- *   id?: string, decimals?: number }} spec `size` is the figure's text size: `type.stat` (30) as it comes,
+ * @param {{ value: string | number | null, unit?: string, label?: string, hint?: string, color?: string, size?: number,
+ *   id?: string, decimals?: number }} spec A `value` of null is a figure that has not come yet. `size` is the figure's text size: `type.stat` (30) as it comes,
  *   `type.hero` (44) for the one a space is about. Give a number as `value` and an `id`, and the figure counts up
  *   to it, and on to each new value; it is written with `decimals` (0) and the thousands apart.
  * @param {Context} cx
@@ -137,7 +181,8 @@ export const stat = ({ value: given, unit, label, hint, color, size = type.stat,
       h_flex()
         .items_baseline()
         .gap(6)
-        .child(numeric(div().text_size(size === type.stat ? shape.figure : size).font_weight(shape.weight).line_height(1.2).text_color(color ?? colors.fg).child(String(value))))
+        .when(given === null, (el) => el.items_center().h((size === type.stat ? shape.figure : size) * 1.2).child(ghost(cx, 72, (size === type.stat ? shape.figure : size) * 0.7)))
+        .when(given !== null, (el) => el.child(numeric(div().text_size(size === type.stat ? shape.figure : size).font_weight(shape.weight).line_height(1.2).text_color(color ?? colors.fg).child(String(value)))))
         .when(Boolean(unit), (el) => el.child(div().text_size(type.ui).text_color(colors.muted).child(unit ?? ""))),
     )
     .when(Boolean(hint), (el) => el.child(div().text_size(type.small).text_color(colors.muted).child(hint ?? "")));
@@ -146,7 +191,8 @@ export const stat = ({ value: given, unit, label, hint, color, size = type.stat,
 /**
  * A few small figures side by side, each in a tile of its own: "Active days 150", "Best day 40", "Streak 13d".
  * For what supports the main figure; three or four at most.
- * @param {{ label: string, value: string | number, color?: string }[]} items @param {Context} cx
+ * @param {{ label: string, value: string | number | null, color?: string }[]} items @param {Context} cx
+ *   A `value` of null is one that has not come yet.
  */
 export const tiles = (items, cx) => {
   const colors = tone(cx);
@@ -163,7 +209,11 @@ export const tiles = (items, cx) => {
           .py(8)
           .rounded(radius.control)
           .bg(colors.wash)
-          .child(div().truncate().text_size(type.body).text_color(item.color ?? colors.fg).child(String(item.value)))
+          .child(
+            item.value === null
+              ? h_flex().h(type.body * 1.5).items_center().child(ghost(cx, 40, 10))
+              : div().truncate().text_size(type.body).text_color(item.color ?? colors.fg).child(String(item.value)),
+          )
           .child(div().truncate().text_size(type.small).text_color(colors.muted).child(item.label)),
       ),
     );
@@ -222,8 +272,9 @@ const badge = (words, ink, fill) =>
 /**
  * The figures a space is about, in one strip across the top: each a tile with its value, a `delta` against the
  * period before (of `now` when `value` is words), and what it counts under it. The most important first. Wraps in a narrow window.
- * @param {{ label: string, value: number | string, now?: number, before?: number | null, worse?: boolean, color?: string,
+ * @param {{ label: string, value: number | string | null, now?: number, before?: number | null, worse?: boolean, color?: string,
  *   hint?: string, tip?: string, onClick?: OnClick }[]} cells   `tip` is shown when the pointer rests on the tile.
+ *   A `value` of null is a figure that has not come yet: its place is drawn, and the others are there meanwhile.
  * @param {Context} cx @param {{ id?: string, min?: number }} [options] With an `id` the figures count up.
  */
 export const kpis = (cells, cx, options) => {
@@ -257,8 +308,9 @@ export const kpis = (cells, cx, options) => {
             h_flex()
               .items_center()
               .gap(8)
-              .child(numeric(div().text_size(shape.figure).font_weight(shape.weight).line_height(1.2).text_color(cell.color ?? colors.fg).child(String(shown))))
-              .when(cell.before !== undefined, (el) => el.child(delta(cell.now ?? (Number(cell.value) || 0), cell.before, cx, { worse: cell.worse }))),
+              .when(cell.value === null, (el) => el.h(shape.figure * 1.2).child(ghost(cx, 64, shape.figure * 0.7)))
+              .when(cell.value !== null, (el) => el.child(numeric(div().text_size(shape.figure).font_weight(shape.weight).line_height(1.2).text_color(cell.color ?? colors.fg).child(String(shown)))))
+              .when(cell.value !== null && cell.before !== undefined, (el) => el.child(delta(cell.now ?? (Number(cell.value) || 0), cell.before, cx, { worse: cell.worse }))),
           )
           .when(Boolean(cell.hint), (el) => el.child(div().truncate().text_size(type.tiny).text_color(colors.faint).child(cell.hint ?? "")));
       }),
@@ -271,9 +323,10 @@ export const kpis = (cells, cx, options) => {
  * narrow window's) scrolls sideways, its first column keeping room for its words. A cell is words or an element; a row is pressed to open its
  * page (`opens`) or to do something (`onClick`). For a list of things with figures, in place of a row of `item`s.
  * @param {{ label: string, width?: number, align?: "right" }[]} cols
- * @param {{ id: string, cells: (string | number | Element)[], quiet?: boolean, tip?: string, opens?: Place, onClick?: OnClick }[]} rows
+ * @param {{ id: string, cells: (string | number | Element)[], quiet?: boolean, tip?: string, opens?: Place, onClick?: OnClick }[] | null} rows
+ *   null while they have not come yet: the header and a few rows' places are drawn (`waiting` of them, 4).
  * @param {Context} cx
- * @param {{ id?: string, sort?: { col: number, desc: boolean }, onSort?: (col: number, cx: Context) => void }} [options]
+ * @param {{ id?: string, sort?: { col: number, desc: boolean }, onSort?: (col: number, cx: Context) => void, waiting?: number }} [options]
  *   With `onSort` a press on a column's label sorts by it (`onSort` is told which; press it again to turn the order),
  *   and `sort` says which column the rows are in the order of, which its label shows with an arrow. The table draws
  *   the rows in the order given: the space sorts them, by what `sort` says.
@@ -324,8 +377,23 @@ export const table = (cols, rows, cx, options) => {
           }),
         ),
     )
+    .when(rows === null, (el) =>
+      el.children(
+        Array.from({ length: options?.waiting ?? 4 }, (_, index) =>
+          h_flex()
+            .w_full()
+            .min_h(shape.row)
+            .px(space.sm)
+            .gap(gap)
+            .items_center()
+            .when(index > 0, (row) => row.border_t(1).border_color(colors.line))
+            // Each place a little shorter or longer than the one above, as words are.
+            .children(cols.map((col, at) => box(col).child(ghost(cx, col.width ? Math.min(col.width, 48) : `${[62, 44, 70, 52][(index + at) % 4]}%`, 10)))),
+        ),
+      ),
+    )
     .children(
-      rows.map((row, index) => {
+      (rows ?? []).map((row, index) => {
         const press = row.opens !== undefined ? () => go(row.opens ?? {}) : row.onClick;
         return h_flex()
           .map(enter(`row-${row.id}`, cx, { rise: 4, order: index }))
@@ -528,8 +596,8 @@ export const ring = (value, max, cx, options) => {
  * bottom (name their colours with a `legend`). One row can be `marked` (today, the one chosen): it keeps its
  * strength and the others fall back. A `target` draws a hairline across at that value. For many points, or a
  * line, use the charts of "gpui-component".
- * @param {{ label: string, value?: number, parts?: { value: number, color: string }[], marked?: boolean, tip?: string }[]} rows
- *   `tip` is shown when the pointer rests on the bar.
+ * @param {{ label: string, value?: number, parts?: { value: number, color: string }[], marked?: boolean, tip?: string }[] | null} rows
+ *   `tip` is shown when the pointer rests on the bar. null while they have not come yet: the chart's place is drawn.
  * @param {Context} cx
  * @param {{ height?: number, color?: string, target?: number, labels?: "all" | "ends", id?: string }} [options]
  *   `height` of the bars (96); `labels: "ends"` names only the first and the last, for more than about ten. With
@@ -538,6 +606,15 @@ export const ring = (value, max, cx, options) => {
 export const bars = (rows, cx, options) => {
   const colors = tone(cx);
   const height = options?.height ?? 96;
+  if (rows === null) {
+    // Bars of no data: a quiet rise and fall, so the place reads as a chart and not as a hole.
+    const shape7 = [0.35, 0.55, 0.45, 0.7, 0.5, 0.8, 0.6];
+    return v_flex()
+      .w_full()
+      .gap(space.sm)
+      .child(h_flex().w_full().h(height).items_end().gap(8).opacity(breath(cx)).children(shape7.map((share) => div().flex_1().h(Math.round(share * height)).rounded(Math.min(shape.bar, 8)).bg(colors.raised))))
+      .child(div().h(type.small * 1.5));
+  }
   const id = options?.id;
   const up = id === undefined || arrived(id, cx);
   /** A bar, or a part of one: as tall as its value once it is up. */

@@ -207,7 +207,7 @@ something; put only a rule that holds every time in `AGENTS.md`.
   them with `osascript`, as Script Editor. The app asks macOS with the first notification, never at its start: asked
   at launch on 2026-11-17, the question came out of nowhere and was answered Don't Allow. It tells the brain what macOS allows
   (`host.notifier`: allowed, denied, unasked, script) after each one and whenever the window comes to the front, and
-  Settings › Notifications (`seed/settings/notifications.js`) shows it, with Open System Settings when denied
+  Settings › General (`seed/settings/app.js`, its Notifications group) shows it, with Open System Settings when denied
   (`notifications.openSettings`, the Notifications pane at the app's bundle id), Send a test (`notifications.test`),
   and a switch per space with an updater (`quietSpaces` in config.json). To test it, run the release bundle
   (`scripts/bundle.sh release`) with `open -n --env SPACES_HOME=<home> --env SPACES_DEV_INPUT=1
@@ -217,6 +217,13 @@ something; put only a rule that holds every time in `AGENTS.md`.
 - Settings is `seed/settings.js` with one view per section in `seed/settings/`; a space's own section is its
   `settings.js` (topic `space-settings`, published with `spaces`). While it is open `main.js` shows its
   sections in the sidebar (`sections`) and remembers what was open before (`back`).
+- Settings regrouped (2026-11-29, settings-redesign): the sections were in build order, General last, and "Updates"
+  read as Spaces' own update while it listed the spaces' updaters; one space's refresh, notifications and keys were in
+  three sections. Now, by topic as a Mac's: General (appearance, zoom, notifications, Spaces' version and update),
+  Models, Agent, Spaces (`settings/spaces.js`: a row per updater with update now, a bell for its notifications and
+  the pause switch, then `keys.js` as a group), Devices, Data & history (`settings/data.js`: where the data is, Undo,
+  Start over, the brain additions that were at Agent's foot). Old ids still open their new place (`MOVED` in
+  `settings.js`: notifications → app, updates and keys → spaces). Tried in a scratch window, every section clicked.
 - Window (bt-window): a space's `main.js` may export `badge`, `actions`, `notch` and `order` (SPACE.md `order:` in
   `hints.ts`, wins), read in `load` in `seed/main.js` and decided in `seed/lib/rows.js`; drops are routed by `dropTo`
   as the guide always said (Settings' section, a space with `drops` while its notch is closed, else notch, chat, home).
@@ -336,3 +343,16 @@ something; put only a rule that holds every time in `AGENTS.md`.
   returns, so setting it before emitting `select` was cleared by that select. Back (‹ or ⌘[) from an unsent one opens
   the space. Tried in a scratch window: the draft went along, the first message made a Groceries conversation that
   `assistants` named, and ‹ opened Groceries with it in the notch.
+- A space that is still loading (2026-11-29). Moving to a space drew its empty state until its data answered, and a
+  window of another computer listed spaces its copy of the app did not have yet, which drew "could not be opened ·
+  Ask to fix" until the copy arrived and the window loaded anew. Now `step` in `seed/main.js` notes what a new view
+  follows (`noting`/`answered` in `seed/lib/brain.js`; a view's `init` runs in the turn after `cx.new` returned, so
+  the noting ends one turn later) and `level` draws `ring()` until every `data/` topic answered, `WAIT` (6 s) at
+  most; a step with no view draws the ring for `GRACE` (15 s on a client, 6 s after a publish here) before it says
+  why. Parts take null for data that is slow by itself (`loading`, `table`, `bars`, `kpis`, `stat`, `tiles` in
+  `seed/parts.js`), breathing at 20 frames a second while one is drawn. Tried in a scratch window with `watch` of
+  `data/*` held 2.5 s in the brain and one key 9 s: the ring at 1.3 s and still at 3.5 s. The parts' places were
+  seen with that key late (a table filled, the chart's place beside it, then its bars), but before the ring was
+  wired; the hand-over from the ring to a space with one card still loading, at `WAIT`, was not watched. With nothing held, the space is there in under 250 ms with no ring. Not tried on a
+  real paired client: the grace for a missing file is read from the code only.
+

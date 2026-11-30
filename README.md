@@ -103,7 +103,8 @@ On first start an introduction shows what Spaces is, then asks you to connect a 
 Copilot, or an API key from any provider pi supports. Sign-ins are pi's own (`~/.pi/agent`), so if pi in your
 terminal is signed in, Spaces already is.
 
-The iPhone app is in TestFlight. Pair it in Settings › Devices on your computer.
+The iPhone app is a public beta: [join it in TestFlight](https://testflight.apple.com/join/6hcm8bTD), then pair it in
+Settings › Devices on your computer.
 
 ## Build from source
 

@@ -36,7 +36,7 @@ PLATFORMS = {
                                           "version is installed over the old one."),
         ("linux", "linux", "Linux", "x86_64 with Vulkan. Installs for you without administrator rights. Tried on Fedora "
                                     "with KDE Plasma; it does not update itself yet."),
-        ("iphone", "apple", "iPhone", "In TestFlight, not yet public. A window of a computer running Spaces, with the "
+        ("iphone", "apple", "iPhone", "A public beta in TestFlight: anyone can join. A window of a computer running Spaces, with the "
                                       "phone's camera and photos for your spaces."),
     ],
     "more": ("Every download and what it needs", "/download/"),
@@ -77,12 +77,12 @@ SYSTEMS = [
      "commands": ["tar -xzf Spaces*.tar.gz", "sh Spaces/install.sh"],
      "steps": ["Unpack it and run the installer from the folder you downloaded it to. Nothing outside your home "
                "folder is touched, and no administrator is needed."]},
-    {"id": "iphone", "logo": "apple", "name": "Spaces for iPhone", "state": "In TestFlight",
+    {"id": "iphone", "logo": "apple", "name": "Spaces for iPhone", "button": "Join the beta in TestFlight",
      "needs": "iOS 17 or later · a computer running Spaces",
-     "note": "A window of your computer's Spaces, paired with a code its camera scans. There is no public link yet; "
-             "when there is, it will be on this page.",
+     "note": "A public beta through Apple's TestFlight: install TestFlight, then join from this button on the iPhone. "
+             "It is a window of your computer's Spaces, paired with a code its camera scans.",
      "link": ("How pairing works", "/devices/"),
-     "steps": ["Open Spaces on your computer.", "Show the code: Settings › Devices › Pair iPhone.",
+     "steps": ["Join the beta and install Spaces from TestFlight.", "Open Spaces on your computer.", "Show the code: Settings › Devices › Pair iPhone.",
                "Scan it with the iPhone. Both need the same Wi-Fi, or Tailscale."]},
 ]
 
@@ -177,7 +177,7 @@ SOURCE = {
              '<a href="/github">GitHub</a>.',
 }
 
-# What's new: each version's notes, in a visitor's words. 0.1.7 to 0.1.27 are the notes of the signed update.json each
+# What's new: each version's notes, in a visitor's words. 0.1.7 to 0.1.28 are the notes of the signed update.json each
 # release published; 0.1.0 to 0.1.6, which had none, are the commits that prepared them. 0.1.13 was prepared but no
 # signed update or download of it is in the history, so it is left out.
 CHANGES = {
@@ -191,6 +191,13 @@ CHANGES = {
     "files": 'The files of each version since 0.1.26 are on <a href="/github/releases">GitHub</a>.',
     # (version, date, systems, notes)
     "versions": [
+        ("0.1.28", "2026-11-29", "mwl",
+         "Agents a conversation starts show in the sidebar under it, and open to be read or stopped. A question the "
+         "agent asks can carry pictures, a line under each answer, a default, several picks and a time limit. A new "
+         "conversation of a space opens in full, with the whole prompt field. The app as it ships keeps its own design "
+         "rules: a colour or a font written outside the theme is refused, with where it goes instead. The context "
+         "meter drops right after a compaction, and scrolling past an opened tool call carries on down the "
+         "conversation."),
         ("0.1.27", "2026-11-28", "mwl",
          "The launch fixes: 85 problems a newcomer would hit, found in a sweep before the launch and fixed. Presses "
          "land where you press, the file dialog and attaching files and pictures work as they should, and the first "
@@ -284,7 +291,7 @@ FACTS = [
                  f"{B['mac']['size']} disk image signed and notarized by Apple), Windows 10 or 11 (64-bit, a "
                  f"{B['windows']['size']} installer) and Linux (x86_64, a {B['linux']['size']} tarball), from "
                  f"{kit.SITE}/download/."),
-    ("iPhone", "An iPhone app is in TestFlight, without a public link yet. It is a window of a computer running Spaces "
+    ("iPhone", "An iPhone app is a public beta in TestFlight, at " + kit.SITE + "/testflight. It is a window of a computer running Spaces "
                "and needs one to pair with."),
     ("Updates", "The Mac app updates itself and keeps the person's changes. On Windows and Linux a new version is "
                 "installed over the old one."),
@@ -487,7 +494,7 @@ def _card(s):
     head = f'<div class="dl-chead">{logo(s["logo"], 30)}<div><h3>{s["name"]}</h3><p>{s["needs"]}</p></div><span class="dl-mine">{ic("check", 12)}{GET["mine"]}</span></div>'
     if sid == "iphone":
         label, href = s["link"]
-        action = (f'<div class="dl-act"><span class="btn dl-off">{ic("smartphone", 15)}{s["state"]}</span>'
+        action = (f'<div class="dl-act"><a class="btn primary" href="{kit.TESTFLIGHT}">{ic("smartphone", 15)}{s["button"]}</a>'
                   f'{kit.more(label, href)}</div>')
         meta = '<p class="dl-meta">Pairs with Spaces on a Mac, a Windows PC or a Linux computer</p>'
     else:

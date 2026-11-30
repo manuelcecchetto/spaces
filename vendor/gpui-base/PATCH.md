@@ -60,3 +60,14 @@ stretched past an edge, or when the gesture already moved it (`latched`, cleared
 has half a point of slack. Tests: `a_gesture_that_starts_at_the_inner_end_scrolls_the_outer_area`,
 `a_mouse_wheel_at_the_inner_end_scrolls_the_outer_area` (both fail on the old claim). Remove it when gpui-base chains
 nested scroll areas itself.
+
+That choice was still made packet by packet, so scrolling the conversation past an opened tool call handed the wheel
+to the box the moment it slid under the pointer: the box scrolled to its end mid-gesture and kept it, and the
+conversation seemed not to scroll at all (2026-11-29, tool-scroll). Now the area is chosen once per gesture, as a
+browser latches it (`Gesture`, a global): at the gesture's first packet that moves, the innermost area under the
+pointer that can move that way, else the outermost; it keeps the gesture, momentum included, while it stays under the
+pointer. Each event is read by every area's claiming listener before any acts on it, so `Gesture::open` tells one
+event from the next without an id. Tests: `an_inner_area_that_slides_under_the_pointer_does_not_take_the_gesture`,
+`a_mouse_wheel_keeps_scrolling_the_page_over_a_box_that_slides_in` (both fail before). The crate's tests run with
+`[workspace] members = [".", "vendor/gpui-base"]` added to the root Cargo.toml for the run, and
+`cargo test -p gpui-base --features test-support --lib scroll`.

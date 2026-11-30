@@ -53,9 +53,33 @@ const RETRY = 1000;
  * Here one request per topic is under way however many views follow it, and each view takes the value from it.
  * `asked` is that request; `views` counts the followers, and with the last one gone the topic is forgotten, so a
  * value nobody kept up to date is never handed to a later follower.
- * @type {Map<string, { value: any, rev: number, asked: Promise<void> | null, views: number }>}
+ * `known` says a first answer came: until then a view that follows it has nothing to draw but its empty state.
+ * @type {Map<string, { value: any, rev: number, asked: Promise<void> | null, views: number, known: boolean }>}
  */
 const followed = new Map();
+
+/** The topics followed since `noting` began, while a view is being made. @type {Set<string> | null} */
+let noted = null;
+
+/**
+ * Starts noting which topics are followed, and gives the way to end it, which answers them: for the window to know
+ * what a view it just made follows. A view's `init` runs after `cx.new` has returned, in the same turn's queue, so
+ * the window notes from before it makes the view until its next turn (`step` in main.js). What another view starts
+ * to follow in that moment is noted too, which only makes the wait a little more careful.
+ * @returns {() => string[]}
+ */
+export function noting() {
+  const outer = noted;
+  const mine = (noted = new Set());
+  return () => {
+    if (noted === mine) noted = outer;
+    if (outer !== null) for (const topic of mine) outer.add(topic);
+    return [...mine];
+  };
+}
+
+/** Whether every one of these topics has answered, or is no longer followed by anyone. @param {string[]} topics */
+export const answered = (topics) => topics.every((topic) => followed.get(topic)?.known !== false);
 
 /**
  * The topic's value once its revision is not `rev`, as `watch`, from the one request the window makes for it.
@@ -68,14 +92,17 @@ async function latest(topic, rev) {
   // A view that starts while no request is under way: the views that followed before went away without saying so
   // (most never cancel), so what is held may be old. It is read afresh, which the brain answers at once.
   let stale = rev === 0 && held.asked === null && held.rev !== 0;
+  let shared = false;
   while (held.rev === rev || stale) {
     const from = stale ? 0 : held.rev;
     stale = false;
+    shared = held.asked !== null;
     held.asked ??= watch(topic, from).then(
       (next) => {
         held.asked = null;
         held.value = next.value;
         held.rev = next.rev;
+        held.known = true;
       },
       (error) => {
         // The connection went: what is held may be old by the time it is back, so it is read afresh.
@@ -85,6 +112,13 @@ async function latest(topic, rev) {
       },
     );
     await held.asked;
+  }
+  // A view that waited on another view's request wakes up in that view's turn, where its `cx.notify()` redraws the
+  // other view and not itself (a space stayed stale while its overview, following the same key, was redrawn). It asks once
+  // more itself, from the revision it had: the brain answers at once, and the answer lands in this view's own turn.
+  if (shared && held.rev !== rev) {
+    const next = await watch(topic, rev);
+    return { value: next.value, rev: next.rev };
   }
   // A copy for each view: one that sorts or changes what it was given must not change it for the others.
   return { value: JSON.parse(JSON.stringify(held.value)), rev: held.rev };
@@ -103,9 +137,10 @@ export function follow(cx, topic, onValue) {
   // and the loop would go on following. A view that switches what it follows (a conversation) got the old one's
   // changes over the new one's, so the loop stops itself after every wait.
   let stopped = false;
-  const held = followed.get(topic) ?? { value: null, rev: 0, asked: null, views: 0 };
+  const held = followed.get(topic) ?? { value: null, rev: 0, asked: null, views: 0, known: false };
   followed.set(topic, held);
   held.views += 1;
+  noted?.add(topic);
   let raw;
   // Sending must not replay the window's unrelated settings, navigation or space-data callbacks.
   const projected = topic === "chats" || topic === "assistants" || topic === "questions";

@@ -1,17 +1,15 @@
-// Settings › Keys: the secrets spaces sign in to services with, such as an API key. Their values are never shown,
-// here or to the agent: a key is replaced or removed, not read.
+// The Keys group of Settings › Spaces (spaces.js draws it as a view of its own): the secrets spaces sign in to
+// services with, such as an API key. Their values are never shown, here or to the agent: a key is replaced or
+// removed, not read.
 
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
 import { follow, secrets, updates } from "../lib/brain.js";
 import { away, emit } from "../lib/bus.js";
 import { depth, mono, radius, space, tone, type } from "../theme.js";
-import { button, dialog, dialogActions, dialogButton, page, setting, settingsGroup } from "../ui.js";
+import { button, dialog, dialogActions, dialogButton, setting, settingsGroup } from "../ui.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
-
-export const name = "Keys";
-export const icon = "lock";
 
 export default class KeySettings extends View {
   /** @param {unknown} _props @param {Context} cx */
@@ -80,15 +78,9 @@ export default class KeySettings extends View {
         .map((state) => state.name);
     // Keys are kept on the computer Spaces runs on, and only it may change them (the brain refuses another device).
     const there = away();
-    return page(
-      name,
-      there
-        ? "What spaces sign in to services with. Kept on the computer Spaces runs on, and changed there, in Settings › Keys."
-        : "What spaces sign in to services with. Kept on this Mac, and never shown, not even to the agent.",
-      cx,
-    ).child(
+    return v_flex().w_full().gap(space.sm).child(
       settingsGroup(
-        null,
+        "Keys",
         this.names.length === 0
           ? [setting({ title: "None yet", words: "When a space needs a key for a service, the agent asks for it on a card, and it is kept here." }, cx)]
           : this.names.map((key) => {
@@ -146,6 +138,12 @@ export default class KeySettings extends View {
             }),
         cx,
       ),
+    ).child(
+      div()
+        .px(space.xs)
+        .text_size(type.small)
+        .text_color(colors.faint)
+        .child(there ? "Kept on the computer Spaces runs on, and changed there." : "Kept on this Mac, and never shown, not even to the agent."),
     );
   }
 }

@@ -1,7 +1,6 @@
 // Settings › Agent: what the agent reaches beyond the app. The web, the person's other apps through Cua Driver, the
 // MCP servers of config.json, and the person's own instructions and skills, kept in config.json and applied at once.
-// Then what the app adds to the brain (`brain/` of the app), which the agent writes and publishes: shown here so a
-// file that did not load says why.
+// What the app adds to the brain is listed in Settings › Data & history (data.js).
 
 import { View } from "gpui-kit";
 import { phone } from "host";
@@ -15,15 +14,6 @@ import { button, iconButton, page, setting, settingsGroup } from "../ui.js";
 /** @typedef {import("gpui-kit").Context} Context */
 
 
-/** What each of the engine's other hooks does, as the row of a file that gives it says. */
-const HOOKS = {
-  afterResponse: "sees every reply",
-  beforeRequest: "changes requests",
-  beforeProviderRequest: "changes provider requests",
-  onYield: "keeps runs going",
-  afterRun: "told when runs end",
-  beforeCompact: "asked before compacting",
-};
 export const name = "Agent";
 export const icon = "bot";
 
@@ -55,9 +45,6 @@ export default class AgentSettings extends View {
     this.instructions = [];
     /** @type {{ path: string, count: number | null }[]} */
     this.skills = [];
-    /** What the app adds to the brain, file by file (`additions.ts` in the brain). @type {{ file: string, methods: string[], topics: string[], tools: string[], instructions: boolean, model?: boolean, afterTool?: boolean, beforeTool?: boolean, hooks?: string[], error: string | null }[]} */
-    this.additions = [];
-    follow(cx, "brain-additions", (list) => (this.additions = list ?? []));
     /** Why a server's sign-in could not start, by its name, until the next press. */
     this.signInFailed = {};
     /** The Exa key field is open. */
@@ -117,36 +104,7 @@ export default class AgentSettings extends View {
       .child(this.web(cx))
       .child(this.apps(cx))
       .child(this.mcp(cx))
-      .child(this.own(cx))
-      .when(this.additions.length > 0, (el) => el.child(this.added(cx)));
-  }
-
-  /** What the app adds to the brain, file by file: what each adds, or why it did not load. @param {Context} cx */
-  added(cx) {
-    const rows = this.additions.map((one) => {
-      const parts = [
-        one.methods.length > 0 ? `${one.methods.length} method${one.methods.length === 1 ? "" : "s"}` : "",
-        one.topics.length > 0 ? `${one.topics.length} topic${one.topics.length === 1 ? "" : "s"}` : "",
-        one.tools.length > 0 ? `${one.tools.length} tool${one.tools.length === 1 ? "" : "s"} for the agent` : "",
-        one.instructions ? "instructions" : "",
-        one.model ? "chooses the model" : "",
-        one.afterTool ? "notes after tool calls" : "",
-        one.beforeTool ? "asked before tool calls" : "",
-        ...(one.hooks ?? []).map((hook) => HOOKS[hook] ?? hook),
-      ].filter(Boolean);
-      return setting(
-        {
-          title: one.file.replace(/\.mjs$/, ""),
-          words: one.error ?? (parts.join(" · ") || "Adds nothing"),
-          control:
-            one.error === null
-              ? null
-              : button({ id: `agent-addition-fix-${one.file}`, label: "Ask to fix", onClick: () => chats.send(undefined, `brain/${one.file}: ${one.error} Fix it and publish.`).then((chat) => emit("select", chat)) }, cx),
-        },
-        cx,
-      );
-    });
-    return settingsGroup("Added by your spaces", rows, cx);
+      .child(this.own(cx));
   }
 
   /** @param {Context} cx */

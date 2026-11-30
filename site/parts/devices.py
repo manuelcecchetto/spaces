@@ -138,7 +138,7 @@ NEED = {
         ("The same network, or Tailscale on both", "At home or in the office the local network is enough. Away from it, "
                                                    "Tailscale on both devices joins them, with nothing to set up in Spaces."),
         ("Spaces on the other device", 'For Mac, Windows or Linux from <a href="/download/">the download page</a>. '
-                                       "Spaces for iPhone is in TestFlight."),
+                                       'Spaces for iPhone is <a href="/testflight">a public beta in TestFlight</a>.'),
         ("No account", "Pairing needs no sign-up. The AI account stays signed in on the computer that holds your Spaces."),
     ],
 }
@@ -184,14 +184,14 @@ LIMITS = {
                                 "closed."),
         ("Roles per person", "Everyone paired can do nearly everything. Permissions for each person are not built."),
         ("Android, or an iPad layout", "There is no Android app, and Spaces for iPhone has no layout of its own for iPad."),
-        ("The App Store", "Spaces for iPhone is in TestFlight, with no public link yet."),
+        ("The App Store", "Spaces for iPhone is a public beta in TestFlight, not yet on the App Store."),
     ],
 }
 
 QUESTIONS = [
     ("Can I use Spaces on my iPhone?",
-     "Yes, as a window of the computer that holds your Spaces. The iPhone app is in TestFlight and not yet on the App "
-     "Store. Pair it in Settings › Devices on that computer: it shows a code, and the iPhone's Camera scans it."),
+     "Yes, as a window of the computer that holds your Spaces. The iPhone app is a public beta in TestFlight, open to "
+     "anyone, and not yet on the App Store. Pair it in Settings › Devices on that computer: it shows a code, and the iPhone's Camera scans it."),
     ("What happens when my computer is asleep or off?",
      "Its windows wait. A paired device reaches your spaces only while the computer that holds them is on with Spaces "
      "open; there is no relay or cloud copy to fall back on. When the computer is back, the windows connect by "
@@ -232,7 +232,7 @@ FACTS = [
     ("Requirement", "The computer that holds the Spaces must be on with Spaces open."),
     ("Several Spaces", "A window can switch in place between its own Spaces and each computer it is paired with."),
     ("Sharing", "Several people's windows can share one Spaces. There are no roles yet: pair only people you trust."),
-    ("iPhone", "Spaces for iPhone is in TestFlight, not yet on the App Store. There is no Android app."),
+    ("iPhone", "Spaces for iPhone is a public beta in TestFlight, not yet on the App Store. There is no Android app."),
 ]
 
 # ---------------------------------------------------------------------------------------------------------------------

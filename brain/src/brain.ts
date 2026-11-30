@@ -391,7 +391,7 @@ await startUpdates({
 	context,
 	notifications: (space) => readConfig().notifications !== false && !(readConfig().quietSpaces ?? []).includes(space),
 });
-// Settings › Notifications: what macOS allows the app, a notification to try, and the system's settings for it.
+// Settings › General › Notifications: what macOS allows the app, a notification to try, and the system's settings for it.
 handle("host.notifier", (params) => {
 	const status = typeof params.status === "string" ? params.status : null;
 	const bundle = typeof params.bundle === "string" ? params.bundle : null;
@@ -413,7 +413,7 @@ await startUpdate(process.env.SPACES_VERSION ?? null);
 handle("update.check", () => checkNow().then(() => null), "Looks for a newer version of Spaces now, and downloads it if there is one.");
 handle("update.install", () => install(), "Quits Spaces, puts the version that is ready in its place and opens it again.");
 // A notification of the system from the app's additions (the agent's own, `seed/brain/alerts.mjs`): `{ title, body,
-// space?, chat?, heading? }`. A click opens the conversation, else the space. It keeps to Settings › Notifications:
+// space?, chat?, heading? }`. A click opens the conversation, else the space. It keeps to the notification settings:
 // nothing when they are off, nor for a space whose notifications are off; `agentNotifications` is the additions' to read.
 handle(
 	"notifications.post",
@@ -438,7 +438,7 @@ handle("notifications.test", () => {
 	onlyHere("A test notification");
 	notify("", "Notifications work", "This is how a space tells you that something it follows changed.");
 	return null;
-}, "Shows a test notification on this computer, as Settings › Notifications does. Refused for a window on another device.");
+}, "Shows a test notification on this computer, as Settings › General does. Refused for a window on another device.");
 handle("notifications.openSettings", () => {
 	const url = `x-apple.systempreferences:com.apple.Notifications-Settings.extension${notifier.bundle === null ? "" : `?id=${encodeURIComponent(notifier.bundle)}`}`;
 	openWith(WINDOWS ? "ms-settings:notifications" : url);

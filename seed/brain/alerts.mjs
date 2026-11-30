@@ -1,7 +1,7 @@
 // alerts: the agent tells the person through the system's notifications that a run ended (its answer, or why it
 // stopped) or that it asks something and waits. Only while the person is not watching that conversation: the window
 // is not in front, or it shows neither the conversation nor its space. Not for a run the person stopped. A click opens
-// the conversation, or its space with the conversation in the notch. Settings › Notifications › Agent turns it off
+// the conversation, or its space with the conversation in the notch. Settings › General › Notifications turns it off
 // (`agentNotifications`); the switches for all notifications and for each space still hold. Change when it alerts and
 // what it says here, or delete the file for none.
 

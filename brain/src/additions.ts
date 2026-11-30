@@ -413,7 +413,7 @@ export type Addition = {
 	/** Throws, with a sentence the agent can act on, when a paired device asked: `what` would happen on this computer. */
 	onlyHere(what: string): void;
 	/**
-	 * The value of a stored secret (Settings › Keys, `ask_question` with `secret`), for a request the file makes itself,
+	 * The value of a stored secret (Settings › Spaces › Keys, `ask_question` with `secret`), for a request the file makes itself,
 	 * such as a web search through another service in a `brain.wrapTool("web_search", …)`; undefined when there is none.
 	 * Never give it to the agent or write it anywhere.
 	 */

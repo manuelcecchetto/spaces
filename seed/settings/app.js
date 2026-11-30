@@ -1,15 +1,25 @@
-// Settings › General: light or dark, where Spaces keeps everything, its version and its updates (`update` topic,
-// brain/src/update.ts), a new version of the app that is waiting, and taking changes back. Its id stays "app".
+// Settings › General, the first section: light or dark and the zoom, whether Spaces may show notifications (what
+// macOS allows, the agent's own), Spaces' own version and its update (`update` topic, brain/src/update.ts), and a new
+// version of the app that is waiting. Where the data is kept, Undo and Start over are Data & history (data.js). Its
+// id stays "app"; "notifications" opens it too (settings.js, MOVED).
 
-import { View } from "gpui-kit";
+import { View, div } from "gpui-kit";
 import { connection, phone } from "host";
-import { app, chats, data, follow, local, settings, selfUpdate } from "../lib/brain.js";
+import { chats, follow, local, settings, selfUpdate } from "../lib/brain.js";
 import { ago } from "../lib/format.js";
-import { picker, pickerState, segmented } from "../parts.js";
+import { picker, pickerState, segmented, toggle } from "../parts.js";
 import { away, emit } from "../lib/bus.js";
-import { depth, tone } from "../theme.js";
+
+/** What macOS allows Spaces, in words, by `notifier` of the `settings` topic. */
+const SYSTEM = /** @type {Record<string, string>} */ ({
+  allowed: "Allowed. They show at the top right, and in Notification Center.",
+  denied: "Turned off for Spaces in System Settings, so none show.",
+  unasked: "macOS asks the first time there is something to tell you, or when you send a test.",
+  script: "This build shows them as Script Editor's.",
+});
+import { dim } from "../theme.js";
 import { ZOOMS } from "../layout.js";
-import { button, dialog, dialogActions, dialogButton, keys, page, setting, settingsGroup } from "../ui.js";
+import { button, keys, page, setting, settingsGroup } from "../ui.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 
@@ -23,21 +33,27 @@ const UPDATE = "Update the app to the new version, keeping what I changed.";
 export default class AppSettings extends View {
   /** @param {unknown} _props @param {Context} cx */
   init(_props, cx) {
-    this.home = "";
     /** The version of Spaces, as the kernel says it. @type {string | null} */
     this.version = null;
     /** "system", "light" or "dark". */
     this.appearance = "system";
+    /** Notifications at all, and the agent's (brain/alerts.mjs), and what macOS allows. */
+    this.notify = true;
+    this.agent = true;
+    /** @type {string | null} */
+    this.notifier = null;
     /** Why the new version that came with the app is not in it yet, while it is not. @type {string | null} */
     this.behind = null;
-    /** What the last press here came to, when it did not work, and the row it was pressed in. @type {{ row: "update" | "undo" | "start-over", text: string } | null} */
+    /** What the last press here came to, when it did not work, and the row it was pressed in. @type {{ row: "update", text: string } | null} */
     this.note = null;
     /** Redraws this view later with its own cx: a press in a dialog has the dialog's (as main.js's `later`). */
     this.later = (/** @type {(cx: Context) => void} */ work) => cx.timer.after(0, work);
     follow(cx, "settings", (value) => {
-      this.home = value?.home ?? "";
       this.version = value?.version ?? null;
       this.appearance = value?.appearance ?? "system";
+      this.notify = value?.notifications !== false;
+      this.agent = value?.agentNotifications !== false;
+      this.notifier = typeof value?.notifier === "string" ? value.notifier : null;
     });
     /** Spaces' own update, as the brain says: `{ current, state, version?, progress?, error?, checkedAt? }`. */
     this.update = { state: "off" };
@@ -56,7 +72,7 @@ export default class AppSettings extends View {
     cx.spawn(async () => emit("select", await chats.send(undefined, UPDATE)));
   }
 
-  /** Runs a press's work; when it fails, its row says why. @param {() => Promise<unknown>} work @param {"update" | "undo" | "start-over"} row */
+  /** Runs a press's work; when it fails, its row says why. @param {() => Promise<unknown>} work @param {"update"} row */
   attempt(work, row) {
     this.note = null;
     this.later((cx) => cx.notify());
@@ -66,29 +82,47 @@ export default class AppSettings extends View {
     });
   }
 
-  /** The words of a row, or why its last press failed. @param {"update" | "undo" | "start-over"} row @param {string} words */
+  /** The words of a row, or why its last press failed. @param {"update"} row @param {string} words */
   said(row, words) {
     return this.note?.row === row ? this.note.text : words;
   }
 
-  /** @param {Context} cx */
-  startOver(cx) {
-    const look = { colors: tone(cx), shadows: depth(cx) };
-    window.open_dialog(() =>
-      dialog(look, "Start over from the original app?", "The look, the chat and the rest go back to how Spaces shipped. Your spaces and their data stay, and Undo takes it back.").child(
-        dialogActions([
-          dialogButton(look, { id: "start-over-cancel", label: "Cancel", onClick: () => window.close_dialog() }),
-          dialogButton(look, {
-            id: "start-over",
-            label: "Start over",
-            kind: "danger",
-            onClick: (_event, cx) => {
-              window.close_dialog();
-              this.attempt(() => app.reset(), "start-over");
-            },
-          }),
-        ]),
-      ),
+  /** The notifications rows: on or off, the agent's, and what macOS allows. @param {Context} cx */
+  notifications(cx) {
+    const under = (id, on, onChange) =>
+      this.notify ? toggle(id, on, onChange, cx) : div().flex_none().opacity(dim.disabled).child(toggle(id, on, () => undefined, cx).cursor_default());
+    return settingsGroup(
+      "Notifications",
+      [
+        setting({ title: "Notifications", words: "Let Spaces show notifications. Which spaces may is in Settings › Spaces.", control: toggle("notify-on", this.notify, (on) => settings.set({ notifications: on }), cx) }, cx),
+        setting(
+          {
+            title: "When the agent needs you",
+            words: this.notify ? "When work finishes or asks you something, while you look elsewhere." : "When work finishes or asks you something. Turn on notifications first.",
+            control: under("notify-agent", this.agent, (on) => settings.set({ agentNotifications: on })),
+          },
+          cx,
+        ),
+        // What macOS allows is the Mac's to say: a phone shows it only once the Mac has told.
+        ...(phone() !== null && SYSTEM[this.notifier ?? ""] === undefined
+          ? []
+          : [
+              setting(
+                {
+                  title: "macOS",
+                  words: SYSTEM[this.notifier ?? ""] ?? "Looking at what macOS allows…",
+                  // System Settings and the test are that computer's: not offered from a window of another device.
+                  control: away()
+                    ? null
+                    : this.notifier === "denied"
+                      ? button({ id: "notify-system", label: "Open System Settings", kind: "main", onClick: () => settings.notificationSettings() }, cx)
+                      : button({ id: "notify-test", label: "Send a test", disabled: !this.notify, onClick: () => settings.testNotification() }, cx),
+                },
+                cx,
+              ),
+            ]),
+      ],
+      cx,
     );
   }
 
@@ -98,7 +132,7 @@ export default class AppSettings extends View {
     // Spaces there. This computer's own version is the kernel's.
     const away = connection();
     if (away !== null) {
-      return setting({ title: "Version", words: `Spaces ${away.version} on this computer. New versions are at usespaces.app.` }, cx);
+      return setting({ title: "Spaces version", words: `Spaces ${away.version} on this computer. New versions are at usespaces.app.` }, cx);
     }
     const u = this.update;
     const current = u.current ?? this.version;
@@ -125,7 +159,7 @@ export default class AppSettings extends View {
         : u.state === "off"
           ? null
           : button({ id: "app-update-check", label: "Check now", disabled: u.state === "checking" || u.state === "downloading", onClick: (_event, cx) => this.attempt(() => selfUpdate.check(), "update") }, cx);
-    return setting({ title: u.state === "ready" ? "Update ready" : "Version", words: this.said("update", words), control }, cx);
+    return setting({ title: u.state === "ready" ? "Update ready" : "Spaces version", words: this.said("update", words), control }, cx);
   }
 
   /** @param {Context} cx */
@@ -135,11 +169,11 @@ export default class AppSettings extends View {
       { id: "light", label: "Light" },
       { id: "dark", label: "Dark" },
     ];
-    return page(name, null, cx)
+    return page(name, "How Spaces looks, when it tells you things, and its version.", cx)
       // A phone follows its own system's light or dark, and keeps its own size: both are the Mac's window's.
       .when(phone() === null, (el) => el.child(
         settingsGroup(
-          null,
+          "Look",
           [
             ...[setting(
               {
@@ -191,52 +225,17 @@ export default class AppSettings extends View {
           ),
         ),
       )
+      .child(this.notifications(cx))
       .child(
         settingsGroup(
-          null,
+          "About",
           [
-            setting(
-              {
-                title: "Your data",
-                words: `Your spaces, their data and your conversations, on ${connection()?.name ?? (away() ? "your Mac" : "this Mac")} in ${this.home.replace(/^\/Users\/[^/]+/, "~")}.`,
-                // The Finder is that computer's: a window of another device only says where the data is.
-                control: !away() ? button({ id: "app-reveal", label: "Show in Finder", onClick: () => app.reveal() }, cx) : null,
-              },
-              cx,
-            ),
             this.versionRow(cx),
             setting(
               {
                 title: "Introduction",
                 words: "The tour Spaces opens with the first time.",
                 control: button({ id: "app-introduction", label: "Show again", onClick: () => emit("onboarding", "open") }, cx),
-              },
-              cx,
-            ),
-          ],
-          cx,
-        ),
-      )
-      .child(
-        settingsGroup(
-          "Changes",
-          [
-            setting(
-              {
-                title: "Undo the last change",
-                words: this.said("undo", "Takes back the last change the agent made to Spaces."),
-                control: button({ id: "app-undo", label: "Undo", glyph: "undo-2", onClick: () => this.attempt(() => app.undo(), "undo") }, cx),
-              },
-              cx,
-            ),
-            setting(
-              {
-                title: "Start over",
-                // Only the computer Spaces runs on may start over (app.reset is refused from another device).
-                words: away()
-                  ? "Puts Spaces back as it shipped. It is done on the computer Spaces runs on, in Settings › General."
-                  : this.said("start-over", "Puts Spaces back as it shipped. Your spaces and their data stay."),
-                control: away() ? null : button({ id: "app-start-over", label: "Start over…", onClick: (_event, cx) => this.startOver(cx) }, cx),
               },
               cx,
             ),

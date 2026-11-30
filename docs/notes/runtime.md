@@ -102,3 +102,7 @@ something; put only a rule that holds every time in `AGENTS.md`.
   inside a running copy; the hidden swap is what makes a publish look like only that space changed. Verified:
   2026-11-14, the frame before and the first frame after a swap on Analytics were pixel-identical.
 - `WindowBackgroundAppearance::Blurred` blurs the whole window; GPUI has no per-element backdrop blur.
+- 2026-11-29: the one shared `watch` per topic (`latest` in `seed/lib/brain.js`) broke that rule: a second view
+  following the same data key woke in the first view's turn, so `data_add` to `diet/meals` redrew Life and left
+  Diet stale until it was navigated. A view that waited on another's request now asks `watch` once more itself
+  from its own revision (answered at once), so its continuation and `cx.notify()` are its own.

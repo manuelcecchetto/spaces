@@ -22,7 +22,7 @@ import Home from "./home.js";
 import Question from "./question.js";
 import { knowSpaces } from "./answer.js";
 import Settings, { SECTIONS, sectionOf, spaceSection } from "./settings.js";
-import { app, chats, commands, data, follow, local, updates, writtenHere } from "./lib/brain.js";
+import { answered, app, chats, commands, data, follow, local, noting, updates, writtenHere } from "./lib/brain.js";
 import { away, computers, emit, on } from "./lib/bus.js";
 import { route } from "./lib/links.js";
 import { ago, period, plural } from "./lib/format.js";
@@ -44,7 +44,10 @@ import { MENU_BUTTON, Pan, afloat, ROW, sheetFoot, backLink, button, dialog, dia
  * What its module says of its row (`lib/rows.js`): `order`, `badge` (followed into `shown`), `actions`, `notch`, `drops`.
  * @typedef {{ id: string, name: string, glyph: string, fill?: boolean, theme?: import("./theme.js").Look, View?: import("gpui-kit").ViewClass,
  *   order?: number, actions?: unknown, notch?: "none" | "top" | "top-left" | "top-right", drops?: boolean, shown?: unknown, badge?: { cancel(): void },
- *   view?: import("gpui-kit").Entity, failure?: string }} Space
+ *   view?: import("gpui-kit").Entity, failure?: string, failedAt?: number, waits?: Wait }} Space
+ */
+/**
+ * A view whose first data is on its way: the sheet shows the ring until `done`. @typedef {{ id: string, done: boolean }} Wait
  */
 /** A conversation of the list; `space` names the space it belongs to, if any. @typedef {{ id: number, title: string, updatedAt: number, busy: boolean, space?: string }} ChatRow */
 /**
@@ -54,8 +57,21 @@ import { MENU_BUTTON, Pan, afloat, ROW, sheetFoot, backLink, button, dialog, dia
 /**
  * One step of the trail. `own` says the view was made for the step, and goes with it; a space's own view stays.
  * @typedef {{ n: number, home?: boolean, space?: string, page?: string, id?: string, title: string,
- *   view?: import("gpui-kit").Entity, own?: boolean, fill?: boolean, failure?: string }} Step
+ *   view?: import("gpui-kit").Entity, own?: boolean, fill?: boolean, failure?: string, failedAt?: number, waits?: Wait }} Step
  */
+
+/**
+ * The longest the sheet shows the ring for a space whose data has not answered, in milliseconds. After it the space
+ * is drawn with what it has: its parts say themselves what is still loading (`parts.js`, a value of null).
+ */
+const WAIT = 6000;
+/**
+ * How long a space or page that could not be loaded shows the ring before it says so. A window of another computer
+ * opens with the copy of the app it has and fetches the newer one behind it, while the list of spaces is already the
+ * newer one: a space added since is not in the copy yet, and is once the copy arrives and the window loads it anew.
+ * On its own computer the same holds for the moment a publish takes. Offering the agent a fix for that is wrong.
+ */
+const GRACE = { away: 15_000, published: 6000 };
 
 /** Why a space or page could not be opened, as a sentence: without the "Error: " a thrown error is printed with. */
 const fixable = (/** @type {string | undefined} */ failure) => {
@@ -725,7 +741,7 @@ export default class Window extends View {
             ...this.badgeFor(id, module.badge, cx),
           };
         } catch (error) {
-          return { id, name: id, glyph: "triangle-alert", failure: String(error) };
+          return { id, name: id, glyph: "triangle-alert", failure: String(error), failedAt: Date.now() };
         }
       }),
     );
@@ -911,8 +927,12 @@ export default class Window extends View {
     if (entry === undefined) return undefined;
     const n = ++this.steps;
     if (typeof place.page !== "string") {
-      if (entry.view === undefined && entry.View !== undefined) entry.view = cx.new(entry.View);
-      return { n, space: entry.id, title: entry.name, view: entry.view, fill: entry.fill, failure: entry.failure };
+      if (entry.view === undefined && entry.View !== undefined) {
+        const noted = noting();
+        entry.view = cx.new(entry.View);
+        entry.waits = await this.awaiting(noted, cx);
+      }
+      return { n, space: entry.id, title: entry.name, view: entry.view, fill: entry.fill, waits: entry.waits, ...this.failed(entry.failure, entry.failedAt, cx) };
     }
     const page = place.page;
     const id = key(place.id);
@@ -922,11 +942,62 @@ export default class Window extends View {
       return { ...made, failure: `"${page}" is not a page: a page is a file spaces/${entry.id}/pages/<name>.js, named in lowercase letters, digits and dashes.` };
     try {
       const module = await import(`./spaces/${entry.id}/pages/${page}.js`);
-      return { ...made, view: cx.new(module.default, id === undefined ? {} : { id }), own: true, fill: module.fill === true };
+      const noted = noting();
+      const view = cx.new(module.default, id === undefined ? {} : { id });
+      return { ...made, view, own: true, fill: module.fill === true, waits: await this.awaiting(noted, cx) };
     } catch (error) {
       console.error(`spaces/${entry.id}/pages/${page}.js could not be opened: ${error}`);
-      return { ...made, failure: String(error) };
+      return { ...made, ...this.failed(String(error), Date.now(), cx) };
     }
+  }
+
+  /**
+   * The wait for the data a new view follows (`noting` in lib/brain.js): over once every value has answered, which on
+   * this computer is before the next frame and on a slow connection is not. Only the app's data is waited for: any
+   * other topic may not exist yet, and would never answer. @param {() => string[]} noted What the view followed,
+   * asked once its `init` has run. @param {Context} cx @returns {Promise<Wait>}
+   */
+  async awaiting(noted, cx) {
+    await cx.sleep(0);
+    const topics = noted();
+    const keys = topics.filter((topic) => topic.startsWith("data/"));
+    const wait = { id: `space-wait-${++this.steps}`, done: answered(keys) };
+    if (wait.done) return wait;
+    const since = Date.now();
+    cx.spawn(async (cx) => {
+      while (!answered(keys) && Date.now() - since < WAIT) await cx.sleep(16);
+      // The view takes each value in its own turn, right after it answered.
+      await cx.sleep(0);
+      wait.done = true;
+      ring(wait.id, cx, { shown: false });
+      cx.notify();
+    });
+    return wait;
+  }
+
+  /**
+   * Why a step has no view, and since when: the sheet shows the ring for a while before it says so (`GRACE`), and is
+   * drawn again when that is over. @param {string | undefined} failure @param {number | undefined} since When it
+   * failed. @param {Context} cx
+   */
+  failed(failure, since, cx) {
+    if (failure === undefined) return {};
+    const failedAt = since ?? Date.now();
+    const left = failedAt + Math.max(GRACE.away, GRACE.published) + 50 - Date.now();
+    if (left > 0)
+      cx.spawn(async (cx) => {
+        await cx.sleep(left);
+        cx.notify();
+      });
+    return { failure, failedAt };
+  }
+
+  /** Whether a step that could not be loaded may still be on its way (`GRACE`). @param {Step} step */
+  onItsWay(step) {
+    if (step.failedAt === undefined) return false;
+    const now = Date.now();
+    if (away()) return now - step.failedAt < GRACE.away;
+    return this.published !== null && now - this.published.at < GRACE.published && now - step.failedAt < GRACE.published;
   }
 
   /**
@@ -1956,6 +2027,9 @@ export default class Window extends View {
   level(step, cx) {
     const colors = tone(cx);
     if (step.home) return this.home;
+    // Its data, or the file itself, is still on its way: the ring, which shows nothing for the first half second.
+    if (step.view === undefined ? this.onItsWay(step) : step.waits?.done === false)
+      return div().size_full().flex().items_center().justify_center().child(ring(step.waits?.id ?? `step-wait-${step.n}`, cx));
     if (step.view === undefined)
       return v_flex()
         .p(space.xl)
@@ -2456,7 +2530,7 @@ export default class Window extends View {
     const rows = [
       { key: "label", row: navLabel("Settings", cx, rail) },
       ...SECTIONS.map((one) => ({ key: one.id, glyph: one.icon, label: one.name, section: one.id })),
-      ...(spaces.length === 0 ? [] : [{ key: "label-spaces", row: navLabel("Spaces", cx, rail) }]),
+      ...(spaces.length === 0 ? [] : [{ key: "label-spaces", row: navLabel("Your spaces", cx, rail) }]),
       ...spaces.map((entry) => ({ key: `space-${entry.id}`, glyph: entry.glyph, label: entry.name, section: spaceSection(entry.id) })),
     ];
     this.navKeys = rows.map((item) => item.key);

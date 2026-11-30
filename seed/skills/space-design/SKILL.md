@@ -163,6 +163,15 @@ A space looks right with the first three records the agent imagined; it ships wi
 
 Fix what breaks in the space itself: `truncate()` a secondary line and give the title `flex_1().min_w_0()`, leave a missing part out instead of drawing its separator, `number()` and `plural()` every figure, keep a figure whole (never truncate a number someone compares). With the person's data, `look` once more.
 
+### Slow data loads by itself
+
+Data that takes long (an updater's first run, a query, something the agent fills in) starts as `null` in `init`, and
+the parts draw their own place for it: `table(cols, null, cx)`, `bars(null, cx)`, a `kpis` cell or `stat` with
+`value: null`, `loading(cx, { height })` for a chart drawn directly. One key per thing that arrives on its own, so
+each card fills in when its value does and the others are already usable. Empty (`[]`, 0) is an answer and gets the
+empty state; late is not empty. The window already shows the ring while a space's first values come over a slow
+connection, so a space never draws a spinner of its own.
+
 ## 9. Check it
 
 After `publish`, `look`, and `look({ space, width: 386 })`. Fix and look again, three rounds at most, until:
