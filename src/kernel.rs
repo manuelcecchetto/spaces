@@ -176,6 +176,12 @@ pub struct Kernel {
     components: FrozenComponentRegistry,
     /// The runtime of the copy loaded hidden, until it takes the window.
     incoming_runtime: Option<Rc<ShellRuntime>>,
+    /// Since when a new copy waits for a dialog of the shown one to close (`take_over`).
+    dialog_wait: Option<std::time::Instant>,
+    /// Whether a mouse button is held on the window (`take_over` waits for it).
+    pressing: bool,
+    /// The window's root, where the scripts' dialogs are open (`take_over`).
+    shell: Option<WeakEntity<ShellRoot>>,
     /// The Spaces the window shows (`sides.rs`): this computer's own, or a paired computer's. `brain` and `home` are
     /// its own, kept beside it for what the window does with them.
     side: Arc<Side>,
@@ -301,6 +307,9 @@ impl Kernel {
             runtime,
             components,
             incoming_runtime: None,
+            dialog_wait: None,
+            pressing: false,
+            shell: None,
             brain: side.brain.clone(),
             home: side.home.clone(),
             side,
@@ -495,6 +504,11 @@ impl Kernel {
                 };
                 rev = next["rev"].as_u64().unwrap_or(rev);
                 let commit = next["value"]["commit"].as_str().map(str::to_owned);
+                // A change the window runs nothing of (the brain's files, notes, an updater, a page of a space, which
+                // reloads itself) or a publish of a burst whose load comes when it pauses: the app shown stays as
+                // it is, with everything the person had open (`reach` in brain/src/app.ts). After a lost connection
+                // it is loaded anyway, since what came meanwhile is not known.
+                let quiet = next["value"]["window"] == json!(false) && !resync;
                 if !side.here {
                     match cx.background_executor().spawn(crate::mirror::mirror(link.clone(), "live", copy.clone())).await {
                         Err(error) => {
@@ -505,6 +519,9 @@ impl Kernel {
                         Ok(0) if std::mem::take(&mut resync) => continue,
                         Ok(_) => resync = false,
                     }
+                }
+                if quiet && this.update(cx, |this, _| this.content.is_some() && this.side.id == side.id).unwrap_or(false) {
+                    continue;
                 }
                 if this.update_in(cx, |this, window, cx| this.arrived(&side, commit, window, cx)).is_err() {
                     return;
@@ -1078,6 +1095,36 @@ impl Kernel {
         if self.incoming.as_ref().is_none_or(|(_, mounted, _)| *mounted != n) {
             return;
         }
+        // Not under a press held or a drag under way: the new copy comes in when it ends, ten seconds at most.
+        if (self.pressing || cx.has_active_drag())
+            && self.dialog_wait.get_or_insert_with(std::time::Instant::now).elapsed() < std::time::Duration::from_secs(10)
+        {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                let _ = this.update_in(cx, |this, window, cx| this.take_over(n, window, cx));
+            })
+            .detach();
+            return;
+        }
+        self.pressing = false;
+        // A dialog open on the window belongs to the copy shown: its buttons are that copy's, and would do nothing once
+        // it is gone (swap-7). The new copy waits until it is closed, a minute at most, after which it is closed.
+        let root = self.shell.as_ref().and_then(|shell| shell.upgrade());
+        if let Some(root) = root.as_ref()
+            && root.read(cx).dialog_count() > 0
+        {
+            let since = *self.dialog_wait.get_or_insert_with(std::time::Instant::now);
+            if since.elapsed() < std::time::Duration::from_secs(60) {
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                    let _ = this.update_in(cx, |this, window, cx| this.take_over(n, window, cx));
+                })
+                .detach();
+                return;
+            }
+            root.update(cx, |root, cx| root.close_all_dialogs(window, cx));
+        }
+        self.dialog_wait = None;
         crate::ready::forget("window", cx);
         let mut swapped = false;
         if let Some((view, _, side)) = self.incoming.take() {
@@ -1094,6 +1141,23 @@ impl Kernel {
         }
         if swapped {
             self.shown(window, cx);
+        }
+        // What lies under the pointer is the new copy's, and knows nothing of it until the pointer moves: the
+        // notch opened by the pointer would fold and a row's actions fade (views-8). Once the new copy is drawn, it is
+        // told where the pointer rests, as a move there would.
+        if window.is_window_hovered() {
+            cx.spawn_in(window, async move |_, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(32)).await;
+                let _ = cx.update(|window, cx| {
+                    let position = window.mouse_position();
+                    let modifiers = window.modifiers();
+                    window.dispatch_platform_event(
+                        PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }),
+                        cx,
+                    );
+                });
+            })
+            .detach();
         }
         cx.notify();
     }
@@ -1643,6 +1707,8 @@ impl Render for Kernel {
         // The keyboard coming up or going down changes only the window's insets, which redraws the window.
         self.keep_safe_area(window, cx);
         self.turning = false;
+        // Which copy loads hidden behind, whose web pages stay where the shown copy puts them (`keep::incoming`).
+        gpui_shell::keep::incoming(self.incoming.as_ref().map(|(view, _, _)| view), cx);
         // A phone the Mac forgot asks to be paired again, over whatever it showed.
         let body = match (&self.content, &self.problem) {
             _ if !self.side.here && self.side.brain.forgotten() => self.waiting(cx).into_any_element(),
@@ -1686,7 +1752,17 @@ impl Render for Kernel {
             })
             .detach();
         });
-        div().size_full().on_drop(dropped).capture_action(paste).child(body)
+        // Whether a press is held: a new copy waits for it to end before it takes over (design-6, swap-8), since the
+        // element under the pointer would be replaced mid-drag (a slider, a canvas, the notch pulled bigger).
+        let down = cx.listener(|this, _: &MouseDownEvent, _, _| this.pressing = true);
+        let up = cx.listener(|this, _: &MouseUpEvent, _, _| this.pressing = false);
+        div()
+            .size_full()
+            .on_drop(dropped)
+            .capture_action(paste)
+            .capture_any_mouse_down(down)
+            .capture_any_mouse_up(up)
+            .child(body)
     }
 }
 
@@ -1989,7 +2065,9 @@ pub fn run(components: FrozenComponentRegistry) {
                 let kernel = cx.new(|cx| Kernel::new(runtime, components, side, window, cx));
                 let _ = created.set(kernel.downgrade());
                 // Script dialogs, sheets and toasts live on the runtime's root; the component library's on its own.
-                let shell = cx.new(|cx| ShellRoot::new(kernel.into(), window, cx));
+                let shell = cx.new(|cx| ShellRoot::new(kernel.clone().into(), window, cx));
+                let held = shell.downgrade();
+                kernel.update(cx, |kernel, _| kernel.shell = Some(held));
                 cx.new(|cx| Root::new(shell, window, cx))
             })
             .expect("the window opens");

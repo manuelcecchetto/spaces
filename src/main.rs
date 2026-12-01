@@ -15,6 +15,7 @@ mod links;
 mod local;
 mod log;
 mod look;
+mod media;
 mod mirror;
 mod native;
 mod module;
@@ -87,6 +88,7 @@ fn main() {
         theme::export();
         bus::export();
         native::export();
+        media::export();
         checks::run(directory.into(), arguments.collect(), components);
     }
     if matches!(command.as_deref(), Some("check" | "types" | "agents" | "run" | "dev")) {
@@ -94,6 +96,7 @@ fn main() {
         theme::export();
         bus::export();
         native::export();
+        media::export();
         let brand = HostBrand::new("spaces", env!("CARGO_PKG_VERSION"));
         gpui_shell::host::main_with_brand_and_components(brand, components);
         return;

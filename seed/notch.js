@@ -32,7 +32,7 @@ import { summary } from "./chat.js";
 import { OTHER, toolOf } from "./steps.js";
 import Chat from "./chat.js";
 import Question from "./question.js";
-import { agent, chats, files, follow } from "./lib/brain.js";
+import { agent, chats, files, follow, kept } from "./lib/brain.js";
 import { emit, on } from "./lib/bus.js";
 import { prose, picture } from "./lib/pictures.js";
 import { ago, clock, span } from "./lib/format.js";
@@ -186,6 +186,8 @@ export default class Notch extends View {
       if (what !== null && typeof what === "object" && typeof what.text === "string") {
         const typed = this.words.value();
         this.words.set_value(typed === "" ? what.text : `${typed} ${what.text}`);
+        // Written by the app, not typed: kept as a draft all the same, as typing would.
+        window.sessionStorage.setItem(this.draftKey("draft"), this.words.value());
         this.type(cx);
       }
       if (what === "type") this.type(cx);
@@ -234,6 +236,11 @@ export default class Notch extends View {
     /** In the menu bar's panel: always open, no space, home's conversations. */
     this.tray = props?.tray === true;
     const moved = props?.space !== this.space || this.loaded !== true;
+    // The first copy of the notch after a publish opens as the last one was: open, pulled tall, its History in
+    // sight. A publish usually comes from the very conversation the person watches in it.
+    // The window tells the notch its space a moment after it starts: the first space it is told is the one to restore.
+    const first = this.restored !== true && !this.tray && props?.space !== undefined;
+    if (first) this.restored = true;
     if (props?.space !== this.space) {
       this.history = false;
       // Another space opens with its notch closed: what was open was about the space left. A row of the sidebar
@@ -243,6 +250,14 @@ export default class Notch extends View {
     }
     /** The open space. @type {string | undefined} */
     this.space = props?.space;
+    if (first) {
+      const was = kept("notch", { space: null, open: false, size: null, history: false });
+      if (was.space === (this.space ?? null) && phone() === null) {
+        this.revealed = was.open === true;
+        this.size = was.size !== null && typeof was.size?.w === "number" && typeof was.size?.h === "number" ? was.size : null;
+        this.history = was.history === true;
+      }
+    }
     // The words and files of the space it now stands over.
     if (moved && this.words) {
       this.loaded = true;
@@ -581,6 +596,15 @@ export default class Notch extends View {
     if (!this.tray) showing = open;
     if (!this.tray && Boolean(this.wasOpen) !== open) cx.timer.after(0, () => emit("notch-shown", open));
     this.wasOpen = open;
+    // What the next copy opens as (`update`): kept only when it changes.
+    // Not before it took up what the copy before kept, which it would otherwise overwrite with a closed notch.
+    if (!this.tray && this.restored === true) {
+      const now = JSON.stringify({ space: this.space ?? null, open, size: open ? this.size : null, history: open && this.history });
+      if (now !== this.keptAs) {
+        this.keptAs = now;
+        kept.save("notch", JSON.parse(now));
+      }
+    }
     // Once it was open, what it showed is no longer news.
     const last = this.turns.at(-1);
     if (open && this.chat !== undefined && last?.endedAt !== undefined) window.localStorage.setItem(`notch/seen/${this.chat}`, last.id);

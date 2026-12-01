@@ -6,6 +6,10 @@ These notes are the history behind `AGENTS.md`: what was built, why, what broke 
 date. Read the entries for the files you touch before changing them. Add a dated entry here when a change teaches
 something; put only a rule that holds every time in `AGENTS.md`.
 
+- 0.1.29 (2026-11-30, desktop only, four queued branches): no iPhone build, since the phone copies seed and brain
+  changes from the Mac; only `vendor/gpui-base`'s scroll fix waits for the next phone build. The `open-source` merge
+  conflicted only in this file (both sides added an entry at its head): keep both. The main checkout may hold another
+  conversation's uncommitted note: save it as a patch, fast-forward, apply it back.
 - 0.1.28 (2026-11-29, desktop only, seven queued branches): branches cut before AGENTS.md became a short map each
   conflict in it; keep main's file and move what the branch added there into its part's note. Merging `main` into
   `open-source` now brings `docs/notes/`, which name the build PC, the signing identity and the owner's spaces: scrub

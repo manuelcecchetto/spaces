@@ -58,8 +58,8 @@ use crate::engine::quickjs::js_error;
 use std::fmt::Write as _;
 
 use rquickjs::{
-    Array, Ctx, Error as JsError, FromJs, IntoJs, Module, Object, Promise, Result as JsResult,
-    Value,
+    Array, ArrayBuffer, Ctx, Error as JsError, FromJs, IntoJs, Module, Object, Promise,
+    Result as JsResult, TypedArray, Value,
     function::{Func, Rest},
     loader::{ImportAttributes, Loader, Resolver},
     module::Declared,
@@ -383,6 +383,13 @@ pub(super) fn from_js<'js>(ctx: &Ctx<'js>, value: Value<'js>, depth: usize) -> J
         }
         return Ok(HostValue::Array(values));
     }
+    // Bytes (pixels, a file's contents) cross as one copy, not as an array of numbers: a Uint8Array, a
+    // Uint8ClampedArray (what a canvas gives) or an ArrayBuffer. Before the object case: they are objects too.
+    if let Some(bytes) = bytes_of(&value) {
+        return bytes
+            .map(HostValue::Bytes)
+            .ok_or_else(|| js_error::type_error(ctx, "a host argument was a detached buffer"));
+    }
     // A function would be a handle, and a handle is the one thing that must not
     // cross: the host could hold it past the call, and past the scope frame
     // that made the surrounding context valid.
@@ -409,6 +416,43 @@ pub(super) fn from_js<'js>(ctx: &Ctx<'js>, value: Value<'js>, depth: usize) -> J
     ))
 }
 
+/// The bytes of a Uint8Array, Uint8ClampedArray or ArrayBuffer, copied (`Some(None)` for a detached one), or `None`
+/// for any other value. Asked of every object argument, so it must not throw: QuickJS's `JS_GetArrayBuffer` raises a
+/// TypeError for anything else, which is why an ArrayBuffer is told by its constructor before it is read.
+fn bytes_of<'js>(value: &Value<'js>) -> Option<Option<Vec<u8>>> {
+    let object = value.as_object()?;
+    // SAFETY: each slice is copied before any other JavaScript can run.
+    if object.is_typed_array::<u8>() {
+        let array = TypedArray::<u8>::from_object(object.clone()).ok()?;
+        return Some(unsafe { array.as_bytes() }.map(<[u8]>::to_vec));
+    }
+    match constructor_name(object).as_deref() {
+        // A view of any other kind is its bytes as they lie in memory: its buffer's, from its offset.
+        Some(
+            "Uint8ClampedArray" | "Int8Array" | "Int16Array" | "Uint16Array" | "Int32Array" | "Uint32Array" | "Float32Array"
+            | "Float64Array" | "BigInt64Array" | "BigUint64Array" | "DataView",
+        ) => {
+            let buffer = object.get::<_, Object>("buffer").ok()?;
+            let buffer = ArrayBuffer::from_object(buffer)?;
+            let offset = object.get::<_, usize>("byteOffset").ok()?;
+            let length = object.get::<_, usize>("byteLength").ok()?;
+            Some(unsafe { buffer.as_bytes() }.and_then(|all| all.get(offset..offset + length)).map(<[u8]>::to_vec))
+        }
+        Some("ArrayBuffer") => {
+            let buffer = ArrayBuffer::from_object(object.clone())?;
+            Some(unsafe { buffer.as_bytes() }.map(<[u8]>::to_vec))
+        }
+        _ => None,
+    }
+}
+
+/// The name of an object's own constructor, from its prototype chain, without running a getter of the object's own.
+fn constructor_name(object: &Object<'_>) -> Option<String> {
+    let prototype = object.get_prototype()?;
+    let constructor = prototype.get::<_, Object>("constructor").ok()?;
+    constructor.get::<_, String>("name").ok()
+}
+
 /// One result, converted on the way out.
 struct Bridged(HostValue);
 
@@ -424,6 +468,7 @@ pub(super) fn into_js<'js>(ctx: &Ctx<'js>, value: HostValue) -> JsResult<Value<'
         HostValue::Bool(flag) => Value::new_bool(ctx.clone(), flag),
         HostValue::Number(number) => Value::new_number(ctx.clone(), number),
         HostValue::Str(text) => rquickjs::String::from_str(ctx.clone(), &text)?.into_value(),
+        HostValue::Bytes(bytes) => TypedArray::<u8>::new_copy(ctx.clone(), bytes)?.into_value(),
         HostValue::Array(values) => {
             let array = Array::new(ctx.clone())?;
             for (index, value) in values.into_iter().enumerate() {

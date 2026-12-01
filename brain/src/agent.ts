@@ -12,7 +12,7 @@ import { claudeCwd } from "./claude-cwd.ts";
 import { arr, bool, num, obj, opt, str, union, unknown } from "@earendil-works/pi-schema";
 import { additionsReport, shellPrepare } from "./additions.ts";
 import { Answer, type Asked, type Choice } from "./calls.ts";
-import { afterLoad, announcePublished, behindOriginal, errorsSince, listPages, listPlaced, listSpaces, PublishError, publish, SEED, unpublished } from "./app.ts";
+import { afterLoad, announcePublished, behindOriginal, errorsSince, forgetful, listPages, listPlaced, listSpaces, PublishError, publish, SEED, unpublished } from "./app.ts";
 import { expand, tilde } from "./hints.ts";
 import { addData, getData, listKeys, setData } from "./data.ts";
 import { checkSteps, look, STEP_KINDS } from "./look.ts";
@@ -170,8 +170,19 @@ export function createAgentRegistry(host: AgentHost) {
 	 * The publishes under way. A model may call `publish` and then `show` or `look` in one message, and the calls of
 	 * one message run at once; those two wait for the publish, so they see what it published.
 	 */
-	const publishing = new Set<Promise<unknown>>();
-	const published = () => Promise.allSettled([...publishing]);
+	// Each conversation waits only for its own publishes, and only until the window runs them: not for another
+	// conversation's, nor for the first run of an updater the publish changed (gate-3 of the publish sweep).
+	const publishing = new Map<number, Set<Promise<unknown>>>();
+	const published = (conversation: number) => Promise.allSettled([...(publishing.get(conversation) ?? [])]);
+	const waitFor = (conversation: number, work: Promise<unknown>) => {
+		const mine = publishing.get(conversation) ?? new Set();
+		publishing.set(conversation, mine);
+		mine.add(work);
+		void work.catch(() => undefined).finally(() => {
+			mine.delete(work);
+			if (mine.size === 0 && publishing.get(conversation) === mine) publishing.delete(conversation);
+		});
+	};
 
 	const publishTool = defineTool({
 		name: "publish",
@@ -190,15 +201,18 @@ export function createAgentRegistry(host: AgentHost) {
 			}),
 		}),
 		execute: (args, api) => {
-			const running = publishAndTell(args.message, args.paths, api.conversationId as number);
-			publishing.add(running);
-			void running.catch(() => undefined).finally(() => publishing.delete(running));
+			const conversation = api.conversationId as number;
+			let live: () => void = () => undefined;
+			waitFor(conversation, new Promise<void>((resolve) => (live = resolve)));
+			const running = publishAndTell(args.message, args.paths, conversation, live);
+			void running.catch(() => undefined).finally(live);
 			return running;
 		},
 	});
 
 	/** Publishes, and once the window runs the change, says how it went: the publish tool's work. */
-	async function publishAndTell(message: string, paths: readonly string[], conversation: number) {
+	/** `live` is called once the window runs the change (or it failed), which is what `look` and `show` wait for. */
+	async function publishAndTell(message: string, paths: readonly string[], conversation: number, live: () => void = () => undefined) {
 		const started = Date.now();
 		let commit: string | undefined;
 		try {
@@ -215,6 +229,7 @@ export function createAgentRegistry(host: AgentHost) {
 		const fresh = await readUpdaters();
 		// Once the window runs the change, its sidebar marks what changed for a moment.
 		const loaded = afterLoad(commit, started).then(async (outcome) => {
+			live();
 			await announcePublished(commit, conversation).catch(() => undefined);
 			return outcome;
 		});
@@ -230,12 +245,17 @@ export function createAgentRegistry(host: AgentHost) {
 				? ""
 				: `\n\nStill changed and not published: ${left.slice(0, 20).join(", ")}${left.length > 20 ? ", …" : ""}. Publish those you changed with their paths; the others are another conversation's work in progress.`);
 		const failed = runs.some(({ outcome }) => !outcome.ok);
+		const forgets = forgetful(paths.flatMap((path) => (path.endsWith(".js") ? [path] : [`${path.replace(/\/$/, "")}/main.js`])));
+		const keep =
+			forgets.length === 0
+				? ""
+				: `\n\n${forgets.join(", ")} let${forgets.length === 1 ? "s" : ""} the person choose how to look (a tab, a filter, a search) but keep${forgets.length === 1 ? "s" : ""} none of it: the next publish puts it back to the default while they look. Keep the choice with \`local\` (app.md, "What a publish keeps").`;
 		if (outcome === undefined) return (failed ? failure : text)(`Published ${commit}. No window confirmed loading it.${updated}`);
 		if (outcome.error !== undefined)
 			return failure(`Published ${commit}, but the window could not load it. It still shows the previous version for now, but the published files are already this change: the next start of Spaces loads it and stops on this error. Fix it and publish again now:\n${outcome.error}${updated}`);
 		if (outcome.errors.length > 0)
 			return failure(`Published ${commit} and the window loaded it, but its scripts reported:\n${outcome.errors.join("\n")}${updated}`);
-		return (failed ? failure : text)(`Published ${commit}. The window loaded it without errors.${updated}`);
+		return (failed ? failure : text)(`Published ${commit}. The window loaded it without errors.${updated}${keep}`);
 	}
 
 	const errorsTool = defineTool({
@@ -268,7 +288,7 @@ export function createAgentRegistry(host: AgentHost) {
 			title: opt(str({ description: "What the trail calls the page, such as the record's name" })),
 		}),
 		execute: async (args, api) => {
-			await published();
+			await published(api.conversationId as number);
 			const wrong = unknownPlace(args.space, args.page);
 			if (wrong !== undefined) return failure(wrong);
 			const page = args.page === undefined ? undefined : { page: args.page, ...(args.id === undefined ? {} : { id: args.id }), ...(args.title === undefined ? {} : { title: args.title }) };
@@ -306,8 +326,8 @@ export function createAgentRegistry(host: AgentHost) {
 			phone: opt(bool({ description: "Draw it as an iPhone does (only with `space`)" })),
 		}),
 		replay: "safe",
-		execute: async (args) => {
-			await published();
+		execute: async (args, api) => {
+			await published(api.conversationId as number);
 			if (args.space === undefined && args.page !== undefined) return failure("A page is pictured with the `space` it belongs to.");
 			if (args.space === undefined && (args.steps !== undefined || args.phone === true)) return failure("Steps and a phone are played into a `space` drawn on its own.");
 			const wrongStep = checkSteps(args.steps ?? []);

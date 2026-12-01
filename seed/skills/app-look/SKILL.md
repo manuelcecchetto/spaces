@@ -44,7 +44,7 @@ prefix or a glyph, capitals, a rule instead of a box. Never a colour or size lit
 | --- | --- | --- |
 | Blocks every view uses | `ui.js` | `navRow`, `pill`, `button`, `iconButton`, `menu`/`menuItem`, `dialog`, `page` (the title), `group`/`row`/`rule` |
 | What spaces are built from | `parts.js` | `card`, `heading`, `kpis`/`stat`, `table`, `item`, `action`, `segmented`, `chip`, `bars`/`meter` |
-| The sidebar and the sheet | `main.js` | `side` (the sidebar), `spaceRows` (its rows and `guides`), the sheet's frame in `render` |
+| The sidebar and the sheet | `sidebar.js`, `main.js` | `side` (the sidebar), `spaceRows` (its rows and `guides`) in `sidebar.js`; the sheet's frame in `render` of `main.js`; the phone's in `phone.js` |
 | Home | `home.js` | the opening line, its mark, the suggestions under the field |
 | The prompt field | `composer.js` | the field's box, the send button, the model menu's trigger |
 | A conversation | `chat.js`, `answer.js` | `said` (the person's bubble), `work`/`step` (the folded work), `prose` (the answer), code blocks |

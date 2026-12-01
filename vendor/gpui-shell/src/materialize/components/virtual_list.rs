@@ -217,6 +217,11 @@ fn scroll_position(
         scroll
     });
 
+    // Spaces: a handle the script holds is noted for a copy of the app loaded anew (swap-3); a keyed one is the
+    // window's and needs nothing.
+    if let Some(owned) = owned.as_ref() {
+        super::scrollbar::note_held(owned.base_handle(), identity, window, cx);
+    }
     let scroll = owned.unwrap_or_else(|| {
         window
             .use_keyed_state((identity.clone(), "virtual-list-scroll"), cx, |_, _| {

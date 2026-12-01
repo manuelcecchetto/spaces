@@ -99,9 +99,58 @@ impl PageTheme {
     }
 }
 
-/// The retained value behind a script `WebViewState`.
+/// The retained value behind a script `WebViewState`: the page, shared by the copies of the app that show it.
 #[derive(Clone)]
 struct WebViewHandle {
+    page: Rc<Page>,
+    /// Whether this view took the page over from the one before it rather than loading it.
+    adopted: bool,
+}
+
+impl std::ops::Deref for WebViewHandle {
+    type Target = Page;
+    fn deref(&self) -> &Page {
+        &self.page
+    }
+}
+
+thread_local! {
+    /// Spaces: every page shown, by window and address without its fragment, with the copy of the app that made it.
+    /// A copy loaded anew (a publish) takes over the page of the copy before it at the same address in the same
+    /// window, so what is in it (an open photo, what can be undone, a call) goes on instead of loading from nothing.
+    static PAGES: RefCell<Vec<(String, u64, std::rc::Weak<Page>)>> = RefCell::default();
+}
+
+fn page_key(url: &str, window: &gpui::Window) -> String {
+    let address = url.split('#').next().unwrap_or(url);
+    format!("{:?} {address}", window.window_handle().window_id())
+}
+
+impl WebViewHandle {
+    /// The page of the copy before this one at the same address in this window, or a new one.
+    fn open(url: &str, capabilities: Capabilities, window: &mut gpui::Window, cx: &mut gpui::App) -> anyhow::Result<Self> {
+        let key = page_key(url, window);
+        let generation = gpui_shell::keep::drawing_generation(window);
+        let before = PAGES.with_borrow_mut(|pages| {
+            pages.retain(|(_, _, page)| page.strong_count() > 0);
+            // Taken once, by the next view to open the address: a new copy of the app, or the new view of a space the
+            // running copy swapped alone (`swap` in seed/main.js). A second page at the same address loads its own.
+            let at = pages.iter().position(|(known, _, _)| *known == key)?;
+            pages.remove(at).2.upgrade()
+        });
+        let (page, adopted) = match before {
+            Some(page) => (page, true),
+            None => (Rc::new(Page::new(url, capabilities, window, cx)?), false),
+        };
+        if let Some(generation) = generation {
+            PAGES.with_borrow_mut(|pages| pages.push((key, generation, Rc::downgrade(&page))));
+        }
+        Ok(Self { page, adopted })
+    }
+}
+
+/// One native page and what the script set on it.
+struct Page {
     view: Entity<WebView>,
     /// The grant of the script that created the page.
     capabilities: Rc<Capabilities>,
@@ -113,7 +162,7 @@ struct WebViewHandle {
     _events: Rc<Task<()>>,
 }
 
-impl WebViewHandle {
+impl Page {
     fn new(
         url: &str,
         capabilities: Capabilities,
@@ -304,6 +353,10 @@ fn state_methods() -> Vec<StateMethodDescriptor> {
             state.view.update(cx, |view, _| view.forward())?;
             Ok(ComponentDataValue::Null)
         }),
+        StateMethodDescriptor::new::<WebViewHandle>("adopted", "(): boolean", |state, _, _, _| {
+            Ok(ComponentDataValue::Boolean(state.adopted))
+        })
+        .with_readonly(true),
         StateMethodDescriptor::new::<WebViewHandle>("reload", "(): void", |state, _, _, cx| {
             state.view.read(cx).raw().reload()?;
             Ok(ComponentDataValue::Null)
@@ -392,6 +445,13 @@ impl ComponentMaterializer for Materializer {
                 Op::Load(callback) => listeners.load = Some(request.resolve_callback(callback)?),
             }
         }
+        // The copy loading hidden behind the one shown leaves the page where the shown copy puts it: placed by both, it
+        // would stand over the page in use, empty, and take the pointer (`keep::incoming`). It takes it over once shown.
+        if request.with_window_app(|window, _| Ok(gpui_shell::keep::drawing_incoming(window)))? {
+            let mut container = gpui::div();
+            container.style().refine(&request.take_style());
+            return Ok(container.into_any_element());
+        }
         let handle = request.with_state::<WebViewHandle, _>(&argument, |state| {
             // A render that drops a listener stops its delivery rather than
             // keeping one from a snapshot that no longer exists.
@@ -401,7 +461,7 @@ impl ComponentMaterializer for Materializer {
         // A theme switch re-renders the window, so following the application
         // theme needs no subscription of its own.
         request.with_window_app(|_, cx| handle.apply_theme(cx))?;
-        let state = handle.view;
+        let state = handle.view.clone();
         let mut container = gpui::div().child(state);
         container.style().refine(&request.take_style());
         Ok(container.into_any_element())
@@ -419,7 +479,7 @@ pub(super) fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryE
                     let capabilities = gpui_shell::current_capabilities();
                     require_url(&capabilities, url, "WebViewState")
                         .map_err(|error| error.to_string())?;
-                    WebViewHandle::new(url, capabilities, window, cx)
+                    WebViewHandle::open(url, capabilities, window, cx)
                         .map(|state| Box::new(state) as _)
                         .map_err(|error| creation_error(&error))
                 }

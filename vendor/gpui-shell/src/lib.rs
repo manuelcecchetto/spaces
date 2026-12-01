@@ -92,6 +92,7 @@ pub(crate) mod process;
 pub mod root;
 pub(crate) mod runtime;
 pub(crate) mod scope;
+pub mod image_source;
 mod script_callback;
 pub(crate) mod scroll;
 /// Spaces: scroll positions and fields carried over to a copy of the app loaded anew (`keep.rs`).
@@ -137,7 +138,7 @@ pub use runtime::{
     resolve_app_root,
 };
 // Spaces: `with_current` too, so a host function can tell which window its script runs in (PATCH.md).
-pub use scope::{ScopePhase, with_current, with_current_app};
+pub use scope::{ScopePhase, current_runtime, with_current, with_current_app};
 pub use snapshot::RenderSnapshot;
 pub use view::ScriptView;
 pub use watch::Watcher;

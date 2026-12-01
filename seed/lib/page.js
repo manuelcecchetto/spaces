@@ -23,6 +23,7 @@ import { mono, radius, sans, space, tone } from "../theme.js";
 import { MENU_BUTTON } from "../ui.js";
 import { phone } from "host";
 import { on } from "./bus.js";
+import { follow } from "./brain.js";
 
 /** The CSS families for a family of the theme: the system's own has no name a page knows. @param {string} family @param {string} fallback */
 const families = (family, fallback) => (family.startsWith(".") ? fallback : `"${family}", ${fallback}`);
@@ -73,6 +74,26 @@ export class Page extends View {
           if (open === true) this.covered.add(name);
           else this.covered.delete(name);
         });
+    // A publish that changed only this space's page does not load the app anew (`reach` in the brain's app.ts): the
+    // page loads its new files alone, and everything else in the window stays as it was.
+    /** The newest change of the app seen, so the first value (the one before this page opened) reloads nothing. */
+    this.seen = undefined;
+    /** Whether the change this copy of the app was loaded for also changed this page's files. */
+    this.stale = false;
+    follow(cx, "app", (value) => {
+      const commit = value?.commit ?? null;
+      const first = this.seen === undefined;
+      if (commit === this.seen) return;
+      this.seen = commit;
+      const mine = Array.isArray(value?.web) && value.web.includes(this.space);
+      if (first) {
+        this.stale = mine;
+        // The page was already taken over before this arrived: it loads its new files now.
+        if (mine && this.state?.adopted?.() && !this.refreshed) (this.refreshed = true), this.state.reload();
+        return;
+      }
+      if (this.state && mine) this.state.reload();
+    });
     cx.spawn(async (cx) => {
       try {
         this.root = (await call("pages.root", {})).root;
@@ -89,6 +110,16 @@ export class Page extends View {
     if (this.state === undefined && this.root !== undefined) {
       this.state = WebViewState(`${this.root}/spaces/${this.space}/web/${this.file}#theme=${encodeURIComponent(look)}`);
       this.told = look;
+      // A copy of the app loaded anew (a publish) takes over the page the copy before showed, as it was: what is open
+      // in it, what can be undone, a call. It loads again only when that publish changed its own files.
+      // A page cannot be told anything while the view draws: just after.
+      if (typeof this.state.adopted === "function" && this.state.adopted()) {
+        const state = this.state;
+        cx.timer.after(0, () => {
+          if (this.stale && !this.refreshed) (this.refreshed = true), state.reload();
+          else state.evaluate_script(`window.spaces && window.spaces.retheme(${look})`);
+        });
+      }
     } else if (this.state !== undefined && look !== this.told) {
       this.told = look;
       this.state.evaluate_script(`window.spaces && window.spaces.retheme(${look})`);

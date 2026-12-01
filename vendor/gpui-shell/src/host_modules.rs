@@ -120,6 +120,8 @@ pub enum HostValue {
     Bool(bool),
     Number(f64),
     Str(String),
+    /// Bytes, as a `Uint8Array` in a script: pixels, a file's contents. Copied once each way, never shared.
+    Bytes(Vec<u8>),
     Array(Vec<HostValue>),
     /// Insertion-ordered, because an object is frequently a record the script
     /// renders in order, and a map would decide that order for it.
@@ -148,6 +150,13 @@ impl HostValue {
     pub fn as_str(&self) -> Option<&str> {
         match self {
             HostValue::Str(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn as_bytes(&self) -> Option<&[u8]> {
+        match self {
+            HostValue::Bytes(bytes) => Some(bytes),
             _ => None,
         }
     }
@@ -181,6 +190,7 @@ impl HostValue {
             HostValue::Bool(_) => "a boolean",
             HostValue::Number(_) => "a number",
             HostValue::Str(_) => "a string",
+            HostValue::Bytes(_) => "bytes",
             HostValue::Array(_) => "an array",
             HostValue::Object(_) => "an object",
         }

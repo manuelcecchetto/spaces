@@ -177,7 +177,7 @@ SOURCE = {
              '<a href="/github">GitHub</a>.',
 }
 
-# What's new: each version's notes, in a visitor's words. 0.1.7 to 0.1.28 are the notes of the signed update.json each
+# What's new: each version's notes, in a visitor's words. 0.1.7 to 0.1.29 are the notes of the signed update.json each
 # release published; 0.1.0 to 0.1.6, which had none, are the commits that prepared them. 0.1.13 was prepared but no
 # signed update or download of it is in the history, so it is left out.
 CHANGES = {
@@ -191,6 +191,12 @@ CHANGES = {
     "files": 'The files of each version since 0.1.26 are on <a href="/github/releases">GitHub</a>.',
     # (version, date, systems, notes)
     "versions": [
+        ("0.1.29", "2026-11-30", "mwl",
+         "A space that is still loading shows the Spaces ring instead of an empty page, and a slow table, chart or "
+         "figure draws its own place while the rest is usable. Settings are grouped by topic: General first, then "
+         "Spaces with each space's updates, notifications and keys, and Data & history last. Scrolling past an opened "
+         "tool call keeps scrolling the conversation, and a long command shows whole. A space shows what the agent "
+         "added to its data at once."),
         ("0.1.28", "2026-11-29", "mwl",
          "Agents a conversation starts show in the sidebar under it, and open to be read or stopped. A question the "
          "agent asks can carry pictures, a line under each answer, a default, several picks and a time limit. A new "

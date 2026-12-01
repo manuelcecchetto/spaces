@@ -13,7 +13,8 @@
 //
 // The code runs in the brain's process with its rights, as the agent's shell commands do; it is published, checked
 // and undone like the rest of the app.
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
@@ -553,6 +554,8 @@ type Loaded = {
 	stops: (() => unknown)[];
 	extension?: Extension;
 	hooks: Hooks;
+	/** What the file held when it was loaded: one that holds the same is left running by the next load. */
+	sum?: string;
 };
 
 const text = (value: string) => ({ output: [{ type: "text" as const, text: value }] });
@@ -1253,10 +1256,24 @@ export const loadAdditions = (stamp: string): Promise<void> => {
 	return queue;
 };
 
+/**
+ * Loads what changed since the last load: a file that holds what it held keeps running, with what it keeps in memory
+ * (a question held, a timer under way); a changed one stops and loads anew; a gone one stops (gate-4 of the publish
+ * sweep). The order stays the files' alphabetical order, which hooks are asked in.
+ */
 async function load(stamp: string): Promise<void> {
-	for (const one of loaded) await stop(one);
-	loaded = [];
-	for (const file of additionFiles(LIVE)) loaded.push(await loadOne(join(LIVE, FOLDER, file), stamp));
+	const files = additionFiles(LIVE);
+	const sums = new Map(files.map((file) => [file, sumOf(join(LIVE, FOLDER, file))]));
+	const before = new Map(loaded.map((one) => [one.report.file, one]));
+	for (const one of loaded) if (one.sum === undefined || one.sum !== sums.get(one.report.file) || one.report.error !== null) await stop(one);
+	const next: Loaded[] = [];
+	for (const file of files) {
+		const kept = before.get(file);
+		const sum = sums.get(file);
+		if (kept !== undefined && kept.sum !== undefined && kept.sum === sum && kept.report.error === null) next.push(kept);
+		else next.push({ ...(await loadOne(join(LIVE, FOLDER, file), stamp)), sum });
+	}
+	loaded = next;
 	holdAnswers();
 	publish("brain-additions", loaded.map((one) => one.report) as unknown as Json);
 }
@@ -1289,6 +1306,15 @@ function holdAnswers(): void {
 			],
 		}),
 	);
+}
+
+/** What a file holds, as a short hash; undefined when it cannot be read, so it is loaded anew. */
+function sumOf(path: string): string | undefined {
+	try {
+		return createHash("sha1").update(readFileSync(path)).digest("hex");
+	} catch {
+		return undefined;
+	}
 }
 
 async function loadOne(path: string, stamp: string): Promise<Loaded> {

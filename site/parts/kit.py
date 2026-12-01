@@ -19,7 +19,7 @@ ACCOUNTS = W.ACCOUNTS
 # The public build. Every address is one of this site's own (static/_redirects sends it to the file of the GitHub
 # release), so no page links to another site.
 BUILD = {
-    "version": "0.1.28", "date": "2026-11-29",
+    "version": "0.1.29", "date": "2026-11-30",
     "mac": {"url": "/download/Spaces.dmg", "size": "115 MB", "needs": "Apple silicon · macOS 13.5 or later", "notarized": True},
     "windows": {"url": "/download/Spaces-Setup.exe", "size": "64 MB", "needs": "Windows 10 or 11, 64-bit"},
     "linux": {"url": "/download/Spaces-linux-x86_64.tar.gz", "size": "117 MB", "needs": "x86_64, a desktop with Vulkan"},

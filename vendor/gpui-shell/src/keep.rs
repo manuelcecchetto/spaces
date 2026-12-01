@@ -62,6 +62,27 @@ struct Kept {
 
 thread_local! {
     static KEPT: RefCell<Kept> = RefCell::default();
+    /// The copy loading hidden behind the one shown, while there is one.
+    static INCOMING: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Names the copy of the app loading hidden behind the one shown, or none. The host says it on each frame. A native
+/// view of that copy (a web page) is not placed while it is hidden: hiding is only GPUI's, and the native view would
+/// stand over the page in use (`components/shell/media/webview.rs`).
+pub fn incoming(view: Option<&Entity<ScriptView>>, cx: &App) {
+    let generation = view.and_then(|view| view.read(cx).application_generation().map(|at| at.id()));
+    INCOMING.set(generation);
+}
+
+/// The copy of the app the script view being drawn belongs to, if it is one.
+pub fn drawing_generation(window: &Window) -> Option<u64> {
+    drawing(window)
+}
+
+/// Whether the script view being drawn is of the copy loading hidden.
+pub fn drawing_incoming(window: &Window) -> bool {
+    let generation = drawing(window);
+    generation.is_some() && generation == INCOMING.get()
 }
 
 /// The lasting name of the element `leaf` drawn where the window is now.

@@ -37,7 +37,8 @@ commands, and the traps. The history behind them (what was built, what broke, ho
 - Brain: `main.ts` (starts fast, then imports `brain.ts`), `app.ts` (the publish gate: check, commit, export),
   `agent.ts` (tools and prompt sections), `chats.ts`/`chat.ts`/`patches.ts` (conversations as the window draws them),
   `data.ts`, `additions.ts`, `hints.ts` (SPACE.md), `updates.ts`/`updater.ts`, `providers.ts`, `remote.ts`.
-- App: one file per part, because the agent edits by part: `main.js` (chrome and sheet), `home.js`, `chat.js`,
+- App: one file per part, because the agent edits by part: `main.js` (the window: the sheet, the trail, keys, zoom),
+  `sidebar.js`, `row-menus.js` and `phone.js` (its parts, added to its class: `this` is the window), `home.js`, `chat.js`,
   `composer.js`, `notch.js`, `question.js`, `theme.js`, `motion.js`, `ui.js`, `parts.js`, `connect.js`,
   `onboarding.js`, `settings/`.
 - Vendored crates (`vendor/`) each have a `PATCH.md` saying what was changed and when to drop it. Read it before

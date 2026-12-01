@@ -218,6 +218,34 @@ export const data = {
  * A key read here for the first time starts from the shared value under the same key, when there is one, so a space
  * moved from `data` to `local` opens as it was left.
  */
+/**
+ * What a view is doing now that a publish must not undo: the notch pulled tall, a step opened, the tab picked, a row
+ * expanded. A publish loads a new copy of the whole app, whose views start from `init`; a value read with `kept`
+ * comes back as the old copy left it. It lasts until the app quits (sessionStorage), in this window only: what
+ * should outlive a restart is `local`, what everyone shares is `data`.
+ *
+ *   this.ui = kept(`notch:${space}`, { open: false, size: null });   // in init: the object, with what was kept
+ *   this.ui.open = true; kept.save(`notch:${space}`, this.ui);        // after a change
+ *
+ * Fields the kept value lacks take the defaults, so a field added later just starts at its default.
+ * @template T @param {string} key @param {T} defaults @returns {T}
+ */
+export function kept(key, defaults) {
+  try {
+    const value = JSON.parse(window.sessionStorage.getItem(`kept:${key}`) ?? "null");
+    if (value !== null && typeof value === "object" && !Array.isArray(value) && defaults !== null && typeof defaults === "object")
+      return /** @type {T} */ ({ ...defaults, ...value });
+    return value ?? defaults;
+  } catch {
+    return defaults;
+  }
+}
+/** Keeps `value` under `key` for the next copy of the app (`kept`). @param {string} key @param {unknown} value */
+kept.save = (key, value) => {
+  if (value === undefined || value === null) window.sessionStorage.removeItem(`kept:${key}`);
+  else window.sessionStorage.setItem(`kept:${key}`, JSON.stringify(value));
+};
+
 export const local = {
   /** @param {string} key @returns {any} The value, or null. */
   get: (key) => readLocal(key),

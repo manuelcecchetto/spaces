@@ -15,7 +15,7 @@ test("a page steps aside for every message that says something covers it, and th
 	assert.ok(covers, "page.js names what covers it");
 	const names = JSON.parse(covers) as string[];
 	assert.deepEqual(names.sort(), ["drawer-shown", "notch-shown"]);
-	const senders = read("seed/main.js") + read("seed/notch.js");
+	const senders = read("seed/main.js") + read("seed/phone.js") + read("seed/notch.js");
 	for (const name of names) assert.match(senders, new RegExp(`emit\\("${name}"`), `${name} is emitted`);
 	assert.doesNotMatch(page, /shows on your Mac|open only on the Mac/, "a phone shows the page itself now");
 });

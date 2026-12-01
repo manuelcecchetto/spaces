@@ -175,8 +175,102 @@ export async function webStamp(space: string): Promise<string> {
  * the one a publish was checked in: it is moved there, which saves writing them all a second time (0.3 s of a
  * publish that took 1.1 s, 2026-11-23).
  */
+/**
+ * What a change of the published copy reaches, from the paths it changed: whether the window must load the app anew,
+ * and the spaces whose `web/` page changed, which reload alone (`lib/page.js`). The window runs the scripts and what
+ * they draw; the brain's additions, the agent's words, the notes of spaces, updaters and commands it never loads, so a
+ * change to only those is published without the window moving at all (gate-1, swap-1 of the publish sweep).
+ */
+export function reach(paths: readonly string[] | undefined): { window: boolean; web: string[] } {
+	if (paths === undefined) return { window: true, web: [] };
+	const web = new Set<string>();
+	let window = false;
+	for (const path of paths) {
+		const page = /^spaces\/([^/]+)\/web\//.exec(path);
+		if (page !== null) web.add(page[1]);
+		else if (!quiet(path)) window = true;
+	}
+	return { window, web: [...web] };
+}
+/**
+ * The spaces a publish can swap alone inside the running window, without loading the app anew (design-8, swap-9):
+ * every script it changed that the window runs is a module of one of these spaces that was there before (modified,
+ * not added or removed) and that nothing outside the space imports. Its settings section, pictures and the rest load
+ * the app anew, as before. `importers(path)` says which scripts import a module. Empty: load the app anew.
+ */
+export function swappable(changes: readonly { status: string; path: string }[], importers: (path: string) => string[]): string[] {
+	const spaces = new Set<string>();
+	for (const { status, path } of changes) {
+		if (/^spaces\/[^/]+\/web\//.test(path) || quiet(path)) continue;
+		const own = /^spaces\/([^/]+)\/(.+\.js)$/.exec(path);
+		if (own === null || status !== "M" || own[2] === "settings.js") return [];
+		const space = own[1] as string;
+		if (importers(path).some((script) => !script.startsWith(`spaces/${space}/`))) return [];
+		spaces.add(space);
+	}
+	return [...spaces];
+}
+
+const quiet = (path: string): boolean =>
+	path.endsWith(".md") ||
+	/^(brain|skills|prompts)\//.test(path) ||
+	/^spaces\/[^/]+\/(update\.js|commands\.json)$/.test(path) ||
+	["checks.json", "mirror.json"].includes(path);
+
+/**
+ * Each change of the published copy in order: a window that loaded a later one also runs an earlier one, which is
+ * how a publish learns the window took it when a quicker one after it was loaded instead (`afterLoad`).
+ */
+const order = new Map<string, number>();
+let made = 0;
+/** When the window was last told to load the app anew, and a later word waiting for the end of a burst. */
+let toldAt = 0;
+/** The last change the window was told to load the whole app for. */
+let toldCommit: string | undefined;
+let telling: ReturnType<typeof setTimeout> | undefined;
+/** Publishes closer than this to the one before load in the window once, when the burst pauses (design-5). */
+const BURST = 1_200;
+
+/**
+ * The views among `paths` that let the person choose how to look (a `segmented`, a `picker`, a `searchField`) and keep
+ * nothing of it (`local`, `kept`): their choice snaps back on the next publish (publish sweep, views-10). A hint for the
+ * agent, never a refusal; `source` reads a file of the app, for a test to hand its own.
+ */
+export function forgetful(paths: readonly string[], source: (path: string) => string | undefined = (path) => {
+	try {
+		return readFileSync(join(APP, path), "utf8");
+	} catch {
+		return undefined;
+	}
+}): string[] {
+	return paths.filter((path) => {
+		if (!/^spaces\/[^/]+\/(main\.js|pages\/[^/]+\.js)$/.test(path)) return false;
+		const text = source(path);
+		if (text === undefined || !/extends View\b/.test(text)) return false;
+		return /\b(segmented|picker|searchField)\(/.test(text) && !/\blocal\.(follow|set|get)\(|\bkept(\.save)?\(/.test(text);
+	});
+}
+
 async function goLive(checked?: string): Promise<string> {
+	const before = (current("app").value as { commit?: unknown } | null)?.commit;
 	const commit = await head();
+	const changes =
+		typeof before === "string" && before !== commit
+			? await git("diff-tree", "-r", "--name-status", "--no-renames", before, commit).then(
+					(out) =>
+						out
+							.split("\n")
+							.filter(Boolean)
+							.map((line) => {
+								const [status, ...rest] = line.split("\t");
+								return { status: status ?? "", path: rest.join("\t") };
+							}),
+					() => undefined,
+				)
+			: undefined;
+	const changed = changes?.map((change) => change.path);
+	const reached = reach(changed);
+	order.set(commit, ++made);
 	const next = `${LIVE}.next`;
 	const previous = `${LIVE}.previous`;
 	if (checked === undefined) await exportTree("HEAD", next);
@@ -193,10 +287,54 @@ async function goLive(checked?: string): Promise<string> {
 	announce("space-hints", listPlaced());
 	// The agent merged the waiting original by hand and published it: nothing is waiting any more.
 	if (behind !== undefined && (await contains(ORIGINAL))) behind = undefined;
-	announce("app", { commit, behind: behind ?? null });
+	const value = { commit, behind: behind ?? null, window: reached.window, web: reached.web };
+	// What the window need not load is said at once, and so is the first of a burst; the rest of a burst is said once
+	// it pauses, so the window loads the app anew once for it instead of once a publish (design-5, design-9). The
+	// topic moves on meanwhile without asking for a load, so a window that follows it is never behind.
+	const pending = telling !== undefined;
+	// One space changed alone: the window imports that space anew and keeps everything else as it is, unless a load of
+	// the whole app is still to come for the burst, which brings it too (`swap` in seed/main.js).
+	// Not while a copy of the whole app is still loading: it reads the spaces' files as it goes, and would miss it.
+	const settled = toldCommit === undefined || runs(toldCommit);
+	const swap = reached.window && changes !== undefined && !pending && settled ? swappable(changes, importersIn(LIVE)) : [];
+	if (swap.length > 0) {
+		announce("app", { ...value, window: false, swap });
+	} else if (!reached.window) {
+		announce("app", { ...value, window: false });
+		// Nothing to load, unless a load of the burst before it is still to come: that one brings it too.
+		if (!pending) reportLoaded(commit, undefined, true);
+	} else {
+		if (telling !== undefined) clearTimeout(telling);
+		telling = undefined;
+		const wait = toldAt + BURST - Date.now();
+		if (wait <= 0) {
+			toldAt = Date.now();
+			toldCommit = commit;
+			announce("app", value);
+		} else {
+			announce("app", { ...value, window: false, web: [] });
+			telling = setTimeout(() => {
+				telling = undefined;
+				toldAt = Date.now();
+				toldCommit = (current("app").value as { commit?: string }).commit;
+				announce("app", { ...(current("app").value as object), window: true, web: [] });
+			}, wait);
+		}
+	}
 	for (const listener of onLive) listener(commit);
 	return commit;
 }
+
+/** Which scripts of the published copy import each module. */
+function importersIn(directory: string): (path: string) => string[] {
+	const importers = new Map<string, string[]>();
+	for (const script of scripts(directory))
+		for (const imported of importsOf(directory, script)) importers.set(imported, [...(importers.get(imported) ?? []), script]);
+	return (path) => importers.get(path) ?? [];
+}
+
+/** Whether the window runs the change `commit` made: it loaded that one or one after it. */
+const runs = (commit: string): boolean => loaded !== undefined && (order.get(loaded.commit) ?? 0) >= (order.get(commit) ?? Number.POSITIVE_INFINITY);
 
 export async function ensureApp(): Promise<void> {
 	if (!existsSync(join(APP, ".git"))) {
@@ -225,7 +363,6 @@ export async function ensureApp(): Promise<void> {
 
 export class PublishError extends Error {}
 
-/** Loads and renders one entry of a scratch copy with the runtime. Returns what it reported, or undefined. */
 /**
  * Loads and draws each view module once, as the window would, in one process of the host that shows no window and
  * no Dock icon (`check-views`, `src/checks.rs`). Returns what failed, by module.
@@ -233,6 +370,36 @@ export class PublishError extends Error {}
 async function checkViews(directory: string, entries: string[]): Promise<string[]> {
 	if (entries.length === 0) return [];
 	if (HOST_EXE === undefined) return ["the host executable is unknown, so nothing can be checked"];
+	// A change to a module most views import (the theme, ui.js) reaches about every view, which took 22 s in one
+	// process for 113 of them; every other publish waits behind it. Up to four processes check a share each, in
+	// turn, so a share stays the same set of views (publish sweep, gate-5).
+	// Each share in a folder of its own: the check writes the entry it loads into the folder's manifest. On a Mac the
+	// copies are clones (APFS, `cp -c`), there in well under a second for the whole app; elsewhere one process.
+	const shares = process.platform === "darwin" ? Math.min(4, Math.ceil(entries.length / 12)) : 1;
+	if (shares <= 1) return checkShare(directory, entries);
+	const folders = [directory];
+	try {
+		for (let share = 1; share < shares; share++) {
+			const copy = `${directory}.share${share}`;
+			rmSync(copy, { recursive: true, force: true });
+			await run("cp", ["-cR", directory, copy]);
+			folders.push(copy);
+		}
+	} catch {
+		// No clone here: as many shares as there are folders.
+	}
+	try {
+		const parts = folders.map((_, share) => entries.filter((_, index) => index % folders.length === share));
+		const failed = await Promise.all(parts.map((part, share) => checkShare(folders[share] as string, part)));
+		return failed.flat();
+	} finally {
+		for (const copy of folders.slice(1)) rmSync(copy, { recursive: true, force: true });
+	}
+}
+
+/** One process of `checkViews`. */
+async function checkShare(directory: string, entries: string[]): Promise<string[]> {
+	if (HOST_EXE === undefined) return [];
 	let stdout = "";
 	let stopped: string | undefined;
 	try {
@@ -848,7 +1015,7 @@ export async function runtimeGuide(): Promise<string> {
 // What the window reports back: which commit it runs, and what its scripts logged as errors.
 type Reported = { readonly at: number; readonly text: string };
 const errors: Reported[] = [];
-let loaded: { commit: string; error?: string } | undefined;
+let loaded: { commit: string; error?: string; quietly?: boolean } | undefined;
 let onLoaded: (() => void) | undefined;
 
 export function reportErrors(lines: readonly string[]): void {
@@ -856,8 +1023,11 @@ export function reportErrors(lines: readonly string[]): void {
 	errors.splice(0, Math.max(0, errors.length - 200));
 }
 
-export function reportLoaded(commit: string, error: string | undefined): void {
-	loaded = { commit, error };
+/** @param quietly A change the window need not load: it runs it as it is, with nothing to report. */
+export function reportLoaded(commit: string, error: string | undefined, quietly = false): void {
+	// A window that says it loaded an older copy than the one it runs (a late word) changes nothing.
+	if (!quietly && loaded !== undefined && error === undefined && (order.get(commit) ?? 0) < (order.get(loaded.commit) ?? 0)) return;
+	loaded = { commit, error, quietly };
 	onLoaded?.();
 }
 
@@ -868,8 +1038,8 @@ export const errorsSince = (at: number): string[] => errors.filter((error) => er
  * moments. Resolves with undefined when no window reported in time.
  */
 export async function afterLoad(commit: string, since: number): Promise<{ error?: string; errors: string[] } | undefined> {
-	const deadline = Date.now() + 5_000;
-	while (loaded?.commit !== commit) {
+	const deadline = Date.now() + 5_000 + BURST;
+	while (!runs(commit)) {
 		const left = deadline - Date.now();
 		if (left <= 0) return undefined;
 		await new Promise<void>((resolve) => {
@@ -880,7 +1050,9 @@ export async function afterLoad(commit: string, since: number): Promise<{ error?
 			};
 		});
 	}
+	// What the window need not load is there as it was: nothing to wait for (gate-7).
+	if (loaded?.quietly === true && loaded.commit === commit) return { errors: [] };
 	// Scripts start their work after the first render; give it a moment to fail.
 	await new Promise((resolve) => setTimeout(resolve, 800));
-	return { error: loaded.error, errors: errorsSince(since) };
+	return { error: loaded?.commit === commit ? loaded.error : undefined, errors: errorsSince(since) };
 }

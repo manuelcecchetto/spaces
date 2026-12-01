@@ -290,3 +290,19 @@ paired with (`docs/seamless-switch.md`). Each is loaded under a `Policy` of its 
   keeps a decoded picture by its path, so without it the second application's `assets/logo.png` was the first's.
 
 A policy without a prefix behaves as before.
+
+## Bytes across the bridge, and images a host draws
+
+Spaces gives scripts pixels in memory and video (`src/media.rs` in the app). Two things were missing here:
+
+- `HostValue::Bytes(Vec<u8>)`. A host argument that is a typed array of any kind (a `Float32Array` of sound too), a
+  `DataView` or an `ArrayBuffer` arrives as one copy of its bytes (`bytes_of` in `engine/quickjs/host_modules.rs`), and `Bytes` returned to a script
+  is a new `Uint8Array`. Before, a typed array was walked as a plain object (a frame of pixels as a million fields)
+  and an array of numbers was capped at 10,000 items. The typings add `Uint8Array` to `HostValue`.
+- `image_source::set(resolver)`: a host's function asked first for each path `image()` is given that is not a web
+  address (`Component::Image` in `materialize.rs`). Its `ImageSource` (`Render`, `Custom`) is drawn as a file's would
+  be, with object-fit, corners and grayscale. Without a resolver, or when it answers `None`, the path is a file.
+
+`scope::current_runtime` is exported too, so a host function can tie what it makes to the runtime of the script that
+asked (a player stops when its copy of the app is freed). Drop all three when upstream gpui-shell has binary values
+and a host image source.

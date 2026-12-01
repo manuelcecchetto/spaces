@@ -139,7 +139,7 @@ app should look different everywhere.
   in a narrow one: a full-screen window is used, never a strip down its left. A space that is something else
   (a board, a canvas, a timer, a 3D view) fills the sheet and lays itself out as it needs, with the same
   colours, type and distances.
-- A phone shows the same spaces in a sheet 386 points wide (`main.js`, `phone`), so a space is laid out by its
+- A phone shows the same spaces in a sheet 386 points wide (`phone.js`), so a space is laid out by its
   width, not by the device. `page` puts its actions under the title when they do not fit, `columns` stand under
   each other, a row of a title and controls wraps with the title keeping room for its words, and a table that does
   not fit scrolls sideways. The margins are smaller there (12 at the sides, 12 inside a card), since
@@ -195,7 +195,7 @@ app should look different everywhere.
 - A space stands under the space it is within in the sidebar, 20 further in, and the row of a space with spaces
   within it brings out a chevron under the pointer that folds them away; folded, it ends with a faint chevron.
   A thin line runs down from under a space's icon past the spaces within it and curves into each one, ending at
-  the last (`guides` in `main.js`, as BoardUI's sidebar tree).
+  the last (`guides` in `sidebar.js`, as BoardUI's sidebar tree).
   A row that opens again comes in by opening its place.
 - Work other work started is listed where it came from: the conversations a conversation's agent started (`runs`)
   stand under its row as "5 agents", tied to it with the same line, open while one works and folded once all ended,

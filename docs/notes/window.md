@@ -6,6 +6,18 @@ These notes are the history behind `AGENTS.md`: what was built, why, what broke 
 date. Read the entries for the files you touch before changing them. Add a dated entry here when a change teaches
 something; put only a rule that holds every time in `AGENTS.md`.
 
+- main.js split (2026-11-30): `seed/main.js` was 3,424 lines and the file the owner's agent changed most (126 of 30
+  days' publishes), so every sidebar or phone change meant reading and editing all of it. Its methods now live by part:
+  `sidebar.js` (the tree, conversations, runs, row marks, the switcher), `row-menus.js` (a row's menus, their dialogs,
+  Hold to delete and the dissolve) and `phone.js` (the drawer, the phone frame, the pan), each a mixin
+  (`Sidebar(Base) => class extends Base`) that `Window extends RowMenus(Sidebar(Phone(View)))` takes, so `this` is
+  the window and every method moved verbatim; `chrome.js` holds what they share (`HELD`, `ROOM`, `MENU`, `INDENT`,
+  `names`, `key`, `same`, `toward`). `main.js` keeps the sheet, the trail, keys and zoom (1,881 lines). Mixins, not
+  views of their own, because the parts read and write the window's state everywhere (`this.spaces`, `this.rail`,
+  `this.fly`, …): views would have meant passing it around and a different design, not a move. Tried: check-views
+  all null, no new tsc-ts errors against the old file, and in a scratch home the sidebar, a row's menu, Rename… and
+  the rail's flyout. A home whose agent edited main.js (the owner's: ~115 hunks) conflicts once on this update;
+  resolve by carrying each hunk to the file its method now lives in.
 - Design lint (2026-11-29): the seed said "colours come from `theme.js` and nowhere else" only in prose, and its own
   files had drifted: 18 colours written in `main.js`, `notch.js`, `ui.js`, `look.js`, `onboarding.js`; hover fading by
   0.75, 0.86, 0.88 or 0.9 and disabled by 0.4, 0.45 or 0.5; corners of 5, 7 and 10 beside `radius`; text at 11, 11.5
@@ -356,3 +368,20 @@ something; put only a rule that holds every time in `AGENTS.md`.
   wired; the hand-over from the ring to a space with one card still loading, at `WAIT`, was not watched. With nothing held, the space is there in under 250 ms with no ring. Not tried on a
   real paired client: the grace for a missing file is read from the code only.
 
+
+## A publish keeps what the person had open (2026-11-30, publish sweep)
+
+A publish used to mount a whole new copy of the app, and `keep.rs` carried over only scroll offsets, field text and
+focus, so 42 things reset (notch closed, folds, unread dots, filters, a dialog, a press, the sketch page). Now:
+- `kept(key, defaults)` / `kept.save` in `seed/lib/brain.js` keep plain state in sessionStorage for the next copy:
+  the notch (`{ space, open, size, history }` and the draft), the chat's folds and scroll, unread and runs-open in
+  `main.js`, a question's ticks (`question:<chat>/<id>`).
+- `main.js` `moveOn()` follows where the person went in the old copy while the new one loaded; `remember()` waits
+  for the first show, so a hidden copy never writes the trail.
+- A change to one space's own files swaps that space alone (`swap(ids, commit, cx)`; the brain's `swappable`
+  announces `app { window: false, swap }`); the window, sidebar and notch stay the same entities.
+- A space's web page is taken over by the new copy unless its `web/` changed (`keepFills`, `PAGES` in webview.rs).
+- The kernel's `take_over` waits while a dialog is open (60 s at most, then closes it) and while a press or a drag
+  is held (10 s), and sends a mouse move after it so hover is right.
+Tried in a scratch window: dialog with typed text held until Cancel, a held scroll (row 47) kept, ticks kept, a
+press delayed the swap to its release, three unread dots kept, the hovered row stayed lit.

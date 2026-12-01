@@ -340,6 +340,7 @@ fn policy(side: &Arc<Side>) -> Rc<Policy> {
                     crate::theme::module(Some(side.clone())),
                     crate::bus::module(side.bus.clone()),
                     crate::native::module(),
+                    crate::media::module(),
                 ];
                 for module in modules {
                     policy = policy.with_host_module(module).expect("the kernel's modules have names of their own");

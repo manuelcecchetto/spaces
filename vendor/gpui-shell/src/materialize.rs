@@ -1590,6 +1590,9 @@ fn materialize_component(
             // TextView's do (`text_view::web_image`); any other path is the application's own file, as before.
             let source: gpui::ImageSource = if path.starts_with("https://") || path.starts_with("http://") {
                 text_view::web_image(SharedString::from(path), crate::scope::policy(), window, cx)
+            } else if let Some(source) = crate::image_source::resolve(&path, window, cx) {
+                // Spaces: an address the host draws itself (pixels in memory, a video's frame).
+                source
             } else {
                 SharedString::from(path).into()
             };

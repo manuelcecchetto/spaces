@@ -98,3 +98,19 @@ something; put only a rule that holds every time in `AGENTS.md`.
 - `data_add` (`addData` in `data.ts`, `data.add(key, ...records)` for views and updaters) appends a batch of
   records in one commit, so records added at the same time are all kept; ten concurrent adds kept all ten. It takes
   a batch because each tool call is a model turn: the agent adds what one step found in one call.
+
+## Publishes that disrupt less (2026-11-30, publish sweep)
+
+- `reach(changed)` in `app.ts` says whether a change reaches the window at all and which web pages; a change to
+  notes, updaters or `brain/` loads nothing, and the publish tool returns without waiting (0.3 s measured).
+- Bursts: a publish within `BURST` (1.2 s) of the last told load announces `window: false` and one delayed
+  `window: true`; seven quick publishes loaded three times instead of seven.
+- `additions.ts` reloads only files whose sha1 changed: an addition's closures and timers live through a publish.
+- `look`/`show` wait only for their own conversation's publishes, not another's updater run (1.4 s look during a
+  20 s updater).
+- `checkViews` splits more than 12 views into up to four processes, each in an APFS clone of the copy (`cp -cR`;
+  the check writes the entry into the folder's manifest, so shares cannot share a folder): 113 views 22 s to 8 s.
+- The publish result names a space view that has a `segmented`/`picker`/`searchField` and no `local`/`kept`
+  (`forgetful`), so the agent keeps the choice itself.
+- Left: exporting the whole tree each publish (0.4 s measured, not worth the risk), and work a view started that the
+  swap cuts off (design-12; would mean keeping old copies alive, which was the leak below).

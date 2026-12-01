@@ -106,3 +106,63 @@ something; put only a rule that holds every time in `AGENTS.md`.
   following the same data key woke in the first view's turn, so `data_add` to `diet/meals` redrew Life and left
   Diet stale until it was navigated. A view that waited on another's request now asks `watch` once more itself
   from its own revision (answered at once), so its continuation and `cx.notify()` are its own.
+- 2026-11-30 (publish sweep): every reload kept the previous app copy alive. Pending host-module futures held their
+  `TaskState.application`, an `Rc` of the retired generation; it is now a `RefCell<Option<…>>` released in `finish`
+  and the cancels. One copy stays alive after four reloads (was one more each).
+- 2026-11-30: a `ScrollHandle` the script holds (`ScrollHandle.new`, an owned virtual list) is noted with
+  `note_held` (scrollbar.rs) as a keyed entity clone, so `keep.rs` carries its offset like a keyed one.
+- 2026-11-30: pixels and video for views, natively (`src/media.rs`, the `media` module). A view had no pixels to
+  change and no video, so an editor of either needed a web page. Now `media.pixels(w, h)` is a picture in memory a
+  script writes bytes into, and `media.open(path)` a player (play, pause, exact seek, speed, volume, frame as bytes);
+  `image(px.src)` and `image(video.src)` draw them, so fit, corners, grayscale and `look` come for free. How:
+  - Bytes cross the bridge as one copy (`HostValue::Bytes`, vendor/gpui-shell PATCH.md): a `Uint8Array`,
+    `Uint8ClampedArray` or `ArrayBuffer` in, a `Uint8Array` out. Before, a typed array arrived as an object with a
+    field per byte and arrays stopped at 10,000 items. `bytes_of` must not ask QuickJS for an ArrayBuffer of any
+    other object: `JS_GetArrayBuffer` raises a TypeError and every view failed with "ArrayBuffer object expected";
+    it tells the kind by the constructor's name first.
+  - `image_source::set` (gpui-shell) lets the kernel answer `pixels:` and `video:` paths with a `RenderImage`. GPUI's
+    atlas has no update in place: each write or new frame is a new `RenderImage`, and the one before is dropped two
+    frames later (`KEEP_RETIRED`), or the atlas grows by a frame per frame. A whole-picture re-upload per write; a
+    write of a `rect` still uploads the whole picture (an atlas update in place is the fix, in gpui-fast).
+  - Video is alhazen-core 0.7.3 (Apache-2.0): VideoToolbox, Media Foundation, NVDEC and VA-API, pure-Rust AV1
+    (rav1d), VP8, VP9 and ProRes, and the person's ffmpeg as a program for the rest; no FFmpeg linked. HTTP and HLS
+    are left out. Frames come as BGRA; a playing video asks for the next animation frame from the resolver, and a
+    paused one looks for two seconds after a change (`SETTLE`), so a seek while paused shows its frame.
+  - Lifetime: each picture and player keeps a `Weak` of the runtime that made it (`gpui_shell::current_runtime`); a
+    sweep every two seconds drops those whose copy of the app is gone, which stops the player. Tried: three
+    publishes and undos with a video playing, threads and memory back to the same level each time.
+  - Tried in a scratch window: H.264, HEVC, ProRes and VP9 on VideoToolbox, AV1 and VP8 on the native decoders,
+    rect writes read back exactly, a frame grabbed at 5.00 s after a paused seek. Trap: ffmpeg's `testsrc` encoded
+    to VP9 without `-pix_fmt yuv420p` is RGB VP9, which only ffmpeg decodes; it looked like a broken VP9 player. AVI
+    is no container alhazen reads.
+- 2026-11-30: what an editor needs besides playing (`src/media/reader.rs`, `src/media/encode.rs`, example
+  `docs/examples/editor-space.js`). `probe`, `frameAt` (the exact frame at a time, as bytes; a reader is kept per file
+  and decodes on for times asked in order, seeking only back or far ahead: 25 frames in order in about 110 ms),
+  `thumbnails`, `peaks` (how loud, in parts) and `samples` (the sound of a stretch, resampled, silence where there is
+  none). Export is `encode` → `addFrame`/`addPixels`/`addSound` → `finish`, on AVAssetWriter (H.264/HEVC + AAC MP4)
+  on a thread of its own; elsewhere it says it needs a Mac for now (Media Foundation's sink writer is the Windows
+  way). The timeline is the space's data, so the agent edits it with `data_set`; no editor logic in the kernel.
+  - Trap: AVAssetWriter interleaves its inputs and stops taking one that runs ahead of the other. A script that
+    hands a clip's sound in one piece and then its frames left the sound input full for good ("the encoder stopped
+    taking frames"). The encoder thread now cuts sound into tenths of a second, writes the earliest of the two heads,
+    and writes to an input only when it says it is ready, waiting a moment otherwise; it never blocks inside the
+    writer. Test: `sound_in_long_pieces_ahead_of_the_frames` (5 s of sound, then 150 frames, three times).
+  - Trap: `bytes_of` took only `Uint8Array`, `Uint8ClampedArray` and `ArrayBuffer`; a `Float32Array` of sound was
+    refused. Any typed array or `DataView` is now its bytes from the buffer's offset.
+  - Trap: an export started from a press must run in `cx.spawn((cx) => …)`: the press's `cx` is dead after the first
+    `await`, and the loop stopped there with an empty file in Downloads.
+  - Tried in a scratch window: three clips of two files exported 13 s of 1280×720 with sound in 37 s on a debug
+    build; a frame from each cut matched its source at its in-point (mean grey difference under 3 of 255). An edit
+    written with `data.set` (what the agent does) redraws the timeline, thumbnails and preview at once.
+- 2026-11-30: overlays and transitions (`src/media/compose.rs`). `media.compose(layers, target)` draws one frame on
+  the CPU with tiny-skia and resvg (already built for the window, so nothing new is compiled): video frames at exact
+  times, pictures, SVG (titles in the system's fonts, loaded once) and colour, each placed, fitted, faded, turned and
+  clipped, into a picture, an export or bytes. The editor example builds layers from its data each frame (wipe, fade,
+  slide and zoom between clips; titles, boxes and pictures with fade/rise/slide/pop and keyframes) and mixes the
+  clips' sound with crossfades in the script. The preview composes at 640 wide.
+  - Trap: one reader per file sought back and forth when a frame read the same file twice (a transition within one
+    clip, a picture-in-picture): 410 ms a frame. A file now has up to three readers, each picked by being just behind
+    the time asked: 79 ms for a 720p frame with video, a second video and a title (debug build; decoding is most of
+    it). A 10.4 s showreel with four transitions and three overlays exported in 40 s.
+  - An SVG title is drawn at the project's size and scaled to its box; drawn at the preview's half size its text
+    stayed full size and was cut off.

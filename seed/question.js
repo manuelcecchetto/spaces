@@ -16,7 +16,7 @@
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, Button, Input, InputState } from "gpui-base";
 import { call } from "brain";
-import { chats, follow } from "./lib/brain.js";
+import { chats, follow, kept } from "./lib/brain.js";
 import { on } from "./lib/bus.js";
 import { enter } from "./motion.js";
 import { depth, radius, space, tone, type } from "./theme.js";
@@ -69,7 +69,10 @@ export default class Question extends View {
     cx.timer.every(1000, (cx) => {
       if (this.timer() !== undefined) cx.notify();
     });
-    on(cx, "answer-confirmed", ({ chat, question }) => this.drafts.delete(`${chat}/${question}`));
+    on(cx, "answer-confirmed", ({ chat, question }) => {
+      this.drafts.delete(`${chat}/${question}`);
+      kept.save(`question:${chat}/${question}`, null);
+    });
     /** Just before the answer's field in the Tab order: `type` with this card's `place` puts the keyboard there, then one stop on. */
     this.lead = cx.focus_handle();
     on(cx, "type", (place, cx) => {
@@ -100,7 +103,9 @@ export default class Question extends View {
     const key = asked && `${asked.chat}/${asked.id}`;
     if (key === this.fieldKey) return;
     this.fieldKey = key;
-    this.picked = new Set();
+    // The ticks of a question still waiting live through a publish, which loads this card anew (views-7).
+    const ticked = key === undefined ? [] : kept(`question:${key}`, []);
+    this.picked = new Set(Array.isArray(ticked) ? ticked.filter((index) => typeof index === "number") : []);
     const draft = this.drafts.get(key) ?? "";
     this.other.set_value(asked?.secret ? "" : draft);
     this.hidden.set_value(asked?.secret ? draft : "");
@@ -128,6 +133,7 @@ export default class Question extends View {
   /** Ticks or unticks an answer, while several may be picked. @param {number} index @param {Context} cx */
   toggle(index, cx) {
     if (!this.picked.delete(index)) this.picked.add(index);
+    if (this.fieldKey !== undefined) kept.save(`question:${this.fieldKey}`, [...this.picked]);
     cx.notify();
   }
 

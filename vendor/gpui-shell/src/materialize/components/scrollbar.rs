@@ -125,7 +125,17 @@ pub(in crate::materialize) fn track_held_scroll<E: StatefulInteractiveElement>(
     let shared = shared_scroll_position(identity, window, cx);
     let held = held.clone();
     shared.update(cx, |shared, _| *shared = SharedScroll::Handle(held.clone()));
+    note_held(&held, identity, window, cx);
     element.track_scroll(&held)
+}
+
+/// Spaces: notes a position the script holds for a copy of the app loaded anew (swap-3), as `scroll_position` notes
+/// a keyed one. `keep.rs` goes by entities, and a held handle is not one: a keyed entity holds a clone of it, which
+/// shares its offset.
+pub(in crate::materialize) fn note_held(held: &ScrollHandle, identity: &ElementId, window: &mut Window, cx: &mut App) {
+    let entity = window.use_keyed_state((identity.clone(), "held-scroll"), cx, |_, _| held.clone());
+    entity.update(cx, |kept, _| *kept = held.clone());
+    crate::keep::scroll(&entity, identity, window);
 }
 
 /// The scroll position shared by a scroll area and the bars driving it.

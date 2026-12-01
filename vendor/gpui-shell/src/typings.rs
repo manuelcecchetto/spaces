@@ -998,6 +998,7 @@ const VALUE_TYPES: &str = r#"  /**
     | boolean
     | number
     | string
+    | Uint8Array
     | HostValue[]
     | { [key: string]: HostValue };
 

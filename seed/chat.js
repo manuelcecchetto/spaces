@@ -9,7 +9,7 @@ import { h_flex, v_flex, Button, TextView } from "gpui-base";
 import { MessageScroller, MessageScrollerState, ShimmerText, Spinner } from "gpui-component";
 import Composer from "./composer.js";
 import Question from "./question.js";
-import { app, chats, files, follow } from "./lib/brain.js";
+import { app, chats, files, follow, kept } from "./lib/brain.js";
 import { emit, on, saying } from "./lib/bus.js";
 import { richText } from "./answer.js";
 import { prose, picture as picture_ } from "./lib/pictures.js";
@@ -186,6 +186,8 @@ export default class Chat extends View {
     /** The last change is being taken back. */
     this.undoing = false;
     follow(cx, "app", (value) => (this.live = value?.commit));
+    // Scrolling draws the list, not this view: where the reading is gets noted once a second as well.
+    cx.timer.every(1000, () => this.keep());
     // The turn that fills the transcript is as tall as the window lets it be.
     follow(cx, "window", () => this.scroller.remeasure());
     // Answers drawn before MathJax was in show their TeX: drawn again, at their new heights, once it is.
@@ -259,6 +261,13 @@ export default class Chat extends View {
     this.whole = new Map();
     this.all = new Set();
     if (id === undefined) return;
+    // A publish loads the app anew: what the person opened, and where they were reading, comes back as they left it.
+    const was = kept(this.keptKey(), { folds: [], shown: [], all: [], top: null });
+    this.folds = new Map(Array.isArray(was.folds) ? was.folds : []);
+    this.shown = new Set(Array.isArray(was.shown) ? was.shown : []);
+    this.all = new Set(Array.isArray(was.all) ? was.all : []);
+    /** Where the reading was, to scroll back to once the rows are there; null when it followed the end. */
+    this.resume = was.top;
     let opened = false;
     this.following = chats.follow(cx, id, (view, changed, cx) => {
       const before = this.turns.length;
@@ -274,6 +283,11 @@ export default class Chat extends View {
       if (readdress) this.address(view.busy);
       const grew = this.turns.length > before && before > 0;
       this.sync(changed, grew);
+      if (this.resume !== null && this.resume !== undefined && this.rows.length > 0) {
+        const at = this.rows.findIndex((row) => row.key === this.resume);
+        this.resume = null;
+        if (at >= 0) this.scroller.scroll_to_item(at);
+      }
       this.refetch(cx);
       if (grew) {
         // What the person just said goes to the top of the transcript, and the answer is written under it.
@@ -382,6 +396,21 @@ export default class Chat extends View {
   }
 
   /** Opens or closes something in a row, whose height then changes. @param {() => void} change @param {Context} cx */
+  /** Where this conversation's opened steps and reading place are kept across a publish (`kept`). */
+  keptKey() {
+    return `chat:${this.bound ? "notch" : "sheet"}:${this.id}`;
+  }
+
+  /** Keeps what is opened and where the reading is, for the copy a publish loads. */
+  keep() {
+    if (this.id === undefined) return;
+    const top = this.scroller.is_following_tail() ? null : (this.rows[this.scroller.logical_scroll_top().item_ix]?.key ?? null);
+    const now = JSON.stringify({ folds: [...this.folds], shown: [...this.shown], all: [...this.all], top });
+    if (now === this.keptAs) return;
+    this.keptAs = now;
+    kept.save(this.keptKey(), JSON.parse(now));
+  }
+
   toggle(change, cx) {
     change();
     // A fold of long work opened or closed is rows that came or went (`SPLIT`).
@@ -392,6 +421,7 @@ export default class Chat extends View {
 
   /** @param {Context} cx */
   render(cx) {
+    this.keep();
     // What the holder asks for is taken up out of the render: a conversation followed from inside one was never sent.
     if (this.bound && this.wanted !== this.id && !this.taking) {
       this.taking = true;

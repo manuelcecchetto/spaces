@@ -5824,7 +5824,33 @@ impl AppModules {
     }
 
     fn generation(name: &str) -> Option<u32> {
-        name.rsplit_once("?v=")?.1.parse().ok()
+        let tag = name.rsplit_once("?v=")?.1;
+        tag.split('&').next()?.parse().ok()
+    }
+
+    /// Spaces: a module imported as `<path>?fresh=<token>` is read anew inside the running copy, a module of its own
+    /// beside the one the copy loaded first, and so is every module it imports from the same space
+    /// (`spaces/<id>/`, or its own folder outside a space). The rest of the app stays the modules it was. This is how
+    /// a publish that changed one space swaps that space alone (`seed/main.js` `swap`), without loading the app anew.
+    /// The token and its scope come after the generation tag: `<path>?v=<gen>&fresh=<token>&scope=<folder>`.
+    fn fresh_of(name: &str) -> Option<(String, std::path::PathBuf)> {
+        let tag = name.rsplit_once("?v=")?.1;
+        let rest = tag.split_once("&fresh=")?.1;
+        let (token, scope) = rest.split_once("&scope=")?;
+        Some((token.to_owned(), std::path::PathBuf::from(scope)))
+    }
+
+    /// The folder a fresh module's token reaches: its space's, or its own folder.
+    fn fresh_scope(path: &Path, root: &Path) -> std::path::PathBuf {
+        if let Ok(inside) = path.strip_prefix(root) {
+            let mut parts = inside.components();
+            if let (Some(first), Some(second), Some(_)) = (parts.next(), parts.next(), parts.next())
+                && first.as_os_str() == "spaces"
+            {
+                return root.join("spaces").join(second.as_os_str());
+            }
+        }
+        path.parent().map(Path::to_path_buf).unwrap_or_default()
     }
 
     #[cfg(test)]
@@ -5887,6 +5913,10 @@ impl Resolver for AppModules {
         name: &str,
         _attributes: Option<ImportAttributes<'js>>,
     ) -> JsResult<String> {
+        let (name, asked) = match name.split_once("?fresh=") {
+            Some((name, token)) if !token.is_empty() && !token.contains('&') => (name, Some(token.to_owned())),
+            _ => (name, None),
+        };
         let Some(application) = self.application_for_base(base) else {
             return Err(js_error::error(
                 ctx,
@@ -5938,8 +5968,15 @@ impl Resolver for AppModules {
             ));
         }
 
+        let fresh = match asked {
+            Some(token) => Some((token, Self::fresh_scope(&path, &application.root))),
+            None => Self::fresh_of(base).filter(|(_, scope)| path.starts_with(scope)),
+        };
+        let fresh = fresh
+            .map(|(token, scope)| format!("&fresh={token}&scope={}", scope.to_string_lossy()))
+            .unwrap_or_default();
         Ok(format!(
-            "{}?v={}",
+            "{}?v={}{fresh}",
             path.to_string_lossy(),
             application.generation
         ))

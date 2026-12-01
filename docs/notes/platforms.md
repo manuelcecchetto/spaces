@@ -57,3 +57,8 @@ something; put only a rule that holds every time in `AGENTS.md`.
   spaces; as a brain of its own, a Mac paired with it and connected. Not tried: a space's web page (WebKitGTK is
   X11-only in gpui-webview, so it runs under XWayland), notifications, the file dialog, `xdg-open` of a link, the
   gamepad, Game Mode (gamescope) rather than the desktop, an ARM machine. Self-update is off (DMG only).
+- 2026-11-30: video in views (`src/media.rs`, alhazen-core) builds its AV1 decoder (rav1d) with assembly on x86_64,
+  which needs `nasm` to build: on the Windows PC `winget install NASM.NASM` and `C:\Program Files\NASM` on PATH; the
+  release workflow's Windows and Linux jobs need it installed too (`choco install nasm`, `apt-get install nasm`). Audio
+  on Linux is ALSA through cpal (`libasound2-dev`, already in the list). Decoding there is VA-API or NVDEC when the
+  machine has them, else the pure-Rust decoders and the person's ffmpeg.

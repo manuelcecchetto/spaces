@@ -1,6 +1,6 @@
 [package]
 name = "spaces"
-version = "0.1.29"
+version = "0.1.30"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -24,6 +24,49 @@ base64 = "0.22"
 # Waiting on the brain's answer from a page request's own thread (src/pages_proxy.rs).
 pollster = "0.4"
 libc = "0.2"
+
+# Video for scripts (src/media.rs): the system's decoders where there are some (VideoToolbox, Media Foundation, NVDEC and
+# VA-API), pure-Rust ones for AV1, VP9 and ProRes everywhere, and the person's own ffmpeg, run as a program, for the rest.
+# Local files only: no HTTP or HLS. Not on the phone, whose window has no player yet.
+# Export (src/media/encode.rs): the Mac's own encoders, through AVFoundation.
+[target.'cfg(target_os = "macos")'.dependencies.objc2-av-foundation]
+version = "0.3.2"
+default-features = false
+features = ["std", "block2", "objc2-core-media", "objc2-core-video", "AVAssetWriter", "AVAssetWriterInput", "AVMediaFormat", "AVVideoSettings", "AVAudioSettings"]
+[target.'cfg(target_os = "macos")'.dependencies.objc2-core-media]
+version = "0.3.2"
+default-features = false
+features = ["std", "objc2-core-video", "objc2-core-audio-types", "CMTime", "CMSampleBuffer", "CMFormatDescription", "CMBlockBuffer", "CMBase"]
+[target.'cfg(target_os = "macos")'.dependencies.objc2-core-video]
+version = "0.3.2"
+default-features = false
+features = ["std", "CVPixelBuffer", "CVPixelBufferPool", "CVBuffer", "CVImageBuffer", "CVReturn"]
+[target.'cfg(target_os = "macos")'.dependencies.objc2-core-audio-types]
+version = "0.3.2"
+default-features = false
+features = ["std", "CoreAudioBaseTypes"]
+[target.'cfg(target_os = "macos")'.dependencies.objc2-core-foundation]
+version = "0.3.2"
+default-features = false
+features = ["std", "CFBase", "CFDictionary", "CFNumber", "CFString"]
+[target.'cfg(target_os = "macos")'.dependencies.objc2-avf-audio]
+version = "0.3.2"
+default-features = false
+features = ["std", "AVAudioSettings"]
+[target.'cfg(target_os = "macos")'.dependencies.objc2-foundation]
+version = "0.3"
+default-features = false
+features = ["std", "block2", "NSDictionary", "NSError", "NSString", "NSURL", "NSValue", "NSObject"]
+[target.'cfg(target_os = "macos")'.dependencies.objc2]
+version = "0.6"
+[target.'cfg(target_os = "macos")'.dependencies.block2]
+version = "0.6"
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+alhazen-core = { version = "=0.7.3", default-features = false, features = ["native", "audio-output", "ffmpeg-cli", "media-foundation", "nvdec", "vaapi", "videotoolbox", "native-aac", "native-mp3"] }
+# Composing frames for an editor (src/media/compose.rs): pictures and SVG (titles, shapes) drawn on the CPU. The same
+# resvg the window already builds, with the same features, so nothing new is compiled.
+resvg = { version = "0.46.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 # The window's own number and whether it is covered, for the pictures the agent looks at (src/look.rs).
@@ -51,6 +94,12 @@ objc2-uniform-type-identifiers = { version = "0.3.2", default-features = false, 
 # The UI stack is only pleasant optimized; our own crate stays quick to rebuild.
 [profile.dev.package."*"]
 opt-level = 2
+
+# Video decoders are many times slower than real time unoptimized.
+[profile.dev.package.rav1d]
+opt-level = 3
+[profile.dev.package.vp9-mt]
+opt-level = 3
 
 # The app bundle carries the binary without its debug symbols (`scripts/bundle.sh`).
 [profile.release]

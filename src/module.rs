@@ -26,6 +26,8 @@ pub fn to_json(value: &HostValue) -> Value {
         HostValue::Number(value) if value.fract() == 0.0 && value.abs() < 9.0e15 => Value::Number((*value as i64).into()),
         HostValue::Number(value) => Number::from_f64(*value).map_or(Value::Null, Value::Number),
         HostValue::Str(value) => Value::String(value.clone()),
+        // Bytes go to the brain as an array of numbers, as `JSON.stringify` of a plain array would send them.
+        HostValue::Bytes(bytes) => Value::Array(bytes.iter().map(|byte| Value::from(*byte)).collect()),
         HostValue::Array(items) => Value::Array(items.iter().map(to_json).collect()),
         HostValue::Object(fields) => {
             Value::Object(fields.iter().map(|(key, value)| (key.clone(), to_json(value))).collect::<Map<_, _>>())

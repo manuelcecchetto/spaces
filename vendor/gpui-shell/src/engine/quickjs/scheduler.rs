@@ -364,6 +364,7 @@ pub fn shutdown(runtime: &ShellRuntime) {
             task.callback.replace(None);
             task.rejection.replace(None);
             task.policy.replace(None);
+            task.application.replace(None);
         }
         tasks.retain(|_, task| task.runtime.as_ptr() != runtime);
     });
@@ -392,6 +393,7 @@ pub(crate) fn cancel_policy(policy: &Rc<Policy>) {
             task.callback.replace(None);
             task.rejection.replace(None);
             task.policy.replace(None);
+            task.application.replace(None);
         }
     });
 }
@@ -401,6 +403,7 @@ pub(crate) fn cancel_application_generation(generation: &Rc<ApplicationGeneratio
     generation.retire();
     cancel_where(|task| {
         task.application
+            .borrow()
             .as_ref()
             .is_some_and(|candidate| Rc::ptr_eq(candidate, generation))
     });
@@ -462,6 +465,7 @@ fn cancel_where(mut predicate: impl FnMut(&TaskState) -> bool) {
             task.callback.replace(None);
             task.rejection.replace(None);
             task.policy.replace(None);
+            task.application.replace(None);
         }
     });
 }
@@ -523,7 +527,7 @@ fn js_sleep<'js>(ctx: Ctx<'js>, ms: Opt<f64>) -> JsResult<Promise<'js>> {
                 resume(
                     &host,
                     &sleeping.policy(),
-                    sleeping.application.clone(),
+                    sleeping.application(),
                     owner,
                     move |ctx, _| resolve.restore(ctx)?.call::<_, ()>(()),
                 );
@@ -662,7 +666,7 @@ fn schedule<'js>(
                 resume(
                     &host,
                     &ticking.policy(),
-                    ticking.application.clone(),
+                    ticking.application(),
                     owner,
                     // A timer handler is resumed script code like any other, so
                     // its `cx` is the async flavor: a handler that awaits keeps
@@ -858,8 +862,10 @@ struct TaskState {
     /// and its `init` both create tasks before its view exists, so this is the
     /// ordinary case rather than an edge one.
     policy: RefCell<Option<Rc<Policy>>>,
-    /// The evaluated application incarnation that created this work.
-    application: Option<Rc<ApplicationGeneration>>,
+    /// The evaluated application incarnation that created this work. Let go of when the task is cancelled or ends:
+    /// a future still waiting on work outside (a call to the brain that never answers) keeps the record, and must
+    /// not keep a retired incarnation with it (pages-7: one per publish, for ever).
+    application: RefCell<Option<Rc<ApplicationGeneration>>>,
     runtime: std::rc::Weak<ShellRuntime>,
     cancelled: Cell<bool>,
     done: Cell<bool>,
@@ -895,7 +901,7 @@ impl TaskState {
             api,
             owner,
             policy: RefCell::new(Some(scope::policy())),
-            application: scope::current_application_generation(),
+            application: RefCell::new(scope::current_application_generation()),
             runtime: scope::current_runtime()
                 .map_or_else(std::rc::Weak::new, |runtime| Rc::downgrade(&runtime)),
             cancelled: Cell::new(false),
@@ -912,6 +918,7 @@ impl TaskState {
             || self.policy.borrow().is_none()
             || self
                 .application
+                .borrow()
                 .as_ref()
                 .is_some_and(|generation| !generation.is_active())
         {
@@ -952,9 +959,14 @@ impl TaskState {
     }
 
     #[cfg(test)]
-    fn with_application(mut self, generation: Rc<ApplicationGeneration>) -> Self {
-        self.application = Some(generation);
+    fn with_application(self, generation: Rc<ApplicationGeneration>) -> Self {
+        self.application.replace(Some(generation));
         self
+    }
+
+    /// The incarnation that created this work, while the task is still alive.
+    fn application(&self) -> Option<Rc<ApplicationGeneration>> {
+        self.application.borrow().clone()
     }
 
     #[cfg(test)]
@@ -1077,7 +1089,7 @@ pub(super) fn stream<'js, E: StreamEvent>(
                 resume(
                     &host,
                     &running.policy(),
-                    running.application.clone(),
+                    running.application(),
                     owner,
                     move |ctx, _generation| {
                         let dispatch = callback.restore(ctx)?;
@@ -1144,7 +1156,7 @@ pub(super) fn deferred<'js>(
             resume(
                 &host,
                 &policy,
-                task.application.clone(),
+                task.application(),
                 owner,
                 move |ctx, _| match outcome {
                     Ok(()) => match resolve {
@@ -1212,7 +1224,7 @@ fn settle_actor_task(task: &Rc<TaskState>, host: &Host, outcome: std::result::Re
         resume(
             &host,
             &task.policy(),
-            task.application.clone(),
+            task.application(),
             owner,
             move |ctx, _| match outcome {
                 Ok(()) => match resolve {
@@ -1279,7 +1291,7 @@ where
                 resume(
                     &host,
                     &running.policy(),
-                    running.application.clone(),
+                    running.application(),
                     owner,
                     move |ctx, _| match outcome {
                         Ok(value) => match resolve {
@@ -1342,7 +1354,7 @@ where
                 resume(
                     &host,
                     &running.policy(),
-                    running.application.clone(),
+                    running.application(),
                     owner,
                     move |ctx, _| match outcome {
                         Ok(value) => match resolve {
@@ -1412,7 +1424,7 @@ where
                 resume(
                     &host,
                     &running.policy(),
-                    running.application.clone(),
+                    running.application(),
                     owner,
                     move |ctx, _| match outcome {
                         Ok(value) => match resolve {
@@ -1491,7 +1503,7 @@ where
                 resume(
                     &host,
                     &running.policy(),
-                    running.application.clone(),
+                    running.application(),
                     owner,
                     move |ctx, _| match outcome {
                         Ok(value) => match resolve {
@@ -1553,6 +1565,7 @@ fn finish(task: &Rc<TaskState>) {
     task.callback.replace(None);
     task.cancellation.replace(None);
     task.policy.replace(None);
+    task.application.replace(None);
     TASKS.with_borrow_mut(|tasks| tasks.remove(&task.id));
 }
 
@@ -1574,6 +1587,7 @@ fn cancel(id: TaskId) {
     task.callback.replace(None);
     task.rejection.replace(None);
     task.policy.replace(None);
+    task.application.replace(None);
 }
 
 /// `handle.is_done()`. A task the registry has forgotten has run or been
