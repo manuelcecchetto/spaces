@@ -13,6 +13,7 @@ import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 
 const { ChatStore } = await import("../src/chats.ts");
+const { Recall } = await import("../src/recall.ts");
 const { current, has } = await import("../src/topics.ts");
 
 export { context, fauxAssistantMessage };
@@ -26,6 +27,10 @@ export async function chatStore(responses: FauxResponseStep[] = [], registry = c
 	const harness = await Harness.open(await openNodeSqliteStorage(join(dir, "brain.sqlite")), { registry, models, env: () => undefined } as never, context);
 	const store = new ChatStore(harness, async () => ({ model: { provider: "faux", modelId: "one" }, thinkingLevel: "off", cwd: dir, instructions: null, tools: null }), context);
 	await store.load();
+	// The full-text index `search` reads, on this store, as the brain starts one.
+	const recall = new Recall(join(dir, "brain.sqlite"), join(dir, "recall.sqlite"));
+	store.recall = recall;
+	recall.start();
 	/** The view of a chat as the window gets it, once it holds what `until` wants (two seconds at most). */
 	const view = async (id: number, until: (value: any) => boolean = () => true): Promise<any> => {
 		const end = Date.now() + 5_000;
@@ -37,11 +42,14 @@ export async function chatStore(responses: FauxResponseStep[] = [], registry = c
 		}
 	};
 	return {
+		/** The store's file, for what reads it beside the engine (the recall index). */
+		storage: join(dir, "brain.sqlite"),
 		harness,
 		store,
 		faux,
 		view,
 		done: async () => {
+			await recall.stop();
 			await harness.close(context);
 			rmSync(dir, { recursive: true, force: true });
 		},

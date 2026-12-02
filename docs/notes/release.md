@@ -6,6 +6,13 @@ These notes are the history behind `AGENTS.md`: what was built, why, what broke 
 date. Read the entries for the files you touch before changing them. Add a dated entry here when a change teaches
 something; put only a rule that holds every time in `AGENTS.md`.
 
+- 0.1.30 (2026-12-01, desktop only, three queued branches): `split-main-js` conflicted in `seed/main.js` with every
+  branch that edited it before the split; take the split's file and re-apply the other branch's hunks where the code
+  now lives (`sidebar.js` for the runs fold). A test that reads `seed/main.js` for something that moved (phone.test.ts,
+  `drawer-shown`) fails after such a split. Video in views needs `nasm` on the Windows and Linux runners (added to
+  release.yml). The tag's tagger is the noreply address (`-c user.email=…`); 0.1.29's carried the Mac's host name.
+  Scan the public diff for files that should not be there: a `vendor/gpui-shell/Cargo.lock` of 12,000 lines had come
+  in with a branch.
 - 0.1.29 (2026-11-30, desktop only, four queued branches): no iPhone build, since the phone copies seed and brain
   changes from the Mac; only `vendor/gpui-base`'s scroll fix waits for the next phone build. The `open-source` merge
   conflicted only in this file (both sides added an entry at its head): keep both. The main checkout may hold another

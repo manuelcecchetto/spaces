@@ -19,6 +19,7 @@ import { chooseModel, heardModels, loadAdditions, startAdditions, toolNames, typ
 import { behindOriginal, deleteSpace, history, moveSpace, renameSpace, revert, setSpaceModel, spaceFolder, head, listSpaces, reportErrors, reportLoaded, reset, runtimeGuide, undo, webStamp, whenLive } from "./app.ts";
 import { expand, modelOf, projectNotes, thinkingOf, tilde, toolsOf, workOf } from "./hints.ts";
 import { RunStore } from "./runs.ts";
+import { KINDS, type Kind, Recall } from "./recall.ts";
 import { forModel, upload as uploaded } from "./files.ts";
 import { runCommand, settleCommands, stopAll, stopCommand, type CommandsHost } from "./commands.ts";
 import { cut } from "./chat.ts";
@@ -348,6 +349,12 @@ await chats.load();
 runStore = new RunStore(harness, context);
 await runStore.load();
 chats.isRun = (id) => runStore.has(id);
+chats.runs = () => runStore.records();
+// Every word of every conversation, indexed on a thread of its own: it catches up now and at the end of each turn.
+const recall = new Recall();
+chats.recall = recall;
+runStore.onEnd = () => recall.catchUp();
+recall.start();
 // Questions whose calls were parked before this start wait again (`ask_question` parks the call: `calls.ts`).
 for (const one of await parkedQuestions(harness, context).catch((error: unknown) => (console.error(`the parked questions could not be read: ${String(error)}`), [])))
 	chats.park(one.chat, one);
@@ -726,13 +733,23 @@ handle("chat.remove", (params) => chats.remove(chatId(params)).then(() => null),
 handle("chat.usage", (params) => chats.usage(chatId(params)), "What a chat's own work cost, as the engine keeps it: { chat } gives { models: { \"provider/id\": usage }, tools: { name: usage }, total }, usage being tokens and cost.total in US dollars; compactions' summaries count under their model.");
 handle(
 	"chat.search",
-	(params) =>
-		chats.search(string(params, "query"), {
-			...(typeof params.limit === "number" ? { limit: params.limit } : {}),
+	(params) => {
+		const kinds = Array.isArray(params.kinds) ? params.kinds.filter((kind): kind is Kind => KINDS.includes(kind as Kind)) : undefined;
+		const number = (name: string) => (typeof params[name] === "number" ? { [name]: params[name] as number } : {});
+		return chats.search(string(params, "query"), {
+			...number("limit"),
+			...number("since"),
+			...number("until"),
+			...number("passages"),
 			...(params.archived === true ? { archived: true } : {}),
+			...(params.runs === true ? { runs: true } : {}),
 			...(typeof params.space === "string" ? { space: params.space } : {}),
-		}),
-	"Chats whose words hold every word of { query, limit? (20), archived?, space? }: the person's messages and the agent's text and thinking, newest first, as [{ chat, title, updatedAt, space, archived, passages: [{ entry, text }] }].",
+			...(kinds === undefined ? {} : { kinds }),
+			...(params.order === "best" ? { order: "best" as const } : {}),
+			...(Array.isArray(params.chats) ? { chats: params.chats.filter((chat): chat is number => typeof chat === "number") } : {}),
+		});
+	},
+	"Conversations holding every word of { query } (\"quoted words\" a phrase, words match as prefixes), from the full-text index of every conversation: what the person said, the agent's text and thinking, tool calls with their arguments, tools' output and compaction summaries. Options: kinds (said, text, thinking, tool, output, summary), space, chats: [ids], since/until (ms), runs (agent.run's too), archived, order (\"newest\", or \"best\" by rank), limit (20), passages (3 each). Gives [{ chat, title, updatedAt, space, archived, run, hits, passages: [{ entry, kind, tool, at, text }], partial? }]; partial while the index is first being built. chat.entries with a cursor around an entry reads what was said near it.",
 );
 handle("chat.archive", (params) => chats.archive(chatId(params)).then(() => null), "Takes a chat off the list without deleting it (its space no longer uses it): { chat }. chat.restore brings it back.");
 handle("chat.restore", (params) => chats.restore(chatId(params)).then(() => null), "Brings an archived chat back onto the list: { chat }.");
@@ -883,8 +900,9 @@ handle(
 			order: params.order === "descending" ? "descending" : "ascending",
 			limit: typeof params.limit === "number" ? Math.max(1, Math.min(500, Math.floor(params.limit))) : 100,
 			cursor: params.cursor ?? undefined,
+			...(typeof params.around === "number" ? { around: params.around } : {}),
 		}),
-	"A page of a conversation's raw history: { chat, order?, limit?, cursor? } gives { items, next }.",
+	"A page of a conversation's raw history: { chat, order?, limit?, cursor? } gives { items, next }; { chat, around: <entry>, limit } gives that entry with limit entries before and after it.",
 );
 handle(
 	"brain.describe",

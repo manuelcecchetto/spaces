@@ -172,7 +172,7 @@ something; put only a rule that holds every time in `AGENTS.md`.
   `queued` turn until placed; `ChatStore.stop` keeps a kept one in `steering`). `reduce` reads `pi.live.compactions`,
   `compactionFailure`, `nestedTools`, `generation.retry.at`, `deferred.pollAt` and `pi.compaction` entries
   (`turn.compacted`, not steps, so a restyled `chat.js` meets no new step kind). `chat.usage` reads `UsageDoc`;
-  `chat.search` pages `conversation.entries` (2,000 entries a chat, linear, no index); `chat.archive`/`archived`/
+  `chat.search` (now the recall index, below); `chat.archive`/`archived`/
   `restore` (`Meta.archived`). `chat.note` takes `edits` (omit/replace, checked to be the chat's entries). Decisions moved
   to app files: the message frame (`seed/brain/frame.mjs` on `brain.beforeSend`, word for word what `ChatStore.send`
   wrote), titles (`titles.mjs` on `brain.title`), `compact_context` guidance and the "-sol" refusal (`context-gc.mjs`,
@@ -202,3 +202,15 @@ something; put only a rule that holds every time in `AGENTS.md`.
   `claude-code/default` and switched to GPT-6.2 Sol mid-run showed Sol while 60 replies came from Opus (2026-11-17).
   Checked with the dev provider's two models: a click on "Synthetic 2" during "synthetic 40 300" moved the very next
   reply to `synthetic-2`.
+- Recall (2026-12-02): `chat.search` paged each conversation through the engine (2,000 entries a chat, linear) and
+  skipped tool output, and the agent had no tool for it, so a thread could not find what another had done. It now reads
+  `recall.sqlite` beside the store (`brain/src/recall.ts`, `recall-worker.ts`): an FTS5 table of every entry's words
+  by kind (said, text, thinking, tool call with arguments, tool output, compaction summary; system prompts left out; a
+  piece over 64,000 characters keeps head and tail), built on a worker thread that reads `entries` read-only past a
+  mark. The engine commits an entry only when whole, so it never sees half a reply. It catches up at start, when a
+  chat's run ends (`ChatStore.follow`) or an `agent.run` ends (`RunStore.onEnd`), every 10 minutes, and before a
+  search (4 batches at most, else `partial`). Filters run after the MATCH: FTS5 refuses `bm25()` with them in the same
+  query ("unable to use function bm25 in the requested context"). `chat.entries` takes `around`. The opinions are
+  `seed/brain/recall.mjs` (`recall_search`, `recall_open`, the instruction). Measured on a real 2.2 GB home (110,800
+  entries): built in 13 s, 368 MB, worst batch 198 ms; searches 35–110 ms, a word in every chat ("the") 1.7 s.
+  Deleting `recall.sqlite` rebuilds it at the next start. Tests: `recall`, `chat-history`, `defaults`.

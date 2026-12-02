@@ -283,10 +283,19 @@ pub fn module() -> HostModule {
         });
     #[cfg(not(target_os = "ios"))]
     let module = compose::functions(encode::functions(reader::functions(video::functions(module))));
+    // A phone registers the same names as a desktop, each refusing: the module's declarations are one list, and a name
+    // declared but not registered stopped the iPhone app at launch (2026-12-01, found while trying the watch relay).
     #[cfg(target_os = "ios")]
-    let module = module.function("open", |_| Err(HostError::new("video does not play on a phone yet")));
+    let module = PHONE_LESS.iter().fold(module, |module, name| module.function(*name, |_| Err(HostError::new("video does not play on a phone yet"))));
     module
 }
+
+/// What a desktop's video, reader, encoder and compositor register, which a phone does not have yet.
+#[cfg(target_os = "ios")]
+const PHONE_LESS: [&str; 21] = [
+    "open", "play", "pause", "seek", "speed", "volume", "fit", "state", "frame", "probe", "frameAt", "thumbnails", "peaks", "samples",
+    "encode", "addFrame", "addPixels", "addSound", "finish", "cancel", "compose",
+];
 
 /// A side of a new picture, from 1 to `MAX_SIDE`.
 fn side(arguments: &HostArguments, index: usize) -> Result<u32, HostError> {

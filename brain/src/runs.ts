@@ -80,6 +80,11 @@ export class RunStore {
 		return this.runs.find((run) => run.chat === chat)?.space ?? undefined;
 	}
 
+	/** Every run kept, as a search lists it beside the chats. */
+	records(): { chat: number; title: string | null; space: string | null; startedAt: number }[] {
+		return this.runs.map((run) => ({ chat: run.chat, title: run.title ?? null, space: run.space ?? null, startedAt: run.startedAt }));
+	}
+
 	/** The chat of the run under way with this name, also one a restart carried on. */
 	chatOf(name: string): number | undefined {
 		return this.runs.find((run) => run.name === name && run.status === "running")?.chat;
@@ -145,9 +150,13 @@ export class RunStore {
 		return { text, usage: usage ?? empty() };
 	}
 
+	/** Told when a run ends, whatever it ended on (the recall index catches up). */
+	onEnd: () => void = () => {};
+
 	private async end(chat: number, status: RunStatus, text: string | null, error: string | null, usage: RunUsage | null = null): Promise<void> {
 		const run = this.runs.find((one) => one.chat === chat);
 		if (run === undefined) return;
+		this.onEnd();
 		Object.assign(run, { status, text, error, usage, endedAt: Date.now() });
 		await this.save();
 	}

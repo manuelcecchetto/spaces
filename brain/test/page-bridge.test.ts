@@ -26,9 +26,10 @@ handle("remote.me", () => ({ id: "host", name: "Mac", profile: {} }));
 for (const refused of ["commands.run", "secrets.set", "files.open", "agent.run", "agent.here", "app.history", "data.delete"])
 	handle(refused, () => "ran");
 seed("changes", { n: 0, recent: [] });
-// The brain's own `watch` (main.ts) is not loaded here: a stand-in answers with the topic, so what is tried is the gate.
-const { current } = await import("../src/topics.ts");
-handle("watch", (params) => current(String(params.topic)) as never);
+// The brain's own `watch` (main.ts) is not loaded here: a stand-in waits on the topic as it does, so what is tried is
+// the gate and the socket.
+const { wait } = await import("../src/topics.ts");
+handle("watch", (params) => wait(String(params.topic), Number(params.rev ?? 0)) as never);
 
 const root = await pagesRoot();
 async function post(path: string, body: unknown, raw = false): Promise<{ status: number; result?: any; error?: string }> {
@@ -43,6 +44,42 @@ test("a page reads who changed a key and which device it is on, and follows the 
 	const watched = await post("call/watch", { topic: "changes", rev: 0 });
 	assert.equal(watched.result.value.n, 1);
 	assert.equal((await post("call/watch", { topic: "settings", rev: 0 })).status, 403);
+});
+
+test("a page follows over one socket, so many follows hold no connection a page needs to load", async (t) => {
+	const socket = new WebSocket(`${root.replace(/^http/, "ws")}/follow`);
+	const got: any[] = [];
+	const arrived = (count: number) =>
+		new Promise<void>((resolve, reject) => {
+			const timer = setTimeout(() => reject(new Error(`only ${got.length} of ${count} messages`)), 3000);
+			const check = () => (got.length >= count ? (clearTimeout(timer), resolve()) : setTimeout(check, 10));
+			check();
+		});
+	socket.onmessage = (event) => got.push(JSON.parse(String(event.data)));
+	await new Promise((resolve, reject) => ((socket.onopen = resolve), (socket.onerror = reject)));
+	t.after(() => socket.close());
+	// Ten follows on one socket: each answers with the value now, then with each change.
+	for (let id = 1; id <= 10; id++) socket.send(JSON.stringify({ id, topic: "changes", rev: 0 }));
+	await arrived(10);
+	assert.deepEqual(new Set(got.map((one) => one.id)).size, 10);
+	// A file of a page still loads at once while they wait.
+	writeFileSync(join(home, "live", "spaces", "rec", "web", "index.html"), "<p>rec</p>");
+	assert.equal((await fetch(`${root}/spaces/rec/web/index.html`)).status, 200);
+	socket.send(JSON.stringify({ id: 3, stop: true }));
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	publish("changes", { n: 2, recent: [] });
+	await arrived(19);
+	assert.equal(got.filter((one) => one.value?.n === 2).length, 9, "a stopped follow hears nothing more");
+	assert.ok(!got.slice(10).some((one) => one.id === 3));
+	// A topic a page may not follow is refused, as by a request.
+	socket.send(JSON.stringify({ id: 11, topic: "settings", rev: 0 }));
+	await arrived(20);
+	assert.match(got.at(-1).error, /follows data only/);
+	socket.close();
+	// Without the token there is no socket.
+	const stranger = new WebSocket(`${root.replace(/^http/, "ws").replace(/\/[^/]+$/, "/nope")}/follow`);
+	await new Promise<void>((resolve) => ((stranger.onerror = () => resolve()), (stranger.onopen = () => resolve())));
+	assert.notEqual(stranger.readyState, WebSocket.OPEN);
 });
 
 test("a page still cannot run a command, read a secret, open a file or start the agent another way", async () => {

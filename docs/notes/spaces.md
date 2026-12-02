@@ -65,6 +65,14 @@ something; put only a rule that holds every time in `AGENTS.md`.
   under the page in a picture. Verified 2026-11-15: a canvas page with filters, data follow, save, and the agent's
   `look` of a never-shown stage. WebKit's snapshot shows a WebGL canvas blank unless its context has
   `preserveDrawingBuffer: true` (the photo-editor agent lost about 6 minutes to it; the guide says so now).
+- A page follows its data over one WebSocket (`<root>/follow`, `follows` in `pages.ts`; the bridge's `watch` in
+  `seed/lib/spaces.js`), not by held requests. WebKit opens at most six connections to one host for every WebView of
+  the app together, and a follow by requests holds one until the value changes; pages keep running out of sight, so
+  six follows (Design alone has four) left no connection for any page to load a file, and every space's page drew a
+  blank sheet until the brain restarted (2026-12-02). Sockets do not count toward the six. Tried in Playwright's
+  WebKit: with the old bridge a page holding six follows stopped the next page loading; with the socket, 36 follows over
+  three pages and another page loads in 6 ms. A window of another computer reaches pages through `pages_proxy.rs`,
+  which passes plain requests only: no socket opens there, and the bridge follows by requests as before.
 - A press on what is drawn over a space's page (the notch, a menu) takes the keyboard back from the page
   (`press_reaches_page`, `vendor/gpui-webview/PATCH.md`). Before (2026-11-24) only a press outside the page's
   rectangle did, so after a click in the page its WKWebView kept the keyboard under the notch and ate the spaces typed

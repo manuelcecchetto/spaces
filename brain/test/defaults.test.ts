@@ -186,3 +186,30 @@ test("frame: a message from a space says where it comes from and the page; files
 	assert.match(module.frame({ space: "trip", text: "x", files: [], here: { space: "diet", trail: [] } }), /while the person looks at the space "diet" and stays there/);
 	assert.match(module.frame({ space: "trip", text: "x", files: [], here: { space: null, trail: [] } }), /while the person stays where they are/);
 });
+
+test("recall: searches every other conversation and reads around a passage", async () => {
+	const tools: Record<string, { execute: (args: Record<string, Json>, call: { chat: number }) => Promise<string> }> = {};
+	const { brain, calls } = fake({
+		"chat.search": () => [
+			{ chat: 7, title: "This one", updatedAt: 0, space: null, archived: false, run: false, hits: 1, passages: [] },
+			{ chat: 3, title: "Port clash", updatedAt: 0, space: "web", archived: false, run: false, hits: 2, passages: [{ entry: 41, kind: "output", tool: "bash", at: null, text: "Error: EADDRINUSE 4173" }] },
+		],
+		"chat.entries": () => ({
+			items: [
+				{ id: 40, kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "toolCall", name: "bash", arguments: { command: "pnpm dev" } }] }] },
+				{ id: 41, kind: "pi.tool-result", model: [{ role: "toolResult", toolName: "bash", isError: true, content: [{ type: "text", text: "x".repeat(3000) }] }] },
+			],
+		}),
+	});
+	(brain as unknown as { schema: unknown }).schema = { obj: () => ({}), str: () => ({}), num: () => ({}), bool: () => ({}), arr: () => ({}), opt: () => ({}) };
+	(brain as unknown as { tool: unknown }).tool = (tool: { name: string }) => void (tools[tool.name] = tool as never);
+	(await import(join(seed, "recall.mjs"))).default(brain);
+	const found = await tools.search!.execute({ query: "eaddrinuse", days: 7 }, { chat: 7 });
+	assert.ok(!found.includes("This one"), "the conversation asking is left out");
+	assert.ok(found.includes("Chat 3: Port clash (space web)") && found.includes("[41] output bash"), found);
+	const [, params] = calls.find(([method]) => method === "chat.search")!;
+	assert.equal(params.runs, true);
+	assert.ok(typeof params.since === "number");
+	const read = await tools.open!.execute({ chat: 3, entry: 41 }, { chat: 7 });
+	assert.ok(read.includes('[40] Agent called bash {"command":"pnpm dev"}') && read.includes("[41] bash output (failed)") && read.includes("1000 more characters"), read);
+});

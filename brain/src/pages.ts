@@ -17,7 +17,8 @@
 // which keeps what it made as an upload (a recording, a picture) that a message can carry, `here`, which sends work to
 // the space's conversation as `agent.here` does, and `log`, which reports the page's errors where the agent reads the
 // views' (`app_errors`).
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import type { Duplex } from "node:stream";
 import { createReadStream, existsSync, mkdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { homedir } from "node:os";
@@ -172,6 +173,7 @@ export function pagesRoot(): Promise<string> {
 				fail(response, 500, error instanceof Error ? error.message : String(error));
 			});
 		});
+		server.on("upgrade", (request, socket) => follows(request, socket as Duplex));
 		server.on("error", reject);
 		// The brain lives by its own connections; the page server alone does not keep a process (a test) running.
 		server.unref();
@@ -182,6 +184,96 @@ export function pagesRoot(): Promise<string> {
 		});
 	});
 	return root;
+}
+
+/**
+ * A page's follows over one WebSocket at `<root>/follow`. WebKit opens at most six connections to one host for all the
+ * pages of the app together, and a follow by plain requests holds one open until the value changes: six follows (the
+ * Design space alone has four, and a page out of sight keeps running) and no page could load another file, so every
+ * page drew blank (2026-12-02). Sockets are not counted in those six. The page sends `{ id, topic, rev }` to follow and
+ * `{ id, stop: true }` to stop; each value comes back as `{ id, value, rev }`, or `{ id, error }` for a topic a page may
+ * not follow. A window of another computer reaches the pages through `pages_proxy.rs`, which passes plain requests
+ * only: there the bridge follows by requests as before.
+ */
+function follows(request: IncomingMessage, socket: Duplex): void {
+	const url = new URL(request.url ?? "/", "http://127.0.0.1");
+	const key = request.headers["sec-websocket-key"];
+	if (url.pathname !== `/${TOKEN}/follow` || typeof key !== "string" || String(request.headers.upgrade).toLowerCase() !== "websocket")
+		return void socket.destroy();
+	const accept = createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
+	socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+	let open = true;
+	const following = new Map<number, { stopped: boolean }>();
+	const close = () => {
+		open = false;
+		for (const one of following.values()) one.stopped = true;
+		following.clear();
+		socket.destroy();
+	};
+	const send = (value: unknown, opcode = 1) => {
+		if (!open) return;
+		const payload = opcode === 1 ? Buffer.from(JSON.stringify(value)) : (value as Buffer);
+		const head =
+			payload.length < 126
+				? Buffer.from([0x80 | opcode, payload.length])
+				: payload.length < 65536
+					? Buffer.from([0x80 | opcode, 126, payload.length >> 8, payload.length & 255])
+					: Buffer.concat([Buffer.from([0x80 | opcode, 127]), (() => { const b = Buffer.alloc(8); b.writeBigUInt64BE(BigInt(payload.length)); return b; })()]);
+		socket.write(Buffer.concat([head, payload]));
+	};
+	const follow = async (id: number, topic: unknown, since: unknown) => {
+		if (!FOLLOWS(topic)) return send({ id, error: "a page follows data only: `data/<key>`, and `changes`" });
+		const before = following.get(id);
+		if (before !== undefined) before.stopped = true;
+		const state = { stopped: false };
+		following.set(id, state);
+		let rev = typeof since === "number" ? since : 0;
+		while (open && !state.stopped) {
+			try {
+				const next = (await invoke("watch", { topic: topic as string, rev })) as { value: Json; rev: number };
+				if (!open || state.stopped) return;
+				rev = next.rev;
+				send({ id, value: next.value, rev });
+			} catch (error) {
+				return send({ id, error: error instanceof Error ? error.message : String(error) });
+			}
+		}
+	};
+	// Frames from the page are masked; a message is never split in parts by a browser for what the bridge sends.
+	let pending = Buffer.alloc(0);
+	socket.on("data", (chunk: Buffer) => {
+		pending = Buffer.concat([pending, chunk]);
+		while (pending.length >= 2) {
+			const opcode = pending[0] & 15;
+			let length = pending[1] & 127;
+			let at = 2;
+			if (length === 126) (length = pending.length >= 4 ? pending.readUInt16BE(2) : -1), (at = 4);
+			else if (length === 127) (length = pending.length >= 10 ? Number(pending.readBigUInt64BE(2)) : -1), (at = 10);
+			if (length < 0 || length > 1024 * 1024) return length < 0 ? undefined : close();
+			const masked = (pending[1] & 128) !== 0;
+			const end = at + (masked ? 4 : 0) + length;
+			if (pending.length < end) return;
+			const data = Buffer.from(pending.subarray(end - length, end));
+			if (masked) for (let i = 0; i < data.length; i++) data[i] ^= pending[at + (i % 4)];
+			pending = pending.subarray(end);
+			if (opcode === 8) return close();
+			if (opcode === 9) send(data, 10);
+			if (opcode !== 1) continue;
+			let message: { id?: unknown; topic?: unknown; rev?: unknown; stop?: unknown };
+			try {
+				message = JSON.parse(data.toString("utf8"));
+			} catch {
+				continue;
+			}
+			if (typeof message.id !== "number") continue;
+			if (message.stop === true) {
+				const one = following.get(message.id);
+				if (one !== undefined) (one.stopped = true), following.delete(message.id);
+			} else void follow(message.id, message.topic, message.rev);
+		}
+	});
+	socket.on("close", close);
+	socket.on("error", close);
 }
 
 function fail(response: ServerResponse, status: number, message: string): void {

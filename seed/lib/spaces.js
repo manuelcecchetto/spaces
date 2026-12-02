@@ -67,22 +67,71 @@
     spaces.theme = theme;
   }
 
-  function watch(topic, onValue) {
-    let stopped = false;
+  // Follows go over one WebSocket (`follows` in the brain's pages.ts): WebKit opens at most six connections to the
+  // page server for all pages together, and a follow by plain requests holds one until the value changes, so a few
+  // follows left no page room to load its files. Where no socket opens (a window of another computer, whose proxy
+  // passes plain requests only), a follow asks again and again as before.
+  const follows = new Map();
+  let socket = null;
+  let sockets = true;
+  let next = 1;
+  function connect() {
+    if (socket !== null || !sockets) return;
+    let opened = false;
+    const ws = new WebSocket(`${root.replace(/^http/, "ws")}/follow`);
+    socket = ws;
+    ws.onopen = () => {
+      opened = true;
+      for (const [id, one] of follows) ws.send(JSON.stringify({ id, topic: one.topic, rev: one.rev }));
+    };
+    ws.onmessage = (event) => {
+      const message = JSON.parse(event.data);
+      const one = follows.get(message.id);
+      if (one === undefined || message.error !== undefined) return;
+      one.rev = message.rev;
+      one.onValue(message.value);
+    };
+    ws.onclose = () => {
+      socket = null;
+      if (!opened) {
+        // No socket here: every follow asks by requests instead.
+        sockets = false;
+        for (const [id, one] of follows) follows.delete(id), poll(one);
+        return;
+      }
+      if (follows.size > 0) setTimeout(connect, 1000);
+    };
+  }
+
+  function poll(one) {
     (async () => {
-      let rev = 0;
-      while (!stopped) {
+      while (!one.stopped) {
         try {
-          const next = await call("watch", { topic, rev });
-          rev = next.rev;
-          if (!stopped) onValue(next.value);
+          const answer = await call("watch", { topic: one.topic, rev: one.rev });
+          one.rev = answer.rev;
+          if (!one.stopped) one.onValue(answer.value);
         } catch {
           await new Promise((resolve) => setTimeout(resolve, 1000));
         }
       }
     })();
+  }
+
+  function watch(topic, onValue) {
+    const one = { topic, rev: 0, onValue, stopped: false };
+    if (!sockets || typeof WebSocket !== "function") {
+      poll(one);
+      return () => {
+        one.stopped = true;
+      };
+    }
+    const id = next++;
+    follows.set(id, one);
+    if (socket === null) connect();
+    else if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id, topic, rev: 0 }));
     return () => {
-      stopped = true;
+      one.stopped = true;
+      if (follows.delete(id) && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id, stop: true }));
     };
   }
 

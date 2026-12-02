@@ -39,6 +39,7 @@ import { Ledger, type Patch, type Viewed } from "./patches.ts";
 import { current, has, publish, seed } from "./topics.ts";
 import { whereIs } from "./ui.ts";
 import { beforeSend, chooseConversation, runEnded, titleFor } from "./additions.ts";
+import type { Kind, Recall } from "./recall.ts";
 
 // What the agent is told around a message (where it was sent from, where its files are) is the app's: `brain.beforeSend`,
 // whose default is `seed/brain/frame.mjs`. How a conversation is named is `brain.title` (`seed/brain/titles.mjs`), and
@@ -267,8 +268,15 @@ export class ChatStore {
 	 * A page of a conversation's raw history, as pi keeps it: every entry with its kind, its data and the messages the
 	 * model was given or gave, usage and all. `cursor` is the `next` of the page before.
 	 */
-	async entries(id: number, options: { order: "ascending" | "descending"; limit: number; cursor?: Json }): Promise<Json> {
+	async entries(id: number, options: { order: "ascending" | "descending"; limit: number; cursor?: Json; around?: number }): Promise<Json> {
 		const conversation = await this.conversation(id);
+		// The entries around one (a passage `search` found): `limit` before it, it, and `limit` after, in order.
+		if (options.around !== undefined) {
+			const at = options.around as EntryId;
+			const before = await conversation.entries({ order: "descending", maxEntryId: at }, options.limit + 1, undefined, this.context);
+			const after = await conversation.entries({ order: "ascending", minEntryId: (options.around + 1) as EntryId }, options.limit, undefined, this.context);
+			return JSON.parse(JSON.stringify({ items: [...[...before.items].reverse(), ...after.items], next: null })) as Json;
+		}
 		const page = await conversation.entries({ order: options.order }, options.limit, options.cursor as never, this.context);
 		return JSON.parse(JSON.stringify({ items: page.items, next: page.next ?? null })) as Json;
 	}
@@ -284,6 +292,10 @@ export class ChatStore {
 	 * never listed with them; set by the brain.
 	 */
 	isRun: (id: number) => boolean = () => false;
+	/** The runs of `agent.run`, for a search that asks for them too; set by the brain. */
+	runs: () => { chat: number; title: string | null; space: string | null; startedAt: number }[] = () => [];
+	/** The full-text index `search` reads (`recall.ts`); set by the brain. */
+	recall: Recall | undefined;
 
 	/** Starts following a chat's view, once. After it resolves, the topic `chat/<id>` holds the view. */
 	open(id: number): Promise<void> {
@@ -343,6 +355,8 @@ export class ChatStore {
 				// the run open while it is asked, and is not asked after a failure.
 				if (!next.busy) {
 					this.touch(id);
+					// What the turn wrote goes into the index in one batch, now that it is whole.
+					this.recall?.catchUp();
 					const last = next.turns.at(-1);
 					const stopped = this.stopping.delete(id);
 					// A run of `agent.run` ends where its caller waits for it, as before it could be followed.
@@ -908,44 +922,44 @@ export class ChatStore {
 	}
 
 	/**
-	 * Conversations whose words hold `query` (every word of it, any case): the person's messages and the agent's
-	 * answers, narration and thinking, not tool output. Newest first, with up to three passages each. It reads each
-	 * conversation's entries through the engine, newest first, at most `PER_CHAT` of them and `limit` conversations,
-	 * with archived ones only when asked.
+	 * Conversations whose words hold every word of `query`, from the recall index (`recall.ts`): what the person said,
+	 * the agent's text and thinking, tool calls with their arguments, tools' output and compaction summaries, each a
+	 * `kind` a search may keep to. Newest first (or `order: "best"`, by rank), each with up to `passages` passages
+	 * around the words, in the order they were said. Runs of `agent.run` only with `runs: true`, archived conversations
+	 * only with `archived: true`. `partial` says the index is still being built, on its first start.
 	 */
-	async search(query: string, options: { limit?: number; archived?: boolean; space?: string } = {}): Promise<Json> {
-		const words = query.toLowerCase().split(/\s+/).filter((word) => word !== "");
-		if (words.length === 0) return [];
+	async search(
+		query: string,
+		options: { limit?: number; archived?: boolean; space?: string; kinds?: Kind[]; since?: number; until?: number; order?: "newest" | "best"; passages?: number; runs?: boolean; chats?: number[] } = {},
+	): Promise<Json> {
+		if (this.recall === undefined) throw new Error("the recall index is not running");
 		const limit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 20)));
-		const found: Json[] = [];
-		const metas = [...this.metas]
-			.filter((meta) => (options.archived === true || meta.archived === undefined) && (options.space === undefined || meta.space === options.space))
+		const passages = Math.max(1, Math.min(10, Math.floor(options.passages ?? 3)));
+		type Listed = { chat: number; title: string; updatedAt: number; space: string | null; archived: boolean; run: boolean };
+		const listed: Listed[] = [
+			...this.metas
+				.filter((meta) => (options.archived === true || meta.archived === undefined) && (options.space === undefined || meta.space === options.space))
+				.map((meta) => ({ chat: meta.id, title: meta.title, updatedAt: meta.updatedAt, space: meta.space ?? null, archived: meta.archived !== undefined, run: false })),
+			...(options.runs === true ? this.runs() : [])
+				.filter((run) => options.space === undefined || run.space === options.space)
+				.map((run) => ({ chat: run.chat, title: run.title ?? "Run", updatedAt: run.startedAt, space: run.space, archived: false, run: true })),
+		]
+			.filter((one) => options.chats === undefined || options.chats.includes(one.chat))
 			.sort((a, b) => b.updatedAt - a.updatedAt);
-		for (const meta of metas) {
-			if (found.length >= limit) break;
-			const passages: { entry: number; text: string }[] = [];
-			const title = meta.title.toLowerCase();
-			let cursor: Json | undefined;
-			let read = 0;
-			let all = title;
-			do {
-				const conversation = await this.harness.conversation(meta.id as ConversationId, this.context);
-				if (conversation === undefined) break;
-				const page = await conversation.entries({ order: "descending" }, 200, cursor as never, this.context);
-				for (const entry of page.items) {
-					const text = wordsOf(entry);
-					if (text === "") continue;
-					all += `\n${text.toLowerCase()}`;
-					const lower = text.toLowerCase();
-					if (passages.length < 3 && words.some((word) => lower.includes(word))) passages.push({ entry: entry.id as number, text: passage(text, words) });
-				}
-				read += page.items.length;
-				cursor = (page.next ?? undefined) as Json | undefined;
-			} while (cursor !== undefined && read < PER_CHAT);
-			if (words.every((word) => all.includes(word)))
-				found.push({ chat: meta.id, title: meta.title, updatedAt: meta.updatedAt, space: meta.space ?? null, archived: meta.archived !== undefined, passages });
-		}
-		return found;
+		const byChat = new Map(listed.map((one) => [one.chat, one]));
+		const { found, partial } = await this.recall.search({
+			query,
+			chats: listed.map((one) => one.chat),
+			...(options.kinds === undefined ? {} : { kinds: options.kinds }),
+			...(options.since === undefined ? {} : { since: options.since }),
+			...(options.until === undefined ? {} : { until: options.until }),
+			limit,
+			passages,
+			order: options.order === "best" ? "best" : "newest",
+		});
+		// Each answer says when the index was still being built, since an answer of none then proves nothing.
+		const items = found.map((hit) => ({ ...byChat.get(hit.chat)!, hits: hit.hits, passages: hit.passages, ...(partial ? { partial: true } : {}) }));
+		return JSON.parse(JSON.stringify(items)) as Json;
 	}
 
 	/** Takes a conversation off the list without deleting it: its space no longer uses it, and `restore` brings it back. */
@@ -978,6 +992,7 @@ export class ChatStore {
 
 	async remove(id: number): Promise<void> {
 		await this.stop(id);
+		this.recall?.forget(id);
 		const space = this.metas.find((meta) => meta.id === id)?.space;
 		this.metas = this.metas.filter((meta) => meta.id !== id);
 		// The space goes back to its latest conversation.
@@ -992,9 +1007,6 @@ export class ChatStore {
  */
 export const reservedFree = (kind: string): boolean => /^[a-z][a-z0-9-]*\.[a-zA-Z0-9._-]+$/.test(kind) && !kind.startsWith("pi.") && !kind.startsWith("app.");
 
-/** How many entries of one conversation `search` reads at most. */
-const PER_CHAT = 2_000;
-
 type UsageLike = { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens?: number; reasoning?: number; cost?: { total?: number } };
 const emptyUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, reasoning: 0, cost: 0 });
 const addUp = (sum: ReturnType<typeof emptyUsage>, one: UsageLike) => ({
@@ -1006,25 +1018,6 @@ const addUp = (sum: ReturnType<typeof emptyUsage>, one: UsageLike) => ({
 	reasoning: sum.reasoning + (one.reasoning ?? 0),
 	cost: sum.cost + (one.cost?.total ?? 0),
 });
-
-/** The words of an entry a search reads: the person's message, the agent's text and thinking; not tools' output. */
-function wordsOf(entry: { kind: string; data?: unknown; model?: readonly unknown[] }): string {
-	if (entry.kind === SAID) return (entry.data as Said | undefined)?.text ?? "";
-	const message = entry.model?.[0] as { role?: string; content?: unknown } | undefined;
-	if (message?.role !== "assistant" || !Array.isArray(message.content)) return "";
-	return (message.content as { type: string; text?: string; thinking?: string }[])
-		.flatMap((part) => (part.type === "text" ? [part.text ?? ""] : part.type === "thinking" ? [part.thinking ?? ""] : []))
-		.join("\n");
-}
-
-/** Up to 200 characters of `text` around the first word found. */
-function passage(text: string, words: readonly string[]): string {
-	const lower = text.toLowerCase();
-	const at = Math.min(...words.map((word) => lower.indexOf(word)).filter((index) => index >= 0));
-	const start = Math.max(0, at - 80);
-	const end = Math.min(text.length, start + 200);
-	return `${start > 0 ? "…" : ""}${text.slice(start, end).replace(/\s+/g, " ").trim()}${end < text.length ? "…" : ""}`;
-}
 
 /** A transcript as `reduce` reads a view: its entries, without the places where more could be loaded. */
 function entriesOf(view: TranscriptView): Parameters<typeof reduce>[0] {
