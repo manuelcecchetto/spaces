@@ -71,7 +71,13 @@ export default function (brain) {
   brain.method(
     "hold",
     ({ chat, question }) => {
-      held.add(`${chat}/${question}`);
+      const key = `${chat}/${question}`;
+      if (!waiting.some((one) => one.chat === chat && one.id === question)) throw new Error("That question is no longer waiting.");
+      if (held.has(key)) return null;
+      const timer = timers.get()[key];
+      if (!timer) throw new Error("That question has no timer.");
+      if (!clocks.has(key) || timer.until <= Date.now()) throw new Error("The timer expired before the Mac received Keep waiting.");
+      held.add(key);
       arrange();
       return null;
     },

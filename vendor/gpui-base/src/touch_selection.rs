@@ -70,7 +70,7 @@ impl TouchSelectionSnapshot {
         self
     }
 
-    pub(crate) const fn with_menu_open(mut self, menu_open: bool) -> Self {
+    pub const fn with_menu_open(mut self, menu_open: bool) -> Self {
         self.menu_open = menu_open;
         self
     }

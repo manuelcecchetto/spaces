@@ -306,3 +306,10 @@ Spaces gives scripts pixels in memory and video (`src/media.rs` in the app). Two
 `scope::current_runtime` is exported too, so a host function can tie what it makes to the runtime of the script that
 asked (a player stops when its copy of the app is freed). Drop all three when upstream gpui-shell has binary values
 and a host image source.
+
+
+## Read-only selection menu from the platform (2026-12-03)
+
+`root.rs` `read_only_selection_menu`: the window's read-only selection opens the platform's edit menu (`editable:
+false`) and its magnifier while a handle is dragged, handling Copy and Select All; the root re-renders on touch
+selection changes. `edit_menu.rs` marks a field's menu `editable: true`. Drop with the gpui-ios patch of the same date.

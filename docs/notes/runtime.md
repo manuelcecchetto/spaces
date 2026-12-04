@@ -92,6 +92,14 @@ something; put only a rule that holds every time in `AGENTS.md`.
   trail's earlier pages are safe.
 - A state (`InputState`) made in an event handler is released before a dialog opened there is drawn; make it
   in `init`.
+- A dialog is a script view of its own (`window.open_dialog`), and a promise started in its turn (a click on its
+  button) is owned by it: closing the dialog drops every wait still pending there, with nothing logged. So a button
+  that called `window.close_dialog()` and then awaited (`data.get` then `data.set`) stopped after the close. On the
+  Mac the brain answers fast enough that it seldom showed; on a phone, whose brain is across the network, it always
+  did: Canvas's board delete, Slack's channel delete and a PR merge never happened. The app's `dialogButton` runs its
+  `onClick` from `cx.timer.after(0, …, { owner: null })` (`outlive` in `seed/ui.js`). Evidence: 2026-11-29, a probe
+  in a scratch phone's Canvas wrote "closed" and never "got"; with the close moved last, or `outlive`, the board went.
+  The runtime fix would be to let a dialog's tasks outlive it (or own them by the view that opened it).
 - A publish never blanks the window. `Kernel::mount` loads the new copy and draws it hidden (`invisible()`, which
   takes no pointer) behind the copy the person sees; `main.js` says `host.ready("window")` (`src/ready.rs`) once its
   spaces and chats are in and the trail is restored, waiting for a pause in typing, and `take_over` swaps it in, or

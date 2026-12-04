@@ -42,6 +42,8 @@
 //   local:<key> <value> (lib/brain.js `local.set`)                                        a window's own value changed
 //   link        { url, from } (src/links.rs)                                              a spaces:// link opened from outside, untrusted;
 //                                                                                         main.js routes it with lib/links.js
+//   link        { up: boolean } (the host)                                                the paired link changed; not a URL
+//   mirrored    { commit } (the host)                                                     a quiet publish finished copying to this side
 //   menu        { id } (src/native.rs)                                                    an item added with native.menus/dockMenu `message`
 //   hotkey      { id } (src/native.rs)                                                    a shortcut of native.hotkeys, from any app
 //   tray-menu   { id } (src/tray.rs)                                                      an item of native.trayMenu chosen
@@ -65,6 +67,9 @@ import * as host from "host";
  * computer, so nothing pressed here ever pops up there.
  */
 export const away = () => (typeof host.away === "function" ? host.away() : host.phone() !== null || (host.connection?.() ?? null) !== null);
+
+/** Whether the shown side can reach its brain. Older hosts have no link-state signal. */
+export const linked = () => (typeof host.linked === "function" ? host.linked() : true);
 
 /**
  * Every Spaces this window can show and swap between in place: this computer's own (`kind` "here") and each computer
@@ -91,8 +96,12 @@ export function computers() {
   };
 }
 
+/** This window’s last place, captured before a chat press even if the brain cannot be reached. */
+export let windowHere;
+
 /** @param {string} name @param {any} [value] */
 export function emit(name, value) {
+  if (name === "here") windowHere = value;
   post(name, value ?? null);
   // Where the person is: the brain keeps it, so work started from a space knows the page.
   if (name === "here") call("ui.emit", { name, value: value ?? null });

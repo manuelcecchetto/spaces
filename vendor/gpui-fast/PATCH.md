@@ -138,3 +138,10 @@ and a plain `div` with `on_click`: the row counted 3 presses on the old engine a
 
 Remove it when gpui-fast gives clicks a default of the innermost element, or a script can say an element passes its
 click on.
+
+
+## Platform edit menu and magnifier for read-only text (2026-12-03)
+
+`platform.rs`/`window.rs`: `NativeEditMenu.editable`, `EditMenuAction` (Copy, SelectAll) reported back through
+`take_edit_menu_action`, `show_loupe`/`hide_loupe`, and `native_text_interaction()` (false by default; iOS says true).
+Lets a script-drawn selection use the platform's menu and magnifier. Drop with the gpui-ios patch of the same date.

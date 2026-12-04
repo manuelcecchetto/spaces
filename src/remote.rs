@@ -1,7 +1,7 @@
 //! A phone's connection to the brain of the person's Mac (`brain/src/remote.ts`), over the network.
 //!
 //! The phone was paired once and keeps `<home>/pairing.json`: the Mac's addresses and port, its device id and a
-//! 32-byte key. It connects to the first address that answers, sends its id and a fresh nonce in the clear, and reads
+//! 32-byte key. It connects to the first address that authenticates, sends its id and a fresh nonce in the clear, and reads
 //! the Mac's nonce. Each direction then has its own key (HKDF-SHA256 of the device key, salted with both nonces), and
 //! every message is a frame sealed with ChaCha20-Poly1305: its length, then the ciphertext and tag, with a counter as
 //! nonce. The messages are the brain's JSON lines; `Sealed` and `Opened` turn the connection back into lines, so the
@@ -12,7 +12,8 @@
 
 use std::{
     io::{Read, Write},
-    net::{TcpStream, ToSocketAddrs},
+    net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
+    sync::{Arc, Mutex, mpsc},
     path::Path,
     time::Duration,
 };
@@ -32,6 +33,20 @@ pub struct Pairing {
     /// Links made before it had none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+}
+
+// A delayed address update or revocation must not overwrite a replacement pairing.
+static PAIRING_FILES: Mutex<()> = Mutex::new(());
+
+pub fn set_aside(path: &Path, id: &str) -> bool {
+    let _guard = PAIRING_FILES.lock().unwrap();
+    if !Pairing::read(path).is_ok_and(|pair| pair.id == id) { return false; }
+    if let Err(error) = std::fs::rename(path, path.with_file_name("pairing.forgotten.json")) {
+        eprintln!("could not set aside the forgotten pairing: {error}");
+    }
+    true
 }
 
 impl Pairing {
@@ -43,7 +58,7 @@ impl Pairing {
     /// The pairing in a link the Mac showed as a QR code, or `None` for any other link or one that is not whole.
     pub fn from_link(link: &str) -> Option<Self> {
         let fragment = link.strip_prefix("spaces://pair#")?;
-        let (mut port, mut id, mut key, mut hosts, mut named) = (None, None, None, None, None);
+        let (mut port, mut id, mut key, mut hosts, mut named, mut host) = (None, None, None, None, None, None);
         for field in fragment.split('&') {
             let (name, value) = field.split_once('=')?;
             match name {
@@ -51,6 +66,7 @@ impl Pairing {
                 "i" => id = Some(unescape(value)?),
                 "k" => key = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(value).ok(),
                 "h" => hosts = value.split(',').filter(|host| !host.is_empty()).map(unescape).collect::<Option<Vec<_>>>(),
+                "host" => host = Some(unescape(value)?).filter(|id| !id.is_empty()),
                 "n" => named = unescape(value).map(|name| name.trim().to_owned()).filter(|name| !name.is_empty()),
                 _ => {}
             }
@@ -59,11 +75,16 @@ impl Pairing {
         if key.len() != 32 || id.is_empty() || hosts.is_empty() {
             return None;
         }
-        Some(Self { port, hosts, id, key: base64::engine::general_purpose::STANDARD.encode(key), name: named })
+        Some(Self { port, hosts, id, key: base64::engine::general_purpose::STANDARD.encode(key), name: named, host })
     }
 
     /// Keeps the pairing where `read` finds it, readable by this app alone.
     pub fn write(&self, path: &Path) -> anyhow::Result<()> {
+        let _guard = PAIRING_FILES.lock().unwrap();
+        self.write_locked(path)
+    }
+
+    fn write_locked(&self, path: &Path) -> anyhow::Result<()> {
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)?;
         }
@@ -176,22 +197,30 @@ pub struct Opened {
     at: usize,
 }
 
+impl Opened {
+    fn frame(&mut self, limit: usize) -> std::io::Result<()> {
+        let mut length = [0u8; 4];
+        self.stream.read_exact(&mut length)?;
+        let size = u32::from_be_bytes(length) as usize;
+        if !(16..=limit).contains(&size) { return Err(std::io::Error::other("invalid sealed frame length")); }
+        let mut body = vec![0u8; size];
+        self.stream.read_exact(&mut body)?;
+        let mut plain = open(&self.key, self.counter, body).map_err(std::io::Error::other)?;
+        self.counter += 1;
+        plain.push(b'\n');
+        self.pending = plain;
+        self.at = 0;
+        Ok(())
+    }
+}
+
 impl Read for Opened {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
         if self.at == self.pending.len() {
-            let mut length = [0u8; 4];
-            match self.stream.read_exact(&mut length) {
-                Ok(()) => {}
+            match self.frame(256 * 1024 * 1024) {
                 Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(0),
-                Err(error) => return Err(error),
+                other => other?,
             }
-            let mut body = vec![0u8; u32::from_be_bytes(length) as usize];
-            self.stream.read_exact(&mut body)?;
-            let mut plain = open(&self.key, self.counter, body).map_err(std::io::Error::other)?;
-            self.counter += 1;
-            plain.push(b'\n');
-            self.pending = plain;
-            self.at = 0;
         }
         let n = out.len().min(self.pending.len() - self.at);
         out[..n].copy_from_slice(&self.pending[self.at..self.at + n]);
@@ -200,32 +229,56 @@ impl Read for Opened {
     }
 }
 
-/// Connects to the first of the Mac's addresses that answers, and opens a session with it.
-pub fn connect(pairing: &Pairing) -> anyhow::Result<(Sealed, Opened, Option<TcpStream>)> {
+type Session = (Sealed, Opened, TcpStream);
+
+/// Race sessions, not TCP sockets. A fast answer on yesterday's LAN must not hide a working route.
+pub fn connect(pairing: &Pairing) -> anyhow::Result<Session> {
     let key = base64::engine::general_purpose::STANDARD.decode(&pairing.key).context("the pairing's key")?;
-    let mut tried = Vec::new();
-    let mut addresses = Vec::new();
-    for host in &pairing.hosts {
-        match (host.as_str(), pairing.port).to_socket_addrs() {
-            Ok(found) => addresses.extend(found),
-            Err(error) => tried.push(format!("{host}: {error}")),
+    let (answered, answers) = mpsc::channel();
+    let tried = Arc::new(Mutex::new(std::collections::HashSet::new()));
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let dial = {
+        let (id, host, done) = (pairing.id.clone(), pairing.host.clone(), done.clone());
+        move |address: SocketAddr| {
+            if done.load(std::sync::atomic::Ordering::Relaxed) || !tried.lock().unwrap().insert(address) { return; }
+            let (answered, id, key, host) = (answered.clone(), id.clone(), key.clone(), host.clone());
+            std::thread::spawn(move || {
+                let session = TcpStream::connect_timeout(&address, Duration::from_secs(3)).map_err(anyhow::Error::from)
+                    .and_then(|stream| handshake(stream, &id, &key, host.as_deref()));
+                let _ = answered.send(session);
+            });
+        }
+    };
+    for name in &pairing.hosts {
+        let port = pairing.port;
+        if let Ok(ip) = name.parse::<IpAddr>() {
+            dial(SocketAddr::new(ip, port));
+        } else {
+            let (name, dial) = (name.clone(), dial.clone());
+            std::thread::spawn(move || {
+                if let Ok(addresses) = (name.as_str(), port).to_socket_addrs() {
+                    for address in addresses { dial(address); }
+                }
+            });
         }
     }
-    // Every address at once, and the first that answers is the Mac. One after another, each that does not answer (the
-    // home network's address, away from home) held the next back for its whole timeout: seconds on every launch.
-    let (answered, answers) = std::sync::mpsc::channel();
-    for address in addresses {
-        let answered = answered.clone();
-        std::thread::spawn(move || drop(answered.send((address, TcpStream::connect_timeout(&address, Duration::from_secs(3))))));
-    }
-    drop(answered);
-    for (address, answer) in answers {
+    drop(dial);
+    let result = first_session(answers);
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    result
+}
+
+/// Even an explicit refusal is weaker evidence than a working authenticated route.
+fn first_session<T>(answers: impl IntoIterator<Item = anyhow::Result<T>>) -> anyhow::Result<T> {
+    let mut last = anyhow!("no address answered");
+    let mut refused = false;
+    for answer in answers {
         match answer {
-            Ok(stream) => return handshake(stream, &pairing.id, &key),
-            Err(error) => tried.push(format!("{address}: {error}")),
+            Ok(session) => return Ok(session),
+            Err(error) => { refused |= error.is::<Forgotten>(); last = error; }
         }
     }
-    bail!("the Mac did not answer ({})", tried.join("; "))
+    if refused { Err(Forgotten.into()) } else { Err(last.context("the Mac did not answer")) }
 }
 
 /// Asks the system to probe an idle connection: after 20 s of silence, every 10 s, giving up after 4 unanswered.
@@ -251,13 +304,9 @@ fn keep_alive(stream: &TcpStream) {
     set(libc::IPPROTO_TCP, libc::TCP_KEEPCNT, 4);
 }
 
-/// Ends a connection to a paired computer, if there is one (`Brain::drop_link` keeps each brain's own): the device was
-/// paired anew, and reaches the computer of that pairing at once rather than when this connection happens to end
-/// (`brain.rs` connects again, reading the pairing anew).
-pub fn hang_up(link: &std::sync::Mutex<Option<TcpStream>>) {
-    if let Some(stream) = link.lock().unwrap().take() {
-        let _ = stream.shutdown(std::net::Shutdown::Both);
-    }
+/// Wakes both halves, including a writer stalled on a full socket buffer.
+pub fn hang_up(socket: &TcpStream) {
+    let _ = socket.shutdown(std::net::Shutdown::Both);
 }
 
 /// The Mac said where it is now (`{ hosts, port }`, sealed, at each connection: `serveConnection` in
@@ -274,13 +323,14 @@ pub fn moved(path: &Path, id: &str, message: &serde_json::Value) {
     if hosts.is_empty() {
         return;
     }
+    let _guard = PAIRING_FILES.lock().unwrap();
     let Ok(mut pairing) = Pairing::read(path) else { return };
     if pairing.id != id || (pairing.hosts == hosts && pairing.port == port) {
         return;
     }
     pairing.hosts = hosts;
     pairing.port = port;
-    match pairing.write(path) {
+    match pairing.write_locked(path) {
         Ok(()) => crate::log::step("the Mac's addresses changed; the pairing follows them"),
         Err(error) => eprintln!("could not keep the Mac's new addresses: {error:#}"),
     }
@@ -298,23 +348,12 @@ impl std::fmt::Display for Forgotten {
 
 impl std::error::Error for Forgotten {}
 
-fn handshake(mut stream: TcpStream, id: &str, key: &[u8]) -> anyhow::Result<(Sealed, Opened, Option<TcpStream>)> {
-    stream.set_nodelay(true)?;
-    // A connection that died with no word (the Mac slept, the phone left the network) is found by TCP keepalive
-    // within about a minute, instead of a read that waits for ever and a window that stands still.
-    keep_alive(&stream);
-    let mut mine = [0u8; 16];
-    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut mine).map_err(|_| anyhow!("no randomness"))?;
-    let b64 = base64::engine::general_purpose::STANDARD;
-    let hello = serde_json::json!({ "v": 1, "id": id, "nonce": b64.encode(mine) });
-    stream.write_all(format!("{hello}\n").as_bytes())?;
-    // The Mac's answer, a line in the clear; a Mac that does not know this phone closes the connection instead.
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+fn server_nonce(reader: &mut impl Read, host: Option<&str>) -> anyhow::Result<Vec<u8>> {
     let mut line = Vec::new();
     let mut byte = [0u8; 1];
     loop {
-        if stream.read(&mut byte)? == 0 {
-            return Err(Forgotten.into());
+        if reader.read(&mut byte)? == 0 {
+            bail!("connection ended before the hello");
         }
         if byte[0] == b'\n' {
             break;
@@ -324,21 +363,48 @@ fn handshake(mut stream: TcpStream, id: &str, key: &[u8]) -> anyhow::Result<(Sea
             bail!("the Mac's answer is too long");
         }
     }
-    stream.set_read_timeout(None)?;
     let answer: serde_json::Value = serde_json::from_slice(&line)?;
-    let theirs = b64.decode(answer["nonce"].as_str().unwrap_or_default())?;
+    if answer["refused"] == "unknown-device" {
+        if let Some(from) = answer["host"].as_str().filter(|id| !id.is_empty())
+            && host.is_none_or(|expected| expected == from) {
+            return Err(Forgotten.into());
+        }
+        bail!("another computer answered");
+    }
+    let theirs = base64::engine::general_purpose::STANDARD.decode(answer["nonce"].as_str().unwrap_or_default())?;
     if theirs.len() != 16 {
         bail!("the Mac's nonce is not 16 bytes");
     }
+    Ok(theirs)
+}
+
+fn handshake(mut stream: TcpStream, id: &str, key: &[u8], host: Option<&str>) -> anyhow::Result<Session> {
+    stream.set_nodelay(true)?;
+    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+    // A connection that died with no word (the Mac slept, the phone left the network) is found by TCP keepalive
+    // within about a minute, instead of a read that waits for ever and a window that stands still.
+    keep_alive(&stream);
+    let mut mine = [0u8; 16];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut mine).map_err(|_| anyhow!("no randomness"))?;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let hello = serde_json::json!({ "v": 1, "id": id, "nonce": b64.encode(mine) });
+    stream.write_all(format!("{hello}\n").as_bytes())?;
+    // A plaintext nonce or explicit refusal. An interrupted or older handshake may simply end.
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let theirs = server_nonce(&mut stream, host)?;
     let up = derive(key, &mine, &theirs, b"spaces c2s");
     let down = derive(key, &mine, &theirs, b"spaces s2c");
     let reader = stream.try_clone()?;
-    let link = stream.try_clone().ok();
-    Ok((
-        Sealed { stream, key: sealing_key(&up), counter: 0, line: Vec::new() },
-        Opened { stream: reader, key: sealing_key(&down), counter: 0, pending: Vec::new(), at: 0 },
-        link,
-    ))
+    let link = stream.try_clone()?;
+    let mut sealed = Sealed { stream, key: sealing_key(&up), counter: 0, line: Vec::new() };
+    let mut opened = Opened { stream: reader, key: sealing_key(&down), counter: 0, pending: Vec::new(), at: 0 };
+    // New Macs volunteer their addresses; an older one speaks only when asked. In either case verify a
+    // sealed frame before choosing the winner. Leave it for read_replies (it may be an address change).
+    sealed.write_all(b"{\"id\":0,\"method\":\"remote.me\",\"params\":{}}\n")?;
+    sealed.flush()?;
+    opened.frame(128 * 1024)?;
+    opened.stream.set_read_timeout(None)?;
+    Ok((sealed, opened, link))
 }
 
 #[cfg(test)]
@@ -372,6 +438,69 @@ mod tests {
     }
 
     #[test]
+    fn paired_host_survives_the_link_and_storage() {
+        let p = Pairing::from_link(&format!("{SHOWN}&host=studio")).unwrap();
+        let stored = serde_json::to_value(p).unwrap();
+        assert_eq!(stored["host"], "studio");
+    }
+
+    #[test]
+    fn interrupted_hello_and_other_hosts_are_not_revocation() {
+        let refused = b"{\"refused\":\"unknown-device\",\"host\":\"studio\"}\n";
+        let forgotten = |bytes: &[u8], host| server_nonce(&mut &bytes[..], host).unwrap_err().is::<Forgotten>();
+        assert!(!forgotten(b"", None));
+        assert!(!forgotten(b"{", Some("studio")));
+        assert!(!forgotten(refused, Some("another")));
+        assert!(forgotten(refused, None));
+        assert!(forgotten(refused, Some("studio")));
+        assert!(!forgotten(b"{\"refused\":\"unknown-device\"}\n", None));
+    }
+
+    #[test]
+    fn a_working_route_wins_after_a_failed_handshake_or_refusal() {
+        assert_eq!(first_session([Err(anyhow!("bad nonce")), Err(Forgotten.into()), Ok(3)]).unwrap(), 3);
+        assert!(first_session::<()>([Err(Forgotten.into()), Err(anyhow!("no route"))]).unwrap_err().is::<Forgotten>());
+        assert!(!first_session::<()>([Err(anyhow!("EOF"))]).unwrap_err().is::<Forgotten>());
+    }
+
+    #[test]
+    fn a_working_session_keeps_its_first_sealed_message_and_counters() {
+        use std::{io::{BufRead, BufReader}, net::TcpListener};
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut pairing = Pairing::from_link(SHOWN).unwrap();
+        pairing.hosts = vec![addr.ip().to_string()];
+        pairing.port = addr.port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let hello: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let b64 = base64::engine::general_purpose::STANDARD;
+            let client = b64.decode(hello["nonce"].as_str().unwrap()).unwrap();
+            let nonce = [2; 16];
+            writeln!(stream, "{}", serde_json::json!({"nonce": b64.encode(nonce)})).unwrap();
+            let up = sealing_key(&derive(&[0xfb; 32], &client, &nonce, b"spaces c2s"));
+            let down = sealing_key(&derive(&[0xfb; 32], &client, &nonce, b"spaces s2c"));
+            let mut len = [0; 4];
+            reader.read_exact(&mut len).unwrap();
+            let mut frame = vec![0; u32::from_be_bytes(len) as usize];
+            reader.read_exact(&mut frame).unwrap();
+            let probe: serde_json::Value = serde_json::from_slice(&open(&up, 0, frame).unwrap()).unwrap();
+            assert_eq!(probe["method"], "remote.me");
+            for (counter, data) in [(0, b"first".as_slice()), (1, b"second".as_slice())] {
+                stream.write_all(&seal(&down, counter, data)).unwrap();
+            }
+        });
+        let (_, reader, _) = connect(&pairing).unwrap();
+        let lines: Vec<_> = BufReader::new(reader).lines().collect::<Result<_, _>>().unwrap();
+        assert_eq!(lines, ["first", "second"]);
+        server.join().unwrap();
+    }
+
+    #[test]
     fn any_other_link_pairs_nothing() {
         let without = |field: &str| {
             let (head, fragment) = SHOWN.split_once('#').unwrap();
@@ -398,12 +527,10 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let phone = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (mut mac, _) = listener.accept().unwrap();
-        let link = std::sync::Mutex::new(Some(phone));
-        hang_up(&link);
+        hang_up(&phone);
         mac.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         assert_eq!(mac.read(&mut [0u8; 1]).unwrap(), 0, "the Mac sees the phone leave");
-        assert!(link.lock().unwrap().is_none());
-        hang_up(&link);
+        hang_up(&phone);
     }
 
     #[test]

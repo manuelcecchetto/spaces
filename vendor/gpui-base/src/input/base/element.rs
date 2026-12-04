@@ -630,7 +630,7 @@ use super::MASK_CHAR;
 /// The masked string consists of `MASK_CHAR` repeated once per character in the original text.
 /// Since `MASK_CHAR` may be multi-byte in UTF-8, the byte offset in the masked string is
 /// `char_index * MASK_CHAR.len_utf8()`.
-fn masked_display_offset(text: &Rope, original_offset: usize) -> usize {
+pub(super) fn masked_display_offset(text: &Rope, original_offset: usize) -> usize {
     text.offset_to_char_index(original_offset) * MASK_CHAR.len_utf8()
 }
 
@@ -1099,6 +1099,21 @@ impl<M: InputModeKind> TextElement<M> {
         }
         builder.close();
         builder.build().ok()
+    }
+
+    /// The boxes a selected range covers, one per visual line, in window coordinates: what a platform's own
+    /// selection (iOS's) highlights and puts its handles on.
+    pub(super) fn range_rects(
+        range: Range<usize>,
+        last_layout: &LastLayout,
+        bounds: Bounds<Pixels>,
+    ) -> Vec<Bounds<Pixels>> {
+        let origin = bounds.origin + point(last_layout.line_number_width, px(0.));
+        Self::layout_range_corners(&range, last_layout)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|corners| Bounds::from_corners(origin + corners.top_left, origin + corners.bottom_right))
+            .collect()
     }
 
     /// Project a buffer range through the visible (non-folded) shaped lines.
@@ -3942,7 +3957,9 @@ impl<M: InputModeKind> Element for TextElement<M> {
             }
 
             for path in prepaint.selection_paths.drain(..) {
-                window.paint_path(path, editor_style.selection);
+                if !(focused && window.native_text_interaction()) {
+                    window.paint_path(path, editor_style.selection);
+                }
             }
 
             // Paint hover highlight
@@ -4031,8 +4048,10 @@ impl<M: InputModeKind> Element for TextElement<M> {
             placeholder.paint(window, cx);
         }
 
-        // Paint blinking cursors (shared blink state for all carets)
-        if focused && show_cursor {
+        // Paint blinking cursors (shared blink state for all carets). Where the platform runs the focused field's
+        // caret and selection itself (iOS's `UITextInteraction`), it draws them: drawing them here too doubles them.
+        let native = focused && window.native_text_interaction();
+        if focused && show_cursor && !native {
             for cursor_info in prepaint.cursor_infos_with_scroll() {
                 window.paint_quad(fill(
                     snap_caret_to_device_pixels(cursor_info.bounds, window.scale_factor()),

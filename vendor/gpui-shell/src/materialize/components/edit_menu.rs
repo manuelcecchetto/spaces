@@ -61,7 +61,7 @@ impl<M: InputModeKind> RenderOnce for EditMenu<M> {
         let around = snapshot.bounds().unwrap_or(snapshot.start());
         // Where the platform has its own edit menu (iOS), it is the one shown: the system's look, its Paste reading
         // the clipboard without asking, pictures included. Only elsewhere is the menu drawn here.
-        if window.show_edit_menu(owner, NativeEditMenu { around, selected }) {
+        if window.show_edit_menu(owner, NativeEditMenu { around, selected, editable: true }) {
             return div().into_any_element();
         }
 

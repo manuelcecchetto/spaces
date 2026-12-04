@@ -34,6 +34,9 @@ pub struct Side {
     /// `HERE`, or the name of the paired home's folder.
     pub id: String,
     pub home: PathBuf,
+    // Local writes may finish after Forget. A different computer must never open their destination.
+    pub data: PathBuf,
+    pub device: Option<String>,
     /// This computer's own Spaces, not a paired one's.
     pub here: bool,
     pub brain: Arc<Brain>,
@@ -44,8 +47,16 @@ pub struct Side {
 
 impl Side {
     fn new(id: String, home: PathBuf, here: bool) -> Arc<Self> {
+        let pairing = (!here).then(|| Pairing::read(&home.join("pairing.json")).ok()).flatten();
+        let data = pairing.as_ref().map_or_else(|| home.join("data"), |p| data_home(&home, p));
+        let device = pairing.map(|p| p.id);
         let brain = if here { Brain::own(&home) } else { Brain::paired(home.join("pairing.json")) };
-        Arc::new(Self { id, home, here, brain, bus: Arc::default(), live: Mutex::new(None) })
+        let bus = Arc::<Bus>::default();
+        if !here {
+            let events = bus.clone();
+            brain.on_link(Box::new(move |up| events.post("link".into(), serde_json::json!({"up":up}))));
+        }
+        Arc::new(Self { id, home, data, device, here, brain, bus, live: Mutex::new(None) })
     }
 
     /// The copy of its app to load, when there is one: a paired side's is mirrored into its home.
@@ -53,13 +64,12 @@ impl Side {
         if self.here {
             return self.live.lock().unwrap().clone();
         }
-        let copy = self.home.join("live");
-        copy.join("main.js").is_file().then_some(copy)
+        crate::mirror::current(&self.home)
     }
 
     /// Where its app's files are read from, loaded or not.
     pub fn files(&self) -> PathBuf {
-        if self.here { self.live.lock().unwrap().clone().unwrap_or_else(|| self.home.join("live")) } else { self.home.join("live") }
+        self.live().unwrap_or_else(|| self.home.join(if self.here { "live" } else { "mirror/unavailable" }))
     }
 
     pub fn set_live(&self, live: PathBuf) {
@@ -84,7 +94,7 @@ impl Side {
     }
 
     pub fn shown(&self) -> bool {
-        SHOWN.lock().unwrap().as_ref().is_some_and(|shown| shown.id == self.id)
+        SHOWN.lock().unwrap().as_ref().is_some_and(|shown| std::ptr::eq(shown.as_ref(), self))
     }
 }
 
@@ -133,6 +143,22 @@ fn paired_home(n: usize) -> PathBuf {
 
 /// The most computers a device is paired with: the folders are looked for by number.
 const MOST: usize = 32;
+
+/// Pairing fields are opaque strings, not local file names.
+fn data_home(home: &Path, pairing: &Pairing) -> PathBuf {
+    let key = pairing.host.as_ref().unwrap_or(&pairing.id);
+    let digest = ring::digest::digest(&ring::digest::SHA256, key.as_bytes());
+    let name: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    home.join("device-data").join(name)
+}
+
+fn move_data(from: &Path, to: &Path) -> std::io::Result<()> {
+    if from != to && from.is_dir() && !to.exists() {
+        std::fs::create_dir_all(to.parent().unwrap())?;
+        std::fs::rename(from, to)?;
+    }
+    Ok(())
+}
 
 /// Whether a home holds a pairing, the link the installer was given for one (`pairing.link`, read at start), or the
 /// pairing that computer forgot (it asks for a new one).
@@ -214,6 +240,9 @@ pub fn open() -> anyhow::Result<Arc<Side>> {
             eprintln!("Spaces is already open on {}: that computer is left out here", home.display());
             continue;
         }
+        // Upgrade the local store only for a pairing already kept here, never for a new occupant.
+        if let Some(pairing) = known(&home) { move_data(&home.join("data"), &data_home(&home, &pairing))?; }
+        crate::mirror::discard_stages(&home);
         sides.push(Side::new(id_of(&home), home, false));
     }
     // A phone's first side with no pairing is only shown while it is the only one.
@@ -256,9 +285,13 @@ pub fn show(side: &Arc<Side>) {
     });
 }
 
-/// Whether two pairings are of the same computer: they share an address, or the device id that computer gave.
+/// Addresses are routes, not identities. Only a legacy saved pairing needs the address fallback.
 fn same_computer(a: &Pairing, b: &Pairing) -> bool {
-    a.id == b.id || (a.port == b.port && a.hosts.iter().any(|host| b.hosts.contains(host)))
+    match (&a.host, &b.host) {
+        (Some(a), Some(b)) => a == b,
+        (Some(_), None) => a.id == b.id,
+        (None, _) => a.id == b.id || (a.port == b.port && a.hosts.iter().any(|host| b.hosts.contains(host))),
+    }
 }
 
 /// Keeps a pairing: one of a computer already known replaces that side's, any other gets a side of its own (a phone's
@@ -266,61 +299,68 @@ fn same_computer(a: &Pairing, b: &Pairing) -> bool {
 pub fn add(pairing: &Pairing) -> anyhow::Result<(Arc<Side>, bool)> {
     let sides = all();
     let paired: Vec<&Arc<Side>> = sides.iter().filter(|side| !side.here).collect();
-    let found = paired
-        .iter()
-        .find(|side| known(&side.home).is_some_and(|known| same_computer(&known, pairing)))
+    let found = paired.iter()
+        .find(|side| pairing.host.is_some() && known(&side.home).is_some_and(|old| old.host == pairing.host))
+        .or_else(|| paired.iter().find(|side| known(&side.home).is_some_and(|known| same_computer(&known, pairing))))
         .or_else(|| paired.iter().find(|side| !has_pairing(&side.home)))
         .map(|side| (*side).clone());
-    let (side, new) = match found {
-        Some(side) => (side, false),
-        None => {
-            let home = (1..=MOST).map(paired_home).find(|home| !sides.iter().any(|side| side.home == *home)).ok_or_else(|| anyhow::anyhow!("too many paired computers"))?;
-            // What a computer forgotten earlier left there is not this one's.
-            clear(&home);
-            anyhow::ensure!(!crate::DESKTOP || hold(&home), "Spaces is already open on {}", home.display());
-            pairing.write(&home.join("pairing.json"))?;
-            let side = Side::new(id_of(&home), home, false);
-            SIDES.lock().unwrap().push(side.clone());
-            return Ok((side, true));
-        }
+    if let Some(side) = &found && !side.brain.closed() && !side.brain.forgotten()
+        && Pairing::read(&side.pairing()).is_ok_and(|old| old.id == pairing.id && old.key == pairing.key) {
+        return Ok((side.clone(), false));
+    }
+    let home = if let Some(side) = &found {
+        side.home.clone()
+    } else {
+        let home = (1..=MOST).map(paired_home).find(|home| !sides.iter().any(|side| side.home == *home))
+            .ok_or_else(|| anyhow::anyhow!("too many paired computers"))?;
+        anyhow::ensure!(!crate::DESKTOP || hold(&home), "Spaces is already open on {}", home.display());
+        clear(&home)?;
+        home
     };
-    pairing.write(&side.pairing())?;
-    let _ = std::fs::remove_file(side.home.join("pairing.forgotten.json"));
-    let _ = std::fs::remove_file(side.home.join("pairing.link"));
-    // It reaches the computer of the new pairing at once rather than when its connection happens to end.
-    side.brain.drop_link();
-    Ok((side, new))
+    // No old waiter, writer, or notification cursor may follow the replacement credential.
+    if let Some(old) = &found {
+        retire(old);
+        if !has_pairing(&home) { clear(&home)?; }
+        else if let Some(prior) = known(&home) { move_data(&data_home(&home, &prior), &data_home(&home, pairing))?; }
+    }
+    pairing.write(&home.join("pairing.json"))?;
+    let _ = std::fs::remove_file(home.join("pairing.forgotten.json"));
+    let _ = std::fs::remove_file(home.join("pairing.link"));
+    let side = Side::new(id_of(&home), home, false);
+    let mut list = SIDES.lock().unwrap();
+    if let Some(slot) = list.iter_mut().find(|one| one.id == side.id) { *slot = side.clone(); }
+    else { list.push(side.clone()); }
+    Ok((side, true))
 }
 
 /// Takes out of a paired home what was a computer's: its pairing, the copy of its app and uploads, what its app
 /// stored. A phone's first home is the app's own, with its log, so the folder itself stays.
-fn clear(home: &Path) {
+fn clear(home: &Path) -> std::io::Result<()> {
     for file in PAIRING_FILES.iter().chain([&ASIDE, &".mirror.json"]) {
-        let _ = std::fs::remove_file(home.join(file));
+        if let Err(e) = std::fs::remove_file(home.join(file)) && e.kind() != std::io::ErrorKind::NotFound { return Err(e); }
     }
-    for folder in ["live", "uploads", "data", "opened"] {
-        let _ = std::fs::remove_dir_all(home.join(folder));
+    for folder in ["live", "uploads", "data", "device-data", "opened", "mirror"] {
+        if let Err(e) = std::fs::remove_dir_all(home.join(folder)) && e.kind() != std::io::ErrorKind::NotFound { return Err(e); }
     }
+    Ok(())
 }
 
-/// Forgets a paired computer: its connection ends, and what was kept of it goes. A phone keeps its last side, without
-/// a pairing, to say how to pair. Whether the side is gone from the list.
-pub fn forget(side: &Arc<Side>) -> bool {
-    if side.here {
-        return false;
-    }
-    let last = !crate::DESKTOP && all().len() == 1;
-    if last {
-        clear(&side.home);
-        side.brain.drop_link();
-        return false;
-    }
-    side.brain.close();
-    SIDES.lock().unwrap().retain(|one| one.id != side.id);
+fn retire(side: &Side) {
+    crate::mirror::retire(&side.brain);
     POLICIES.with_borrow_mut(|policies| policies.remove(&side.id));
-    // The folder stays, held by this program until it ends, for the next computer paired.
-    clear(&side.home);
-    true
+}
+
+/// Even the last slot is retired. Its unpaired replacement owns none of its in-memory state.
+pub fn forget(side: &Arc<Side>) -> anyhow::Result<()> {
+    if side.here { return Ok(()); }
+    retire(side);
+    clear(&side.home)?;
+    let mut list = SIDES.lock().unwrap();
+    list.retain(|one| !Arc::ptr_eq(one, side));
+    if list.is_empty() {
+        list.push(Side::new(side.id.clone(), side.home.clone(), false));
+    }
+    Ok(())
 }
 
 thread_local! {
@@ -334,7 +374,7 @@ fn policy(side: &Arc<Side>) -> Rc<Policy> {
         policies
             .entry(side.id.clone())
             .or_insert_with(|| {
-                let mut policy = Policy::new().with_storage_path(side.home.join("data").join("store.json")).with_asset_prefix(prefix(&side.id));
+                let mut policy = Policy::new().with_storage_path(side.data.join("store.json")).with_asset_prefix(prefix(&side.id));
                 let modules = [
                     crate::module::module(Some(side.brain.clone())),
                     crate::theme::module(Some(side.clone())),
@@ -404,7 +444,7 @@ mod tests {
     use super::*;
 
     fn pairing(id: &str, hosts: &[&str], port: u16) -> Pairing {
-        Pairing { port, hosts: hosts.iter().map(|host| (*host).to_owned()).collect(), id: id.to_owned(), key: String::new(), name: None }
+        Pairing { port, hosts: hosts.iter().map(|host| (*host).to_owned()).collect(), id: id.to_owned(), key: String::new(), name: None, host: None }
     }
 
     #[test]
@@ -414,6 +454,55 @@ mod tests {
         assert!(same_computer(&kept, &pairing("a", &["10.9.9.9"], 47823)), "the same device id");
         assert!(!same_computer(&kept, &pairing("b", &["10.0.0.3"], 47823)), "another computer");
         assert!(!same_computer(&kept, &pairing("b", &["10.0.0.2"], 47900)), "another Spaces on the same computer");
+    }
+
+    #[test]
+    fn host_identity_wins_over_the_route() {
+        let mut a = pairing("device-a", &["studio.local"], 10);
+        a.host = Some("host-a".into());
+        let mut b = pairing("device-b", &["studio.local"], 10);
+        b.host = Some("host-b".into());
+        assert!(!same_computer(&a, &b));
+        b.host = None;
+        assert!(!same_computer(&a, &b));
+        b.host.clone_from(&a.host);
+        b.hosts.clear();
+        assert!(same_computer(&a, &b));
+    }
+
+    #[test]
+    fn a_reused_slot_cannot_read_a_late_local_write_of_another_computer() {
+        let home = Path::new("slot");
+        let mut a = pairing("device-a", &[], 10);
+        let mut b = pairing("device-b", &[], 10);
+        a.host = Some("first".into());
+        b.host = Some("second".into());
+        assert_ne!(data_home(home,&a),data_home(home,&b));
+        b.host = a.host.clone();
+        assert_eq!(data_home(home,&a),data_home(home,&b));
+    }
+
+    #[test]
+    fn forgetting_the_only_side_retires_its_queue_bus_and_policy() {
+        let home = std::env::temp_dir().join(format!("spaces-forget-side-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let side = Side::new(id_of(&home),home.clone(),false); // no pairing; no socket can be opened
+        SIDES.lock().unwrap().push(side.clone());
+        let old = Rc::new(Policy::new());
+        POLICIES.with_borrow_mut(|policies| policies.insert(side.id.clone(), old.clone()));
+        std::fs::create_dir_all(home.join("data")).unwrap();
+        std::fs::write(home.join("data/store.json"), "old choices").unwrap();
+        let queued = side.brain.call("data.add", serde_json::Value::Null);
+        forget(&side).unwrap();
+        let replacement = get(&side.id).unwrap();
+        assert!(side.brain.closed() && pollster::block_on(queued).is_err());
+        assert!(!Arc::ptr_eq(&side.brain, &replacement.brain));
+        assert!(!Arc::ptr_eq(&side.bus, &replacement.bus));
+        assert!(POLICIES.with_borrow(|p| !p.contains_key(&side.id)));
+        assert!(!home.join("data/store.json").exists());
+        retire(&replacement);
+        SIDES.lock().unwrap().retain(|s| !Arc::ptr_eq(s,&replacement));
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

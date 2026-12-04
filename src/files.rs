@@ -38,16 +38,17 @@ pub fn pasted(item: &ClipboardItem) -> Option<(Vec<PathBuf>, Option<PathBuf>)> {
 /// window attached the picture in the Mac's window and every other client's too. Its own brain reads the files where
 /// they are; the brain of another computer (this desktop is its window) cannot, since the paths are this computer's,
 /// so they are sent with their bytes and kept there as a phone's photos are (`files.receive`).
-pub async fn hand_over(brain: &Brain, paths: &[PathBuf]) {
+pub async fn hand_over(side: &crate::sides::Side, paths: &[PathBuf]) {
     // Keeping takes a moment (a copy, a tile, and for another computer the bytes over the connection): the window
     // is told at once how many files are coming, so the field shows a tile for each while it waits, and when it ends.
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    crate::bus::post("drop-started".into(), json!({ "id": id, "count": paths.len() }));
-    if let Some(kept) = hand(brain, paths, &crate::bus::shown()).await {
-        crate::bus::post("drop".into(), kept);
+    side.bus.post("drop-started".into(), json!({ "id": id, "count": paths.len() }));
+    if let Some(kept) = hand(&side.brain, paths, &side.bus).await {
+        if side.shown() { side.bus.post("drop".into(), kept); }
+        else { crate::bus::post("action-error".into(), json!({"text":"Attachment cancelled because you switched computers."})); }
     }
-    crate::bus::post("drop-ended".into(), json!({ "id": id }));
+    side.bus.post("drop-ended".into(), json!({ "id": id }));
 }
 
 /// Hands files pasted or dropped on the menu bar's panel (`tray.rs`) to its notch, which is `place` "tray" on the bus of

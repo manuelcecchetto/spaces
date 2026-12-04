@@ -23,8 +23,8 @@ import { KINDS, type Kind, Recall } from "./recall.ts";
 import { forModel, upload as uploaded } from "./files.ts";
 import { runCommand, settleCommands, stopAll, stopCommand, type CommandsHost } from "./commands.ts";
 import { cut } from "./chat.ts";
-import { type AgentChoice, asChange, attachedNote, ChatStore, type Picked, type SendMode } from "./chats.ts";
-import { aboutData, addData, dataKey, deleteData, describeKeys, getData, loadData, setData } from "./data.ts";
+import { type AgentChoice, asChange, attachedNote, ChatOperations, ChatStore, type Picked, type SendMode } from "./chats.ts";
+import { aboutData, addData, dataKey, deleteData, describeKeys, editData, edits, getData, loadData, setData } from "./data.ts";
 import { choose, keep, pick, picked, receive, UPLOADS, upload } from "./files.ts";
 import { APP, CONFIG, type Config, HOME, LIVE, readConfig, SETTINGS_KEPT, SOCKET, STORAGE, writeConfig } from "./home.ts";
 import { modelName } from "./model-name.ts";
@@ -623,9 +623,10 @@ handle(
 	async (params) => (await chats.output(chatId(params), string(params, "call"))) as unknown as Json,
 	"A tool call of a conversation whole: { chat, call } (the call's id, a step's id without \"call:\") gives { input, output }, or null.",
 );
+const chatOps = new ChatOperations();
 handle(
 	"chat.send",
-	(params) =>
+	(params) => chatOps.run(typeof params.chat === "number" ? params.chat : undefined, "send", params.op, () =>
 		chats.send(
 			typeof params.chat === "number" ? params.chat : undefined,
 			string(params, "text"),
@@ -635,9 +636,22 @@ handle(
 			pickOf(params),
 			typeof params.reference === "string" ? params.reference : undefined,
 			sendMode(params),
-		),
-	"Sends a message: { text, chat? | space?, files?, shown?, model?, thinkingLevel?, reference?, whenBusy?: \"steer\" (default) | \"followUp\" | \"reject\", whenIdle?: \"reject\", onAbort?: \"keep\" } gives the chat's id.",
+			placeOf(params.here),
+		)),
+	"Sends a message: { text, chat? | space?, files?, shown?, model?, thinkingLevel?, reference?, op?, here?, whenBusy?: \"steer\" (default) | \"followUp\" | \"reject\", whenIdle?: \"reject\", onAbort?: \"keep\" } gives the chat's id.",
 );
+/** Snapshot taken when Send was pressed. Only the location fields of a window, never its claimed identity. */
+function placeOf(raw: Json | undefined) {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	return {
+		space: typeof raw.space === "string" ? raw.space : null,
+		chat: typeof raw.chat === "number" ? raw.chat : null,
+		trail: Array.isArray(raw.trail) ? raw.trail.flatMap(step => {
+			if (!step || typeof step !== "object" || Array.isArray(step)) return [];
+			return [{ ...(step.home === true ? { home: true } : {}), ...Object.fromEntries(["space", "page", "id", "title"].flatMap(k => typeof step[k] === "string" ? [[k, step[k]]] : [])) }];
+		}) : [],
+	};
+}
 /** How a message meets work under way (`SendMode` in chats.ts); anything else is refused, not ignored. */
 function sendMode(params: Record<string, Json>): SendMode {
 	const pickOne = <T extends string>(name: string, allowed: readonly T[]): T | undefined => {
@@ -660,7 +674,7 @@ handle("files.pick", async (params) =>
 );
 handle("files.keep", async (params) => (await keep(paths(params))) as unknown as Json, "Keeps a copy of files of this computer as uploads: { paths } gives [{ src, name, path, image, tile }].");
 // Files a phone sent with their bytes, its photos: it has no path the Mac can read.
-handle("files.receive", async (params) => {
+handle("files.receive", (params) => chatOps.run(undefined, "files.receive", params.op, async () => {
 	const files = Array.isArray(params.files) ? params.files : [];
 	const sent = files.flatMap((file) =>
 		file !== null && typeof file === "object" && !Array.isArray(file) && typeof file.name === "string" && typeof file.data === "string"
@@ -668,7 +682,7 @@ handle("files.receive", async (params) => {
 			: [],
 	);
 	return (await receive(sent)) as unknown as Json;
-}, "Keeps files sent with their bytes, as a phone's photos are: { files: [{ name, data (base64) }] } gives the uploads.");
+}, { retryFailure: true }), "Keeps files sent with their bytes, as a phone's photos are: { op?, files: [{ name, data (base64) }] } gives the uploads.");
 // A kept file opened in the Mac's app for it, as a picture in the chat is when clicked. Only the uploads.
 handle("files.show", (params) => {
 	const file = upload(string(params, "src"));
@@ -694,12 +708,12 @@ handle("host.dropped", async (params) => {
 	if (files.length > 0) emitUi("drop", files as unknown as Json);
 	return null;
 });
-handle("chat.answer", (params) => {
+handle("chat.answer", (params) => chatOps.run(chatId(params), "answer", params.op, () => {
 	chats.answer(chatId(params), string(params, "question"), string(params, "text"));
 	return null;
-}, "Answers the question a conversation waits on (ask_question): { chat, question (its id, from the questions topic), text }. Refused when that question no longer waits.");
+}), "Answers the question a conversation waits on (ask_question): { chat, question (its id, from the questions topic), text, op? }. Refused when that question no longer waits.");
 // What still waited to steer the work comes back, for the field it was sent from.
-handle("chat.stop", async (params) => (await chats.stop(chatId(params))) as unknown as Json, "Stops a conversation's work, and withdraws a question it waits on: { chat } gives { text, files }, what was sent to steer it and not yet read, to put back in the field.");
+handle("chat.stop", (params) => chatOps.run(chatId(params), "stop", params.op, async () => (await chats.stop(chatId(params), params.run === undefined ? undefined : string(params, "run"))) as unknown as Json), "Stops a conversation's work, and withdraws a question it waits on: { chat, run?, op? } gives { text, files }, what was sent to steer it and not yet read, to put back in the field.");
 handle("chat.use", (params) =>
 	chats.use(string(params, "space"), typeof params.chat === "number" ? params.chat : null).then(() => null), "Which conversation a space uses (the notch's History and New chat): { space, chat }, or chat null for a new one made by the space's next message. The topic assistants says each space's.",
 );
@@ -926,6 +940,11 @@ handle(
 handle("data.get", (params) => getData(harness, string(params, "key"), context), "A data value: { key } gives it, or null when never written.");
 handle("data.set", (params) => setData(harness, string(params, "key"), params.value ?? null, context).then(() => null), "Replaces a data value: { key, value }; every view following it gets the new one, and data.about says who wrote it.");
 handle("data.add", (params) => addData(harness, string(params, "key"), records(params), context), "Adds records to the end of the list a key holds (starting it when empty): { key, records: [...] }, keeping records others add at the same time.");
+handle(
+	"data.edit",
+	(params) => editData(harness, string(params, "key"), edits(params.edits), context),
+	"Changes records of the list a key holds by their id, in one commit: { key, edits: [{ id, set?: { field: value }, remove?: true }] }; a field set to null is taken off. Gives how many records changed. Two writers editing at once both keep their change, which data.get then data.set cannot promise.",
+);
 handle(
 	"data.keys",
 	async (params) => (await describeKeys(harness, context, typeof params.prefix === "string" ? params.prefix : "")) as unknown as Json,

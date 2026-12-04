@@ -24,12 +24,14 @@ import {
 	defineDoc,
 	type Harness,
 	type InputSubmissionDraft,
+	LiveDoc,
+	type LiveRun,
 	ResetEntry,
 	type Submission,
 	type TranscriptView,
 	UsageDoc,
 } from "@earendil-works/pi-durable";
-import { inputOf, outputOf, placed, reduce, SAID, type Said, type WindowOf } from "./chat.ts";
+import { runName, inputOf, outputOf, placed, reduce, SAID, type Said, type WindowOf } from "./chat.ts";
 import { type Asked, type Choice, deliverAnswer } from "./calls.ts";
 import { forModel, pictureAt, type Upload, upload } from "./files.ts";
 import type { Config } from "./home.ts";
@@ -37,7 +39,7 @@ import { REPLAY_LIMIT } from "./data.ts";
 import { caller, type Json } from "./rpc.ts";
 import { Ledger, type Patch, type Viewed } from "./patches.ts";
 import { current, has, publish, seed } from "./topics.ts";
-import { whereIs } from "./ui.ts";
+import { type Here, whereIs } from "./ui.ts";
 import { beforeSend, chooseConversation, runEnded, titleFor } from "./additions.ts";
 import type { Kind, Recall } from "./recall.ts";
 
@@ -149,6 +151,34 @@ export const attachedNote = (files: readonly Upload[]): string =>
 	`with image("uploads/…") and can keep that name in the app's data.]\n` +
 	files.map((file) => `- ${file.src} (${file.name}): ${file.path}`).join("\n");
 
+// Do not retain request payloads (an answer can contain a secret). In-flight duplicates share the same promise;
+// only completed receipts are evicted. A new conversation uses the unnamed bucket until its id is returned.
+export class ChatOperations {
+	private readonly active = new Map<string, Promise<unknown>>();
+	private readonly recent = new Map<string, Map<string, Promise<unknown>>>();
+
+	run<T>(chat: number | undefined, method: string, op: unknown, work: () => T | Promise<T>, options: { retryFailure?: boolean } = {}): Promise<T> {
+		if (typeof op !== "string") return Promise.resolve().then(work);
+		const scope = JSON.stringify([caller(), chat ?? null]);
+		const key = JSON.stringify([scope, method, op]);
+		const saved = this.active.get(key) ?? this.recent.get(scope)?.get(key);
+		if (saved) return saved as Promise<T>;
+		const result = Promise.resolve().then(work);
+		this.active.set(key, result);
+		const remember = () => {
+			this.active.delete(key);
+			const entries = this.recent.get(scope) ?? new Map<string, Promise<unknown>>();
+			entries.set(key, result);
+			if (entries.size > 64) entries.delete(entries.keys().next().value!);
+			this.recent.delete(scope);
+			this.recent.set(scope, entries);
+			if (this.recent.size > 256) this.recent.delete(this.recent.keys().next().value!);
+		};
+		void result.then(remember, options.retryFailure ? () => this.active.delete(key) : remember);
+		return result;
+	}
+}
+
 export class ChatStore {
 	private readonly harness: Harness;
 	private readonly context: Context;
@@ -156,7 +186,7 @@ export class ChatStore {
 	private readonly agent: (space?: string, chat?: number, pick?: Picked) => Promise<AgentChoice>;
 	private metas: Meta[] = [];
 	private inUse: InUse = {};
-	private readonly watched = new Map<number, { busy: boolean; ledger: Ledger; show?: () => void; latest?: Parameters<typeof reduce>[0] }>();
+	private readonly watched = new Map<number, { busy: boolean; run?: string; ledger: Ledger; show?: () => void; latest?: Parameters<typeof reduce>[0] }>();
 	/** What the person sent each conversation while the agent worked, until the agent reaches it. */
 	private readonly steering = new Map<number, { said: Said; at: number; submission?: Submission; keep?: boolean }[]>();
 	/** The question each conversation is waiting on. */
@@ -220,7 +250,7 @@ export class ChatStore {
 		return this.metas
 			.filter((meta) => meta.archived === undefined)
 			.sort((a, b) => b.updatedAt - a.updatedAt)
-			.map((meta) => ({ ...meta, busy: this.watched.get(meta.id)?.busy ?? false }));
+			.map((meta) => ({ ...meta, busy: this.watched.get(meta.id)?.busy ?? false, run: this.watched.get(meta.id)?.run ?? null }));
 	}
 
 	/** The conversation a space uses: the one the person last started or picked there, else its latest. */
@@ -248,7 +278,7 @@ export class ChatStore {
 	private waiting(): Json {
 		return [...this.questions].map(([chat, asked]) => {
 			const meta = this.metas.find((meta) => meta.id === chat);
-			return { chat, ...shown(asked), space: meta?.space ?? null, title: meta?.title ?? "" };
+			return { chat, ...shown(asked), run: this.watched.get(chat)?.run ?? `question:${asked.id}`, space: meta?.space ?? null, title: meta?.title ?? "" };
 		});
 	}
 
@@ -328,7 +358,7 @@ export class ChatStore {
 		let whole = transcript.merge(view.value);
 		while (whole.items[0]?.kind === "earlier" && !whole.items.some((item) => item.kind === "entry" && ResetEntry.is(item.entry)))
 			whole = await transcript.loadEarlier(this.context);
-		const state: { busy: boolean; ledger: Ledger; show?: () => void; latest?: Parameters<typeof reduce>[0] } = { busy: false, ledger: new Ledger() };
+		const state: { busy: boolean; run?: string; ledger: Ledger; show?: () => void; latest?: Parameters<typeof reduce>[0] } = { busy: false, ledger: new Ledger() };
 		this.watched.set(id, state);
 		let latest: Parameters<typeof reduce>[0] = entriesOf(whole);
 		const topic = `chat/${id}`;
@@ -348,7 +378,8 @@ export class ChatStore {
 				if (there) publish(topic, next as unknown as Json);
 				else seed(topic, next as unknown as Json);
 			}
-			if (next.busy !== state.busy) {
+			if (next.busy !== state.busy || next.run !== (state.run ?? null)) {
+				state.run = next.run ?? undefined;
 				state.busy = next.busy;
 				// The end of a run moves the chat to the top of the list, and is told to the app's additions
 				// (`brain.afterRun`, such as the agent's notifications), from here: the engine's own end of a run holds
@@ -487,7 +518,10 @@ export class ChatStore {
 		pick: Picked = {},
 		reference?: string,
 		mode: SendMode = {},
+		here?: Here,
 	): Promise<number> {
+		const by = caller();
+		const place = here ?? whereIs(by);
 		// Refused before anything is made: a new conversation is idle.
 		if (id === undefined && space === undefined && mode.whenIdle === "reject") throw new Error("A message that only joins work under way needs a conversation that works.");
 		const attached = files.flatMap((src) => upload(src) ?? []);
@@ -508,8 +542,6 @@ export class ChatStore {
 					),
 			)
 		).flatMap((picture) => (picture === undefined ? [] : [picture]));
-		// Read before the first await: it is the request's, and the work below may be resumed by another.
-		const by = caller();
 		// A model picked in the field of a new chat is that chat's, from its first message: kept before its agent is chosen.
 		const pickedNow = pick.model !== undefined || pick.thinkingLevel !== undefined;
 		// A conversation is written to by its id: the one the person is looking at, whatever space is open. A
@@ -529,7 +561,7 @@ export class ChatStore {
 					.sort((a, b) => b.updatedAt - a.updatedAt)
 					.map(({ id, title, createdAt, updatedAt }) => ({ id, title, createdAt, updatedAt })),
 				text: shown ?? text,
-				here: whereIs(by) as never,
+				here: place as never,
 				by,
 			});
 			if (choice === "new") id = undefined;
@@ -580,7 +612,7 @@ export class ChatStore {
 				space: space ?? null,
 				text,
 				files: attached.map((file) => ({ src: file.src, name: file.name, path: file.path, image: file.image })),
-				here: whereIs(by) as never,
+				here: place as never,
 				by,
 			})) ?? text;
 		const told = unread.length === 0 ? words : `${words}\n\n${unread.join("\n")}`;
@@ -629,11 +661,33 @@ export class ChatStore {
 	 * is given back: the person's words and files return to the field they were sent from instead of being lost. A
 	 * message sent with `onAbort: "keep"` stays queued for the next run, and is not given back.
 	 */
-	async stop(id: number): Promise<{ text: string; files: Upload[] }> {
-		if (this.watched.get(id)?.busy) this.stopping.add(id);
-		this.questions.get(id)?.cancel("The person stopped the work.");
+	async stop(id: number, run?: string): Promise<{ text: string; files: Upload[] }> {
+		const question = this.questions.get(id);
 		const waits = this.steering.get(id) ?? [];
-		const kept = waits.filter((one) => one.keep === true);
+		const conversation = await this.conversation(id);
+		// Use the committed run, not the lagging view. Capture its generation task so even a handover during an
+		// awaited withdrawal cannot turn this press into a conversation-wide abort of its successor.
+		const target = () => conversation.commit(async (tx) => {
+			const current = (await tx.doc(LiveDoc, conversation.id)).run as LiveRun | undefined;
+			if (!current) return undefined;
+			// Stop can be pressed on a local bubble before watch has given it a submission id. Resolve that
+			// exact input's receipt, never the older first entry a continued run can share with its predecessor.
+			let receipt: string | undefined;
+			if (run?.startsWith("said:") && current.inputs[0] !== undefined) {
+				const input = await tx.submission(current.inputs[0]);
+				const entry = input && "entry" in input && input.entry !== undefined ? await tx.entry(input.entry) : undefined;
+				if (entry?.kind === SAID) receipt = `said:${(entry.data as unknown as Said)?.ref}`;
+			}
+			return { run: runName(current), task: current.taskId, receipt };
+		}, this.context);
+		let active = run === undefined ? undefined : await target();
+		if (run !== undefined) {
+			const sameQuestion = question && run === `question:${question.id}` && question === this.questions.get(id);
+			if (!active || (active.run !== run && active.receipt !== run && !sameQuestion)) return { text: "", files: [] };
+		}
+		if (this.watched.get(id)?.busy) this.stopping.add(id);
+		if (question && question === this.questions.get(id)) question.cancel("The person stopped the work.");
+		const kept = (this.steering.get(id) ?? []).filter((one) => !waits.includes(one) || one.keep === true);
 		if (kept.length > 0) this.steering.set(id, kept);
 		else this.steering.delete(id);
 		const unsent: Said[] = [];
@@ -642,7 +696,14 @@ export class ChatStore {
 			const outcome = await submission?.abort(this.context).catch(() => undefined);
 			if (outcome === "aborted") unsent.push(said);
 		}
-		await (await this.conversation(id)).abort(this.context);
+		if (active) {
+			const original = active.run;
+			do {
+				await this.harness.abortTask(active.task, this.context);
+				await this.harness.waitForTask(active.task, this.context);
+				active = await target();
+			} while (active?.run === original);
+		} else await conversation.abort(this.context); // Older clients and internal callers requested the entire chat.
 		this.watched.get(id)?.show?.();
 		return {
 			text: unsent.map((said) => said.text).filter((text) => text !== "").join("\n\n"),

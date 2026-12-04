@@ -100,10 +100,14 @@ export const as = <T>(by: string, work: () => T): T => callers.run(by, work);
  * Answers one request line with `reply`: for the window, local clients and paired devices (`remote.ts`) alike. A
  * device's request is marked as such for everything it sets off (`device.ts`): it may not act on this computer.
  */
-export const answer = (line: string, reply: (message: object) => void, by = "host"): Promise<void> =>
-	by === "host" ? callers.run(by, () => dispatch(line, reply)) : fromDevice(by, () => callers.run(by, () => dispatch(line, reply)));
+export const answer = (line: string, reply: (message: object) => void, by = "host", closed?: AbortSignal): Promise<void> =>
+	by === "host" ? callers.run(by, () => dispatch(line, reply)) : fromDevice(by, () => callers.run(by, () => dispatch(line, reply, closed)));
 
-async function dispatch(line: string, reply: (message: object) => void): Promise<void> {
+/** Only a remote watch belongs to its socket. Accepted writes and agent work outlive it. */
+const watchConnection = new AsyncLocalStorage<AbortSignal>();
+export const watchSignal = (): AbortSignal | undefined => watchConnection.getStore();
+
+async function dispatch(line: string, reply: (message: object) => void, closed?: AbortSignal): Promise<void> {
 	let id: number | undefined;
 	try {
 		const request = JSON.parse(line) as { id: number; method: string; params?: Record<string, Json> | null };
@@ -113,7 +117,9 @@ async function dispatch(line: string, reply: (message: object) => void): Promise
 		if (handler === undefined) throw new Error(`unknown method ${request.method}`);
 		refused(request.method);
 		const started = performance.now();
-		const result = await handler(request.params ?? {});
+		const watch = request.method === "watch" || request.method === "chat.watch";
+		const run = () => handler(request.params ?? {});
+		const result = await (watch && closed ? watchConnection.run(closed, run) : run());
 		if (RPC_LOG !== undefined) logRequest(request, line.length, result, performance.now() - started);
 		reply({ id, result: result ?? null });
 	} catch (error) {

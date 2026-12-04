@@ -44,6 +44,9 @@ test("with the app's defaults, a message and its title are as before", { timeout
 		await view(id, (value) => !value.busy);
 		assert.match(await told(harness, id), /^\[Sent from the space "trip", while the person stays where they are\. Your answer shows in the notch/);
 		assert.match(await told(harness, id), /Do not call `show` for this space\.\]\n\nPlan the trip\nwith details$/);
+		const page = await store.send(id, "this page", undefined, [], undefined, {}, undefined, {}, { space: "trip", chat: id, trail: [{ page: "day", id: "second" }] });
+		await view(page, (value) => !value.busy && value.turns.length === 2);
+		assert.match(await told(harness, page), /on its page "day" with id "second"/);
 		const plain = await store.send(undefined, "just words");
 		await view(plain, (value) => !value.busy);
 		assert.equal(await told(harness, plain), "just words");

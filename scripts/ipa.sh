@@ -62,6 +62,32 @@ security unlock-keychain -p "$(cat "$SIGNING/keychain-password")" "$KEYCHAIN"
 codesign --force --timestamp --keychain "$KEYCHAIN" --sign "$IDENTITY" --entitlements "$WORK/entitlements.plist" "$APP"
 codesign --verify --strict --deep "$APP"
 
+# The Apple Watch app (watch/, built with xcodebuild for watchos): a companion, signed with its own App Store
+# profile, inside the phone app's Watch folder. Set WATCH_APP to the built SpacesWatch.app to include it.
+if [ -n "${WATCH_APP:-}" ]; then
+  WA=$APP/Watch/SpacesWatch.app
+  mkdir -p "$APP/Watch"; cp -R "$WATCH_APP" "$WA"
+  security unlock-keychain -p "$(cat "$SIGNING/keychain-password")" "$KEYCHAIN"
+  # The watch app and its complications (PlugIns/SpacesWidgets.appex) share their cache through one keychain group:
+  # each is signed with its profile's entitlements, its keychain groups narrowed to that one (the profile allows any
+  # group of the team).
+  GROUP=SZZ5WBV4PY.app.usespaces.shared
+  sign_watch() { # <bundle> <profile file> <name>
+    cp "$SIGNING/$2" "$1/embedded.mobileprovision"
+    $P -c "Set :CFBundleShortVersionString $VERSION" -c "Set :CFBundleVersion $BUILD" "$1/Info.plist"
+    security cms -D -i "$1/embedded.mobileprovision" > "$WORK/$3-profile.plist"
+    $P -x -c "Print :Entitlements" "$WORK/$3-profile.plist" > "$WORK/$3-entitlements.plist"
+    $P -c "Delete :keychain-access-groups" -c "Add :keychain-access-groups array" -c "Add :keychain-access-groups:0 string $GROUP" "$WORK/$3-entitlements.plist"
+    codesign --force --timestamp --keychain "$KEYCHAIN" --sign "$IDENTITY" --entitlements "$WORK/$3-entitlements.plist" "$1"
+  }
+  if [ -d "$WA/PlugIns/SpacesWidgets.appex" ]; then
+    sign_watch "$WA/PlugIns/SpacesWidgets.appex" watch-widgets-appstore.mobileprovision widgets
+  fi
+  sign_watch "$WA" watch-appstore.mobileprovision watch
+  codesign --force --timestamp --keychain "$KEYCHAIN" --sign "$IDENTITY" --entitlements "$WORK/entitlements.plist" "$APP"
+  codesign --verify --strict --deep "$APP"
+fi
+
 rm -f "$OUT/Spaces.ipa"
 (cd "$WORK" && /usr/bin/ditto -c -k --sequesterRsrc --keepParent Payload "$OUT/Spaces.ipa")
 echo "$OUT/Spaces.ipa $VERSION ($BUILD)"

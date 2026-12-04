@@ -44,7 +44,7 @@ const HELLO_LIMIT = 4096;
 type Profile = { [key: string]: Json };
 type Device = { id: string; name: string; key: string; added: number; seen?: number; profile?: Profile };
 /** `host` is this Mac itself, which has a name and a profile too, and no key. */
-type Store = { devices: Device[]; host?: { name?: string; profile?: Profile } };
+type Store = { devices: Device[]; host?: { id?: string; name?: string; profile?: Profile } };
 
 function load(): Store {
 	if (!existsSync(STORE)) return { devices: [] };
@@ -67,7 +67,7 @@ function save(store: Store): void {
 const hostOf = (store = load()): Json => ({ id: "host", name: store.host?.name ?? computerName(), profile: store.host?.profile ?? {} });
 
 /** The open connections of each paired phone, by its id. */
-const connections = new Map<string, Set<Socket>>();
+const connections = new Map<string, Map<Socket, () => void>>();
 /** When each connection opened and where from, as `remote/devices` tells it. */
 const opened = new WeakMap<Socket, { since: number; address: string | null }>();
 /** When each device last asked something, in this run. */
@@ -82,7 +82,7 @@ let toldAt = 0;
  */
 function devices(store = load()): Json[] {
 	return store.devices.map(({ id, name, added, seen, profile }) => {
-		const open = [...(connections.get(id) ?? [])].map((one) => opened.get(one)).filter((one) => one !== undefined);
+		const open = [...(connections.get(id)?.keys() ?? [])].map((one) => opened.get(one)).filter((one) => one !== undefined);
 		return { id, name, added, seen: seen ?? null, connected: open.length > 0, connections: open, lastRequest: asked.get(id) ?? null, profile: profile ?? {} };
 	});
 }
@@ -100,10 +100,11 @@ function touched(id: string): void {
  * The link that pairs a phone, which its Camera opens Spaces with: the port, the device id, the key (base64url) and
  * the addresses, in the fragment, so no part of it is a request to anywhere.
  */
-export function pairLink(pairing: { port: number; hosts: string[]; id: string; key: string; name?: string }): string {
+export function pairLink(pairing: { port: number; hosts: string[]; id: string; key: string; name?: string; host?: string }): string {
 	const key = Buffer.from(pairing.key, "base64").toString("base64url");
 	const name = pairing.name ? `&n=${encodeURIComponent(pairing.name)}` : "";
-	return `spaces://pair#p=${pairing.port}&i=${encodeURIComponent(pairing.id)}&k=${key}&h=${pairing.hosts.map(encodeURIComponent).join(",")}${name}`;
+	const host = pairing.host ? `&host=${encodeURIComponent(pairing.host)}` : "";
+	return `spaces://pair#p=${pairing.port}&i=${encodeURIComponent(pairing.id)}&k=${key}&h=${pairing.hosts.map(encodeURIComponent).join(",")}${name}${host}`;
 }
 
 /** What this computer is called ("Anna's Mac"), for a computer connected to it to say where it is connected. */
@@ -169,16 +170,19 @@ function serveConnection(connection: Socket): void {
 	connection.on("error", () => connection.destroy());
 	connection.setNoDelay(true);
 	watchful(connection);
+	const closed = new AbortController();
+	connection.once("close", () => closed.abort());
 	let buffered = Buffer.alloc(0);
 	let keys: { up: Buffer; down: Buffer } | undefined;
 	let device: Device | undefined;
 	let received = 0n;
 	let sent = 0n;
 	const send = (message: object) => {
-		if (keys === undefined || connection.destroyed) return;
+		if (keys === undefined || connection.destroyed || connection.writableEnded) return;
 		connection.write(seal(keys.down, sent++, Buffer.from(JSON.stringify(message))));
 	};
 	connection.on("data", (chunk: Buffer) => {
+		if (connection.writableEnded || connection.destroyed) return;
 		buffered = Buffer.concat([buffered, chunk]);
 		if (keys === undefined) {
 			const end = buffered.indexOf(0x0a);
@@ -188,18 +192,29 @@ function serveConnection(connection: Socket): void {
 			}
 			const hello = parseHello(buffered.subarray(0, end));
 			buffered = buffered.subarray(end + 1);
-			device = hello && load().devices.find((one) => one.id === hello.id);
-			if (hello === undefined || device === undefined) {
+			if (hello === undefined) {
 				connection.destroy();
+				return;
+			}
+			const store = load();
+			device = store.devices.find((one) => one.id === hello.id);
+			if (!device) {
+				// An unreadable store is not evidence that this Mac forgot the phone.
+				if (store.host?.id) connection.end(`${JSON.stringify({ refused: "unknown-device", host: store.host.id })}\n`, () => connection.destroy());
+				else connection.destroy();
 				return;
 			}
 			const mine = randomBytes(16);
 			keys = sessionKeys(Buffer.from(device.key, "base64"), hello.nonce, mine);
 			connection.write(`${JSON.stringify({ nonce: mine.toString("base64") })}\n`);
 			const id = device.id;
-			const open = connections.get(id) ?? new Set();
+			const open = connections.get(id) ?? new Map<Socket, () => void>();
 			opened.set(connection, { since: Date.now(), address: connection.remoteAddress ?? null });
-			connections.set(id, open.add(connection));
+			open.set(connection, () => {
+				send({ forgotten: true });
+				connection.end(() => connection.destroy());
+			});
+			connections.set(id, open);
 			connection.on("close", () => {
 				open.delete(connection);
 				// Its last window gone, it is no longer in front anywhere (`here/devices`).
@@ -230,7 +245,7 @@ function serveConnection(connection: Socket): void {
 				return;
 			}
 			touched(device!.id);
-			void answer(plain.toString("utf8"), send, device!.id);
+			void answer(plain.toString("utf8"), send, device!.id, closed.signal);
 		}
 	});
 }
@@ -413,7 +428,13 @@ export function readWithin(root: string, path: string): Buffer {
 }
 
 export function startRemote(): void {
-	seed("remote/devices", devices());
+	const stored = load();
+	// Older pairings already listening need the same host id even before the next pairing is made.
+	if (stored.devices.length > 0 && !stored.host?.id) {
+		(stored.host ??= {}).id = randomUUID();
+		save(stored);
+	}
+	seed("remote/devices", devices(stored));
 	handle(
 		"remote.pair",
 		(params) => {
@@ -430,9 +451,10 @@ export function startRemote(): void {
 				added: Date.now(),
 			};
 			store.devices.push(device);
+			const host = (store.host ??= {}).id ??= randomUUID();
 			save(store);
 			start();
-			const pairing = { port: PORT, hosts: hosts(), id: device.id, key: device.key, name: computerName() };
+			const pairing = { host, port: PORT, hosts: hosts(), id: device.id, key: device.key, name: computerName() };
 			const link = pairLink(pairing);
 			return { v: 1, ...pairing, link, qr: qr(link) };
 		},
@@ -477,7 +499,7 @@ export function startRemote(): void {
 			const store = load();
 			store.devices = store.devices.filter((one) => one.id !== params.id);
 			// Forgotten, it is cut off now, not at its next connection.
-			for (const connection of connections.get(String(params.id)) ?? []) connection.destroy();
+			for (const forget of connections.get(String(params.id))?.values() ?? []) forget();
 			connections.delete(String(params.id));
 			save(store);
 			if (store.devices.length === 0) stop();

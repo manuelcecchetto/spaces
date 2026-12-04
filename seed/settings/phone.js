@@ -85,6 +85,7 @@ export default class PhoneSettings extends View {
       if (this.devices.some((device) => device.id === this.copied && device.seen !== null)) this.copied = null;
     });
     on(cx, "computers", () => undefined);
+    on(cx, "link", () => undefined); // Read the local connection state again, even while the Mac cannot answer.
     // "Last connected 5m ago" stays true.
     cx.timer.every(30_000, (cx) => cx.notify());
   }
@@ -183,11 +184,9 @@ export default class PhoneSettings extends View {
           title: one.name,
           words: !one.paired
             ? "It no longer knows this device. Pair it again, or forget it."
-            : one.id === all?.showing
-              ? "Shown in this window now"
-              : one.connected
-                ? "Connected"
-                : "Not reachable now. Spaces needs to be open there, on the same network or Tailscale.",
+            : !one.connected
+              ? one.id === all?.showing ? "Reconnecting…" : "Not reachable now. Spaces needs to be open there, on the same network or Tailscale."
+              : one.id === all?.showing ? "Shown in this window now" : "Connected",
           control: h_flex()
             .gap(space.sm)
             .when(one.id !== all?.showing, (el) => el.child(button({ id: `computer-show-${index}`, label: "Show", onClick: () => all?.show(one.id) }, cx)))

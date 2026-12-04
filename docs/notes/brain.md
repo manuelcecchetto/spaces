@@ -114,3 +114,12 @@ something; put only a rule that holds every time in `AGENTS.md`.
   (`forgetful`), so the agent keeps the choice itself.
 - Left: exporting the whole tree each publish (0.4 s measured, not worth the risk), and work a view started that the
   swap cuts off (design-12; would mean keeping old copies alive, which was the leak below).
+
+### data.edit (2026-12-03)
+
+Ticks on a phone's shopping list came back unchecked: the space ticked by `data.get` then `data.set` of the whole list,
+and a phone sent several taps within a millisecond, so each write started from the same list and the last one undid
+the others. `data.edit { key, edits: [{ id, set?, remove? }] }` (`editData` in `data.ts`) changes records by id in one
+commit, as `data.add` already did for additions; it is `data.edit` in views, web pages and updaters and `data_edit` for
+the agent, and app.md tells agents to use it for ticks, renames and removals. Tried: two tests in `data.test.ts` (the
+race lost with get/set, kept with edit), and three parallel `data.edit` calls on a scratch home.

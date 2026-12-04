@@ -38,6 +38,7 @@ import { prose, picture } from "./lib/pictures.js";
 import { ago, clock, span } from "./lib/format.js";
 import { arrived, enter, motion } from "./motion.js";
 import { clear, depth, dim, frame, mono, paper, radius, space, tone, type } from "./theme.js";
+import { liveRun } from "./lib/chat-actions.js";
 import * as host from "host";
 import { phone } from "host";
 import { NOTCH } from "./layout.js";
@@ -96,6 +97,8 @@ export default class Notch extends View {
     /** @type {Turn[]} */
     this.turns = [];
     this.busy = false;
+    this.linked = typeof host.linked === "function" ? host.linked() : true;
+    on(cx, "link", (value) => { if (typeof value?.up === "boolean") this.linked = value.up; });
     /** The conversation whose view is followed. @type {number | undefined} */
     this.followed = undefined;
     /** The pointer is on it, as of a moment ago. */
@@ -223,9 +226,10 @@ export default class Notch extends View {
     });
     // "Working 1:12" counts while the agent works.
     cx.timer.every(1000, (cx) => {
-      if (this.busy) cx.notify();
+      if (this.busy && this.linked) cx.notify();
     });
     this.update(props);
+    if (this.tray) chats.followLink(cx);
     // In the menu bar, the conversation it was last used with.
     const held = Number(window.localStorage.getItem("tray:chat"));
     if (this.tray && held > 0) this.held_(held);
@@ -357,6 +361,7 @@ export default class Notch extends View {
     if (this.chat === this.followed) return;
     this.following?.cancel();
     this.followed = this.chat;
+    this.stopTarget = undefined;
     this.turns = [];
     this.busy = false;
     this.stopping = false;
@@ -365,6 +370,7 @@ export default class Notch extends View {
     this.following = chats.follow(cx, chat, (view) => {
       this.turns = view.turns;
       this.busy = view.busy;
+      this.stopTarget = liveRun(view);
       this.stopping = view.stopping;
       // What was there before the window first showed this conversation is not news. A turn still under way is: its
       // id is the one it keeps when it ends, so noting it made the first answer of a new conversation never "Done".
@@ -566,8 +572,9 @@ export default class Notch extends View {
     });
   }
 
-  /** What the closed notch says. @returns {"idle" | "working" | "done" | "failed" | "asking"} */
+  /** What the closed notch says. @returns {"idle" | "working" | "done" | "failed" | "asking" | "offline"} */
   state() {
+    if (!this.linked) return "offline";
     if (this.chat === undefined) return "idle";
     if (this.stopping) return "working";
     if (this.waiting.some((asked) => asked.chat === this.chat)) return "asking";
@@ -664,7 +671,7 @@ export default class Notch extends View {
   /**
    * The notch in the menu bar's panel: open, all its corners round, filling the panel's width; the panel takes its
    * height (`src/tray.rs`). Nothing of a window lies around it, so it has no edges to pull.
-   * @param {"idle" | "working" | "done" | "failed" | "asking"} state @param {Context} cx
+   * @param {"idle" | "working" | "done" | "failed" | "asking" | "offline"} state @param {Context} cx
    */
   alone(state, cx) {
     const colors = tone(cx);
@@ -937,6 +944,7 @@ export default class Notch extends View {
   closed(state, cx) {
     const colors = tone(cx);
     const row = h_flex().size_full().items_center().justify_center().gap(space.sm).px(space.md).pt(2).text_size(type.ui);
+    if (state === "offline") return row.child(div().text_color(colors.muted).child("Reconnecting…"));
     if (state === "working")
       return row
         .child(Spinner.new().size("xsmall").color(colors.accent))
@@ -1054,6 +1062,7 @@ export default class Notch extends View {
     const typed = this.words.value().trim() !== "" || this.files.length > 0;
     const touch = phone() !== null;
     const button = touch ? 36 : 28;
+    const chat = this.chat, target = this.stopTarget;
     return v_flex()
       .w_full()
       .flex_none()
@@ -1094,7 +1103,7 @@ export default class Notch extends View {
           .when(state === "working" && !typed, (el) => el.child(div().flex_none().text_size(type.small).text_color(colors.faint).child("steers the work")))
           .child(
             // While the agent works and nothing is typed, the button stops it; otherwise it sends. As in a conversation.
-            state === "working" && !typed
+            (state === "working" || (state === "offline" && this.busy)) && !typed
               ? Button.new("notch-stop")
                   .flex()
                   .flex_none()
@@ -1107,7 +1116,7 @@ export default class Notch extends View {
                   .cursor_pointer()
                   .hover((style) => style.opacity(dim.hover))
                   .active(pressed)
-                  .on_click(() => this.chat !== undefined && chats.stop(this.chat, "notch"))
+                  .on_click(() => chat !== undefined && chats.stop(chat, "notch", target))
                   .tooltip("Stop")
                   .child(icon("square", 13))
               : Button.new("notch-send")
@@ -1132,6 +1141,7 @@ export default class Notch extends View {
     const colors = tone(cx);
     const turn = this.turns.at(-1);
     const quiet = (/** @type {string} */ text) => div().px(space.xs).py(space.xs).text_size(type.ui).line_height(1.5).text_color(colors.muted).child(text);
+    if (state === "offline" && this.busy) return quiet("Last seen working");
     if (this.chat === undefined) return quiet(this.tray ? "A new conversation. Its answer comes here, and it is in the sidebar too." : `A new conversation. It works where ${this.name} works, and its answer comes here.`);
     if (this.stopping) return quiet("Stopping…");
     if (state === "asking") return div().w_full().pt(space.xs).child(this.question);

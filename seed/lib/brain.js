@@ -4,12 +4,13 @@
 // add one here when the brain learns a new method.
 
 import { call } from "brain";
+import { randomUUID } from "crypto";
 import * as host from "host";
 import { phone, photos } from "host";
 
-import { away, emit, on, openFile } from "./bus.js";
+import { away, emit, on, openFile, windowHere } from "./bus.js";
 import { applyPatch } from "./turns.js";
-import { ChatActions } from "./chat-actions.js";
+import { ChatActions, connectionLost } from "./chat-actions.js";
 
 // Returned drafts survive navigation and a publish, including files. A visible field takes each return once.
 function actionEvent(name, value) {
@@ -21,10 +22,11 @@ function actionEvent(name, value) {
   }
   emit(name, value);
 }
-const actions = new ChatActions(call, () => emit("chat-actions"), actionEvent);
+const actions = new ChatActions(call, () => emit("chat-actions"), actionEvent, () => windowHere,
+  () => typeof host.linked === "function" ? host.linked() : true);
 
 /**
- * The current value of a topic, as `{ value, rev }`. Resolves at once when the topic's revision is not `rev`, and
+ * The current value of a topic, as `{ value, rev, epoch }`. Resolves at once when the revision or brain epoch differs, and
  * with its next change otherwise, so calling it in a loop follows the topic.
  *
  * Topics: `chats` (every conversation, newest first: `{ id, title, createdAt, updatedAt, busy, space? }`, with
@@ -39,24 +41,16 @@ const actions = new ChatActions(call, () => emit("chat-actions"), actionEvent);
  * never their values), `space-settings` (the spaces with a `settings.js`),
  * `data/<key>` (one data value).
  *
- * @param {string} topic @param {number} [rev]
- * @returns {Promise<{ value: any, rev: number }>}
+ * @param {string} topic @param {number} [rev] @param {string} [epoch]
+ * @returns {Promise<{ value: any, rev: number, epoch?: string }>}
  */
-export const watch = (topic, rev = 0) => call("watch", { topic, rev });
+export const watch = (topic, rev = 0, epoch) => call("watch", { topic, rev, ...(epoch === undefined ? {} : { epoch }) });
 
 /** How long a view waits before it follows a topic again after the connection to the brain went, in milliseconds. */
 const RETRY = 1000;
 
-/**
- * The topics the views of this window follow. Several views follow the same one (ten the settings, six the list of
- * conversations), and each used to ask the brain for it on its own: every change was sent and read once per view.
- * Here one request per topic is under way however many views follow it, and each view takes the value from it.
- * `asked` is that request; `views` counts the followers, and with the last one gone the topic is forgotten, so a
- * value nobody kept up to date is never handed to a later follower.
- * `known` says a first answer came: until then a view that follows it has nothing to draw but its empty state.
- * @type {Map<string, { value: any, rev: number, asked: Promise<void> | null, views: number, known: boolean }>}
- */
-const followed = new Map();
+/** First reads the loading indicator is waiting on. No pending promise or topic value is shared between views. */
+const firstReads = new Map();
 
 /** The topics followed since `noting` began, while a view is being made. @type {Set<string> | null} */
 let noted = null;
@@ -78,51 +72,8 @@ export function noting() {
   };
 }
 
-/** Whether every one of these topics has answered, or is no longer followed by anyone. @param {string[]} topics */
-export const answered = (topics) => topics.every((topic) => followed.get(topic)?.known !== false);
-
-/**
- * The topic's value once its revision is not `rev`, as `watch`, from the one request the window makes for it.
- * @param {string} topic @param {number} rev @returns {Promise<{ value: any, rev: number }>}
- */
-async function latest(topic, rev) {
-  const held = followed.get(topic);
-  // Its view stopped following meanwhile: asked for directly, and not kept.
-  if (held === undefined) return watch(topic, rev);
-  // A view that starts while no request is under way: the views that followed before went away without saying so
-  // (most never cancel), so what is held may be old. It is read afresh, which the brain answers at once.
-  let stale = rev === 0 && held.asked === null && held.rev !== 0;
-  let shared = false;
-  while (held.rev === rev || stale) {
-    const from = stale ? 0 : held.rev;
-    stale = false;
-    shared = held.asked !== null;
-    held.asked ??= watch(topic, from).then(
-      (next) => {
-        held.asked = null;
-        held.value = next.value;
-        held.rev = next.rev;
-        held.known = true;
-      },
-      (error) => {
-        // The connection went: what is held may be old by the time it is back, so it is read afresh.
-        held.asked = null;
-        held.rev = 0;
-        throw error;
-      },
-    );
-    await held.asked;
-  }
-  // A view that waited on another view's request wakes up in that view's turn, where its `cx.notify()` redraws the
-  // other view and not itself (a space stayed stale while its overview, following the same key, was redrawn). It asks once
-  // more itself, from the revision it had: the brain answers at once, and the answer lands in this view's own turn.
-  if (shared && held.rev !== rev) {
-    const next = await watch(topic, rev);
-    return { value: next.value, rev: next.rev };
-  }
-  // A copy for each view: one that sorts or changes what it was given must not change it for the others.
-  return { value: JSON.parse(JSON.stringify(held.value)), rev: held.rev };
-}
+/** Whether the first reads of a newly made view have arrived. @param {string[]} topics */
+export const answered = (topics) => topics.every((topic) => !firstReads.has(topic));
 
 /**
  * Follows a topic for as long as the view lives. Calls `onValue(value, cx)` with the current value and again after
@@ -137,10 +88,12 @@ export function follow(cx, topic, onValue) {
   // and the loop would go on following. A view that switches what it follows (a conversation) got the old one's
   // changes over the new one's, so the loop stops itself after every wait.
   let stopped = false;
-  const held = followed.get(topic) ?? { value: null, rev: 0, asked: null, views: 0, known: false };
-  followed.set(topic, held);
-  held.views += 1;
-  noted?.add(topic);
+  const first = Symbol();
+  if (noted !== null) {
+    noted.add(topic);
+    firstReads.set(topic, first);
+  }
+  const ready = () => { if (firstReads.get(topic) === first) firstReads.delete(topic); };
   let raw;
   // Sending must not replay the window's unrelated settings, navigation or space-data callbacks.
   const projected = topic === "chats" || topic === "assistants" || topic === "questions";
@@ -149,19 +102,24 @@ export function follow(cx, topic, onValue) {
   }) : undefined;
   const task = cx.spawn(async (cx) => {
     let rev = 0;
+    let epoch;
     while (!stopped) {
       let next;
       try {
-        next = await latest(topic, rev);
+        // Each host call belongs to this view: if Back releases it, no other view waits for its promise.
+        next = await watch(topic, rev, epoch);
       } catch {
         // The connection to the brain went (a phone that slept, or changed networks) and the wait with it. Once it
         // is back, the topic is read afresh: what changed meanwhile arrives, and the view does not stay as it was.
+        if (stopped) return;
         await cx.sleep(RETRY);
         rev = 0;
         continue;
       }
       if (stopped) return;
+      ready();
       rev = next.rev;
+      epoch = next.epoch;
       raw = next.value;
       onValue(projected ? actions.topic(topic, raw) : raw, cx);
       cx.notify();
@@ -174,8 +132,7 @@ export function follow(cx, topic, onValue) {
       stopped = true;
       task.cancel();
       listening?.cancel();
-      held.views -= 1;
-      if (held.views === 0 && followed.get(topic) === held) followed.delete(topic);
+      ready();
     },
   };
 }
@@ -193,6 +150,14 @@ export const data = {
    * @returns {Promise<number>} The list's length.
    */
   add: (key, ...records) => call("data.add", { key, records }),
+  /**
+   * Changes records of the list the key holds, found by their `id`, in one commit: `data.edit(key, { id, set: { done:
+   * true } })`, `{ id, remove: true }`, or a list of them. A field set to null is taken off. Use it, never a `get` then
+   * a `set`, to tick, rename or remove records: two writes close together (two taps on a phone) then both stay.
+   * @param {string} key @param {{ id: string, set?: Record<string, any>, remove?: boolean } | { id: string, set?: Record<string, any>, remove?: boolean }[]} edits
+   * @returns {Promise<number>} How many records changed.
+   */
+  edit: (key, edits) => call("data.edit", { key, edits }),
   /**
    * Every key that holds a value, with the bytes of its value as JSON and who changed it last, sorted by key. It reads
    * every value it lists. @param {string} [prefix] only the keys that start with it, such as "analytics/"
@@ -260,17 +225,26 @@ export const local = {
    * @param {(value: any, cx: import("gpui-kit").Context) => void} onValue
    */
   follow: (cx, key, onValue) => {
-    const kept = window.localStorage.getItem(`local:${key}`);
+    const missing = () => window.localStorage.getItem(`local:${key}`) === null;
     onValue(readLocal(key), cx);
-    if (kept === null)
-      void data.get(key).then(
-        (shared) => {
-          if (shared === null || window.localStorage.getItem(`local:${key}`) !== null) return;
-          local.set(key, shared);
-        },
-        () => {},
-      );
-    return on(cx, `local:${key}`, (value, cx) => onValue(value ?? null, cx));
+    const listening = on(cx, `local:${key}`, (value, cx) => onValue(value ?? null, cx));
+    if (!missing()) return listening;
+    let stopped = false;
+    const migration = cx.spawn(async (cx) => {
+      while (!stopped && missing()) {
+        let shared;
+        try {
+          shared = await data.get(key);
+        } catch (error) {
+          if (stopped || !connectionLost(error)) return;
+          await cx.sleep(RETRY);
+          continue;
+        }
+        if (!stopped && missing() && shared !== null) local.set(key, shared);
+        return;
+      }
+    });
+    return { cancel() { stopped = true; migration.cancel(); listening.cancel(); } };
   },
 };
 
@@ -322,8 +296,17 @@ export const files = {
    * @returns {Promise<Upload[]>}
    */
   photos: async (source) => {
+    const upload = await files.photoUpload(source);
+    return upload ? upload() : [];
+  },
+  /** Pick once; the field can keep this upload until acknowledged, including camera bytes not saved in Photos.
+   * @param {"library" | "camera" | "files"} source @returns {Promise<null | (() => Promise<Upload[]>)>}
+   */
+  photoUpload: async (source) => {
     const sent = await photos(source);
-    return sent.length === 0 ? [] : call("files.receive", { files: sent });
+    if (!sent.length) return null;
+    const op = randomUUID();
+    return () => call("files.receive", { files: sent, op });
   },
   /** Opens a kept file (`uploads/<file>`) in its app on the device the person is at: a picture in Preview. @param {string} src */
   show: (src) => (away() ? openFile(src) : call("files.show", { src })),
@@ -382,9 +365,11 @@ export const chats = {
   /**
    * Stops the work. Messages sent to steer it that the agent had not read yet come back: the prompt field showing
    * that conversation (`Composer`, the notch) hears `unsent` and puts their words and files back in itself.
-   * @param {number} chat
+   * @param {number} chat @param {string} [place] @param {string} [run] Run observed at the press.
    */
-  stop: (chat, place) => actions.stop(chat, place),
+  stop: (chat, place, run) => actions.stop(chat, place, run),
+  /** The window (or standalone tray) owns this listener for its lifetime. @param {import("gpui-kit").Context} cx */
+  followLink: (cx) => on(cx, "link", (value) => { if (typeof value?.up === "boolean") actions.link(value.up); }),
   /** Is this the same chat, before and after creation? */
   same: (one, other) => actions.resolve(one) === actions.resolve(other),
   /** Returned drafts, taken once by the field they were sent from. */
@@ -771,14 +756,15 @@ export const agent = {
    * @returns {Promise<number>} The conversation's id.
    */
   here: async (space, prompt, more) => {
+    const here = windowHere;
     if (more?.fresh) await call("chat.use", { space });
     const mode = Object.fromEntries(["whenBusy", "whenIdle", "onAbort"].flatMap((name) => (more?.[name] ? [[name, more[name]]] : [])));
-    return sentHere(call("chat.send", { text: prompt, space, files: srcs(more?.files), ...(more?.shown ? { shown: more.shown } : {}), ...mode }));
+    return sentHere(actions.operation("chat.send", { text: prompt, space, here, files: srcs(more?.files), ...(more?.shown ? { shown: more.shown } : {}), ...mode }));
   },
   /**
    * Says it in a new conversation of the sidebar instead. Follow it with `emit("select", id)` from `lib/bus.js`
    * to show that conversation, which takes the person out of the space.
    * @param {string} prompt @returns {Promise<number>} The conversation's id.
    */
-  ask: (prompt) => sentHere(call("chat.send", { text: prompt })),
+  ask: (prompt) => sentHere(actions.operation("chat.send", { text: prompt, here: windowHere })),
 };

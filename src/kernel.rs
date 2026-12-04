@@ -257,6 +257,34 @@ const ASLEEP: std::time::Duration = std::time::Duration::from_secs(20);
 /// How long a phone back from a shorter absence waits for its Mac to answer before it connects anew (`probe`).
 const PROBE: std::time::Duration = std::time::Duration::from_secs(4);
 
+fn time_away(since: &mut Option<std::time::Instant>, phase: AppLifecyclePhase, now: std::time::Instant) -> Option<std::time::Duration> {
+    match phase {
+        AppLifecyclePhase::Background | AppLifecyclePhase::Disconnected => { since.get_or_insert(now); None }
+        AppLifecyclePhase::Foreground => since.take().map(|start| now.duration_since(start)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::{time_away, AppLifecyclePhase::*};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn inactivity_is_not_sleep_and_foreground_recovers_only_once() {
+        let t = Instant::now();
+        let later = t + Duration::from_secs(30);
+        let mut since = None;
+        assert_eq!(time_away(&mut since, Inactive, t), None);
+        assert_eq!(time_away(&mut since, Active, later), None);
+        assert_eq!(since, None);
+        time_away(&mut since, Background, t);
+        time_away(&mut since, Disconnected, later);
+        assert_eq!(time_away(&mut since, Foreground, later), Some(Duration::from_secs(30)));
+        assert_eq!(time_away(&mut since, Active, later), None);
+    }
+}
+
 impl Kernel {
     fn new(runtime: Rc<ShellRuntime>, components: FrozenComponentRegistry, side: Arc<Side>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe_window_appearance(window, |_, _, cx| theme::apply(cx)).detach();
@@ -264,12 +292,18 @@ impl Kernel {
         if !crate::DESKTOP {
             theme::keep_safe_area(window);
         }
-        // When the phone's app went to sleep. A connection to the Mac can die while it sleeps without either side
-        // hearing of it (iOS suspends the app, a network or NAT forgets the connection), and a read on it then waits
-        // for ever: the chats stood still at what they showed before, until the app was killed. Coming back after
-        // `ASLEEP`, the phone drops it and connects anew, and every view reads its topics afresh (`follow` in
-        // `seed/lib/brain.js`).
-        let mut slept: Option<std::time::Instant> = None;
+        // A system overlay makes the scene inactive without putting it to sleep.
+        if !crate::DESKTOP {
+            let mut background = None;
+            cx.on_app_lifecycle(move |phase, cx| {
+                if let Some(absence) = time_away(&mut background, phase, std::time::Instant::now()) {
+                    for side in sides::all() {
+                        if absence >= ASLEEP { side.brain.drop_link(); }
+                        else { Self::probe(side.brain.clone(), cx); }
+                    }
+                }
+            }).detach();
+        }
         cx.observe_window_activation(window, move |this, window, cx| {
             let active = window.is_window_active();
             // Notifications may have been allowed or turned off in System Settings while the window was behind it.
@@ -279,22 +313,6 @@ impl Kernel {
                 // A desktop's connections do not sleep.
                 if active && sides::here().is_some() {
                     crate::notify::check();
-                }
-            } else if !active {
-                slept.get_or_insert_with(std::time::Instant::now);
-            } else if let Some(since) = slept.take() {
-                if since.elapsed() >= ASLEEP {
-                    crate::log::step("back from sleep: connecting anew");
-                    for side in sides::all() {
-                        side.brain.drop_link();
-                    }
-                } else {
-                    // A short absence can still have lost the connection (the phone went from Wi-Fi to cellular):
-                    // each is asked something small, and one that does not answer soon is made anew, rather than
-                    // waiting the minute TCP keepalive takes while the window stands still.
-                    for side in sides::all() {
-                        Self::probe(side.brain.clone(), cx);
-                    }
                 }
             }
         })
@@ -338,7 +356,7 @@ impl Kernel {
 
     /// Asks a paired computer's brain something small, and connects anew when no answer, of any kind, comes within
     /// `PROBE`: its connection is held by a network path that is gone.
-    fn probe(brain: Arc<Brain>, cx: &mut Context<Self>) {
+    fn probe(brain: Arc<Brain>, cx: &mut App) {
         if !brain.away() || !brain.connected() {
             return;
         }
@@ -376,6 +394,7 @@ impl Kernel {
     /// views, its notifications, and keeping the copy of its app at hand (this computer's own where its brain
     /// publishes it, a paired computer's mirrored into its home), mounted when that side is the one shown.
     fn start_side(&self, side: Arc<Side>, window: &mut Window, cx: &mut Context<Self>) {
+        if !side.paired() { return; }
         // This computer's own brain runs from the start when its Spaces was used before, so its updaters, agents and
         // phone go on whatever the window shows; a computer only ever used as a window of another starts none until
         // the person shows its own Spaces (`show_side`).
@@ -408,12 +427,10 @@ impl Kernel {
         }
 
         let link = side.brain.clone();
-        let copy = side.home.join("live");
-        let uploads = side.home.join("uploads");
         cx.spawn_in(window, async move |this, cx| {
             let failed = |problem: String, cx: &mut AsyncWindowContext| {
                 let side = side.clone();
-                let _ = this.update(cx, |this, cx| if this.side.id == side.id { this.fail(problem, cx) } else { eprintln!("{}: {problem}", side.id) });
+                let _ = this.update(cx, |this, cx| if Arc::ptr_eq(&side, &this.side) { this.fail(problem, cx) } else { eprintln!("{}: {problem}", side.id) });
             };
             // A brain that ended before it answered is started again (`Brain::supervised`), or a paired computer's
             // connection made again: it is asked again, and the window says what happened meanwhile. Giving up at the
@@ -433,37 +450,21 @@ impl Kernel {
                     }
                 }
             };
-            // A paired computer's published app is run from a copy here, brought up to date before it is mounted.
+            if !side.here {
+                // Adopt a verified legacy copy before the first refresh. Hash off the UI thread.
+                let (home, brain) = (side.home.clone(), link.clone());
+                if let Err(e) = cx.background_executor().spawn(async move { crate::mirror::migrate(&brain, &home) }).await {
+                    eprintln!("could not reuse the previous app copy: {e:#}");
+                }
+                if link.closed() { return; }
+                if side.live().is_some() {
+                    let _ = this.update_in(cx, |this, window, cx| this.arrived(&side, None, window, cx));
+                }
+            }
+            let mut rev = if side.here { ready["app"].as_u64().unwrap_or(0) } else { 0 };
             if side.here {
                 side.set_live(dev_app().unwrap_or_else(|| PathBuf::from(ready["live"].as_str().unwrap_or_default())));
-            } else {
-                let refresh = cx.background_executor().spawn(crate::mirror::mirror(link.clone(), "live", copy.clone()));
-                if copy.join("main.js").is_file() {
-                    // It opens with the copy it has, and shows the new one once it is up to date, as after a publish.
-                    let (this, side) = (this.clone(), side.clone());
-                    cx.spawn(async move |cx| match refresh.await {
-                        Ok(0) => {}
-                        Ok(_) => drop(this.update_in(cx, |this, window, cx| this.arrived(&side, None, window, cx))),
-                        Err(error) => eprintln!("{}", crate::mirror::describe(&error)),
-                    })
-                    .detach();
-                } else if let Err(error) = refresh.await {
-                    if !link.closed() {
-                        failed(crate::mirror::describe(&error), cx);
-                    }
-                    return;
-                }
-                let pictures = cx.background_executor().spawn(crate::mirror::mirror(link.clone(), "uploads", uploads.clone()));
-                cx.spawn(async move |_| {
-                    if let Err(error) = pictures.await {
-                        eprintln!("{}", crate::mirror::describe(&error));
-                    }
-                })
-                .detach();
-            }
-            let mut rev = ready["app"].as_u64().unwrap_or(0);
-            let _ = this.update_in(cx, |this, window, cx| this.arrived(&side, None, window, cx));
-            if side.here {
+                let _ = this.update_in(cx, |this, window, cx| this.arrived(&side, None, window, cx));
                 if let Some(source) = dev_app() {
                     Self::follow_source(source, this.clone(), cx);
                 }
@@ -476,9 +477,14 @@ impl Kernel {
                 }
             }
             // Every publish, undo and reset replaces the published copy and moves this topic.
-            let mut resync = false;
+            let mut resync = !side.here;
+            let mut pictures_started = false;
+            let mut epoch = None::<String>;
+            let mut backoff = 1u64;
             loop {
-                let next = match link.call("watch", json!({ "topic": "app", "rev": rev })).await {
+                let mut params = json!({ "topic": "app", "rev": rev });
+                if let Some(epoch) = &epoch { params["epoch"] = json!(epoch); }
+                let next = match link.call("watch", params).await {
                     Ok(next) => next,
                     // On its own computer a brain that stopped is started again (`Brain::supervised`); only one that
                     // will not be is the end.
@@ -502,25 +508,44 @@ impl Kernel {
                         continue;
                     }
                 };
-                rev = next["rev"].as_u64().unwrap_or(rev);
+                let next_rev = next["rev"].as_u64().unwrap_or(0);
+                let next_epoch = next["epoch"].as_str().map(str::to_owned);
                 let commit = next["value"]["commit"].as_str().map(str::to_owned);
-                // A change the window runs nothing of (the brain's files, notes, an updater, a page of a space, which
-                // reloads itself) or a publish of a burst whose load comes when it pauses: the app shown stays as
-                // it is, with everything the person had open (`reach` in brain/src/app.ts). After a lost connection
-                // it is loaded anyway, since what came meanwhile is not known.
-                let quiet = next["value"]["window"] == json!(false) && !resync;
+                let mut quiet = next["value"]["window"] == false;
                 if !side.here {
-                    match cx.background_executor().spawn(crate::mirror::mirror(link.clone(), "live", copy.clone())).await {
+                    // A snapshot can cover several publishes. Swap only the named spaces when
+                    // we followed its immediate predecessor; otherwise reload the complete app.
+                    let contiguous = !resync && epoch == next_epoch && next_rev == rev + 1;
+                    let changed = match cx.background_executor().spawn(crate::mirror::app(link.clone(), side.home.clone(), next.clone())).await {
+                        Ok(changed) => changed,
+                        Err(_) if link.closed() => return,
                         Err(error) => {
                             eprintln!("{}", crate::mirror::describe(&error));
+                            cx.background_executor().timer(std::time::Duration::from_secs(backoff)).await;
+                            backoff = (2 * backoff).min(8);
+                            rev = 0; // request the latest snapshot; no later publish needed
+                            resync = true;
                             continue;
                         }
-                        // Back after a lost connection with nothing new: the app shown stays, with where the person is.
-                        Ok(0) if std::mem::take(&mut resync) => continue,
-                        Ok(_) => resync = false,
+                    };
+                    if link.closed() { return; }
+                    backoff = 1;
+                    if !pictures_started {
+                        pictures_started = true;
+                        let (link, uploads) = (link.clone(), side.home.join("uploads"));
+                        cx.background_executor().spawn(async move {
+                            if let Err(error) = crate::mirror::uploads(link, uploads).await { eprintln!("could not copy the pictures: {error:#}"); }
+                        }).detach();
                     }
+                    // An old Windows runtime imports from its previous slot. Its successor will
+                    // load the new slot; do not ask the old runtime to import from the old copy.
+                    if quiet && !(cfg!(windows) && changed) { side.bus.post("mirrored".into(), json!({"commit":commit})); }
+                    quiet = (!changed && resync) || (quiet && contiguous && !(cfg!(windows) && changed));
+                    resync = false;
                 }
-                if quiet && this.update(cx, |this, _| this.content.is_some() && this.side.id == side.id).unwrap_or(false) {
+                rev = next_rev;
+                epoch = next_epoch;
+                if quiet && this.update(cx, |this, _| this.content.is_some() && Arc::ptr_eq(&this.side, &side)).unwrap_or(false) {
                     continue;
                 }
                 if this.update_in(cx, |this, window, cx| this.arrived(&side, commit, window, cx)).is_err() {
@@ -535,7 +560,7 @@ impl Kernel {
     /// person shows it, and a publish there is told it loaded, since no window will (the agent's publish waits for
     /// that word).
     fn arrived(&mut self, side: &Arc<Side>, commit: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if side.id == self.side.id {
+        if Arc::ptr_eq(side, &self.side) {
             // The person is on the way to another side: this one is loaded anew when they come back.
             if self.incoming.as_ref().is_some_and(|(_, _, to)| to.id != side.id) {
                 return;
@@ -552,7 +577,7 @@ impl Kernel {
     /// once it has drawn (`mount`, `take_over`), where the person left it, since its `sessionStorage` is kept for as
     /// long as the program runs. A side with no copy of its app yet shows its wait at once.
     fn show_side(&mut self, side: Arc<Side>, window: &mut Window, cx: &mut Context<Self>) {
-        if side.id == self.side.id {
+        if Arc::ptr_eq(&side, &self.side) {
             // Back to where they are: a side on its way in is let go.
             if self.incoming.as_ref().is_some_and(|(_, _, to)| to.id != side.id) {
                 self.incoming = None;
@@ -669,7 +694,10 @@ impl Kernel {
         }
         let shown = side.id == self.side.id;
         let leaving = self.incoming.as_ref().is_some_and(|(_, _, to)| to.id == side.id);
-        let gone = sides::forget(&side);
+        if let Err(error) = sides::forget(&side) {
+            window.push_notification(format!("Could not clear this computer’s local files: {error}. Try Forget again."), cx);
+            return;
+        }
         if leaving {
             self.incoming = None;
             self.incoming_runtime = None;
@@ -681,7 +709,7 @@ impl Kernel {
             self.incoming_runtime = None;
             self.problem = None;
             self.waiting_since = None;
-            if gone && let Some(next) = sides::here().or_else(|| sides::all().first().cloned()) {
+            if let Some(next) = sides::here().or_else(|| sides::all().first().cloned()) {
                 self.show_side(next, window, cx);
             }
         }
@@ -1003,7 +1031,7 @@ impl Kernel {
         Self::load_fonts(live, cx);
         sides::under(side, || {
             // The manifest is the app's own, so what it asks for is what that app is allowed.
-            gpui_shell::set_capabilities(manifest.capabilities(live, &side.home.join("data")));
+            gpui_shell::set_capabilities(manifest.capabilities(live, &side.data));
             let application = runtime.load_application(live, manifest.entry()).context("loading the app")?;
             runtime.mount_application(&application, window, cx).context("starting the app")
         })
@@ -1015,7 +1043,7 @@ impl Kernel {
     /// at once it would be empty for a moment and come in again from nothing.
     fn mount(&mut self, side: Arc<Side>, commit: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(live) = side.live() else { return };
-        let swap = side.id != self.side.id;
+        let swap = !Arc::ptr_eq(&side, &self.side);
         // The new copy takes the keyboard as it starts: which field had it is noted first, for the hand-over.
         gpui_shell::keep::note_focus(window, cx);
         // The first copy goes into the runtime made at start; every later one into a runtime of its own.
@@ -1128,7 +1156,7 @@ impl Kernel {
         crate::ready::forget("window", cx);
         let mut swapped = false;
         if let Some((view, _, side)) = self.incoming.take() {
-            swapped = side.id != self.side.id;
+            swapped = !Arc::ptr_eq(&side, &self.side);
             if !swapped && let Some(shown) = self.content.as_ref() {
                 gpui_shell::keep::hand_over(shown, &view, window, cx);
             }
@@ -1345,10 +1373,10 @@ impl Kernel {
         let (fetched, wanted) =
             (self.side.brain.fetched.load(std::sync::atomic::Ordering::Relaxed), self.side.brain.wanted.load(std::sync::atomic::Ordering::Relaxed));
         // The first copy of the app is coming over: the Mac answered, and only the time it takes is left.
-        let copying = paired && !forgotten && wanted > 0 && fetched < wanted;
+        let copying = paired && self.side.brain.connected() && !forgotten && wanted > 0 && fetched < wanted;
         // A desktop installed as a window of another computer's Spaces says so in its own words.
         let desk = crate::DESKTOP;
-        if !paired && !desk {
+        if (!paired || forgotten) && !desk {
             return self.welcome(forgotten, cx).into_any_element();
         }
         let (title, words) = if !paired {
@@ -1537,7 +1565,7 @@ impl Kernel {
                     )
                     .child(
                         div().pt(px(10.)).text_size(px(17.)).line_height(relative(1.4)).text_color(muted).child(if forgotten {
-                            "Your Mac no longer knows this iPhone. Show a new code on the Mac and scan it."
+                            "Check the pairing on your Mac. If this iPhone is no longer listed, show a new code and scan it."
                         } else {
                             "Your spaces live on your Mac, with its AI. This app is a window onto them: the same spaces and conversations, in your pocket."
                         }),
@@ -1558,6 +1586,7 @@ impl Kernel {
                     .mx_auto()
                     .gap(px(14.))
                     .items_center()
+                    .children(self.others(dark, cx))
                     .child(self.scan_button("scan", "Scan the code", true, dark, cx))
                     .children(self.scan_problem.clone().map(|problem| {
                         div().max_w(px(320.)).text_size(px(13.)).text_center().text_color(muted).child(problem)
@@ -1735,17 +1764,17 @@ impl Render for Kernel {
         }
         // Files dropped anywhere on the window are the app's to take.
         let dropped = cx.listener(|this, dropped: &ExternalPaths, _, cx| {
-            let (brain, paths) = (this.brain.clone(), dropped.paths().to_vec());
-            cx.spawn(async move |_, _| files::hand_over(&brain, &paths).await).detach();
+            let (side, paths) = (this.side.clone(), dropped.paths().to_vec());
+            cx.spawn(async move |_, _| files::hand_over(&side, &paths).await).detach();
         });
         // A picture or files pasted into a field go where dropped ones go. Caught before the field, which would
         // insert nothing: it takes only text.
         let paste = cx.listener(|this, _: &gpui_kit::base::input::Paste, _, cx| {
             let Some((paths, folder)) = cx.read_from_clipboard().as_ref().and_then(files::pasted) else { return };
             cx.stop_propagation();
-            let brain = this.brain.clone();
+            let side = this.side.clone();
             cx.spawn(async move |_, _| {
-                files::hand_over(&brain, &paths).await;
+                files::hand_over(&side, &paths).await;
                 if let Some(folder) = folder {
                     drop(std::fs::remove_dir_all(folder));
                 }
@@ -1984,6 +2013,9 @@ pub fn run(components: FrozenComponentRegistry) {
     });
     application.run(move |cx| {
         crate::log::step("the application runs");
+        // The Apple Watch reaches the Mac through this phone (`watch.rs`).
+        #[cfg(target_os = "ios")]
+        crate::watch::start();
         gpui_shell::init_with_components(cx, &components);
         crate::log::step("components ready");
         #[cfg(target_os = "macos")]

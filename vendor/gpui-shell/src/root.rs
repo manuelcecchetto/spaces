@@ -156,6 +156,8 @@ pub struct ShellRoot {
     /// The performance HUD, while a script has asked for one. See
     /// [`ShellRoot::show_fps_monitor`].
     fps_hud: Option<FpsHudRequest>,
+    /// Draws the root again when a read-only touch selection changes, for its platform menu and magnifier.
+    _touch_selection: gpui::Subscription,
 }
 
 /// Where the performance HUD sits over the window and how it behaves.
@@ -220,6 +222,10 @@ impl ShellRoot {
     pub fn new(content: AnyView, window: &mut Window, cx: &mut Context<Self>) -> Self {
         install_key_bindings(cx);
         Self::spawn_toast_clock(window, cx);
+        let root = cx.entity().downgrade();
+        let touch_selection = TextSelection::observe_touch_selection(window, cx, move |cx| {
+            root.update(cx, |_, cx| cx.notify()).ok();
+        });
 
         Self {
             content,
@@ -234,6 +240,7 @@ impl ShellRoot {
             next_toast_ordinal: 0,
             tooltip_overlay: cx.new(|_| TooltipOverlay::new().render_with(render_tooltip)),
             fps_hud: None,
+            _touch_selection: touch_selection,
         }
     }
 
@@ -870,6 +877,7 @@ impl Render for ShellRoot {
             .children(self.sheet_layer(&colors, &spacing, cx))
             .children(self.dialog_layer(&colors, &radius, &spacing, cx))
             .child(self.toast_layer(&colors, &radius, &spacing, cx))
+            .child(read_only_selection_menu(window, cx))
             .child(self.tooltip_overlay.clone())
             .children(self.fps_layer(window, cx))
     }
@@ -1092,6 +1100,47 @@ impl ToastRequest {
 }
 
 /// Binds root navigation and selected-text copy once per `App`.
+/// The platform's own edit menu and magnifier over text selected in read-only text (a message, a page of a space),
+/// where the platform has them (iOS). gpui-base runs the long press and the handles and says where the selection is
+/// (`TextSelection::touch_selection`); a text field's menu is its own (`components::edit_menu`). Elsewhere it draws
+/// nothing: the menu of read-only text was never drawn there.
+fn read_only_selection_menu(window: &mut Window, cx: &mut App) -> AnyElement {
+    // The window's selection is one per window, so the root is its owner.
+    let owner = gpui::EntityId::from(u64::MAX - 7);
+    match window.take_edit_menu_action(owner) {
+        Some(gpui::EditMenuAction::Copy) => {
+            let text = TextSelection::selected_text(window, cx).trim().to_owned();
+            if !text.is_empty() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            TextSelection::close_edit_menu(window, cx);
+        }
+        Some(gpui::EditMenuAction::SelectAll) => TextSelection::select_all(window, cx),
+        None => {}
+    }
+    if window.take_edit_menu_dismissed(owner) {
+        TextSelection::close_edit_menu(window, cx);
+    }
+    // Where the platform shows its menu, gpui-component's drawn one stays away.
+    TextSelection::set_platform_menu(window.native_text_interaction(), window, cx);
+    let snapshot = TextSelection::platform_touch_selection(window, cx);
+    match snapshot.and_then(|snapshot| snapshot.dragging().map(|edge| snapshot.edge(edge))) {
+        Some(caret) => window.show_loupe(owner, caret),
+        None => window.hide_loupe(owner),
+    }
+    match snapshot.filter(|snapshot| snapshot.is_menu_open() && snapshot.dragging().is_none()) {
+        Some(snapshot) => {
+            let around = snapshot.bounds().unwrap_or(snapshot.start());
+            let _ = window.show_edit_menu(
+                owner,
+                gpui::NativeEditMenu { around, selected: !snapshot.is_empty(), editable: false },
+            );
+        }
+        None => window.hide_edit_menu(owner),
+    }
+    div().into_any_element()
+}
+
 fn install_key_bindings(cx: &mut App) {
     if cx.has_global::<KeyBindingsInstalled>() {
         return;

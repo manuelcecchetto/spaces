@@ -11,8 +11,8 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { Harness, createRegistry } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 
-import { aboutData, addData, deleteData, describeKeys, getData, listKeys, setData } from "../src/data.ts";
-import { as } from "../src/rpc.ts";
+import { aboutData, addData, deleteData, describeKeys, editData, getData, listKeys, setData } from "../src/data.ts";
+import { as, type Json } from "../src/rpc.ts";
 import { current } from "../src/topics.ts";
 
 /** A store in a folder of its own. No model is ever asked, so the models are a stand-in. */
@@ -144,6 +144,45 @@ test("data.keys lists what holds a value with its size, and a delete or a null t
 		await setData(harness, "old/a", 3, context);
 		assert.deepEqual(await listKeys(harness, context), ["keep/list", "old/a"]);
 		assert.ok(revisions(path, "app.value").every((kind) => kind === "base"), "a delete keeps no history either");
+	} finally {
+		await done();
+	}
+});
+
+test("edits made at once to a list both stay, which a get then a set loses", async () => {
+	const { harness, done } = await store();
+	try {
+		const items: Json[] = [{ id: "a", done: false }, { id: "b", done: false }, { id: "c", done: false, note: "x" }];
+		await setData(harness, "test/items", items, context);
+		// Two taps a millisecond apart, as a phone sends them.
+		const counts = await Promise.all([
+			editData(harness, "test/items", [{ id: "a", set: { done: true } }], context),
+			editData(harness, "test/items", [{ id: "b", set: { done: true } }], context),
+			editData(harness, "test/items", [{ id: "c", set: { note: null } }, { id: "gone", remove: true }], context),
+		]);
+		assert.deepEqual(counts, [1, 1, 1]);
+		assert.deepEqual(await getData(harness, "test/items", context), [{ id: "a", done: true }, { id: "b", done: true }, { id: "c", done: false }]);
+		assert.equal(await editData(harness, "test/items", [{ id: "a", remove: true }], context), 1);
+		assert.equal(await editData(harness, "test/items", [{ id: "b", set: { done: true } }], context), 0);
+		assert.deepEqual((await getData(harness, "test/items", context) as { id: string }[]).map((one) => one.id), ["b", "c"]);
+		await setData(harness, "test/one", { id: "a" }, context);
+		await assert.rejects(editData(harness, "test/one", [{ id: "a", remove: true }], context), /does not hold a list/);
+	} finally {
+		await done();
+	}
+});
+
+test("the same race with a get then a set loses a tick (why data.edit exists)", async () => {
+	const { harness, done } = await store();
+	try {
+		await setData(harness, "test/items", [{ id: "a", done: false }, { id: "b", done: false }], context);
+		const tick = async (id: string) => {
+			const now = (await getData(harness, "test/items", context)) as { id: string; done: boolean }[];
+			await setData(harness, "test/items", now.map((one) => (one.id === id ? { ...one, done: true } : one)), context);
+		};
+		await Promise.all([tick("a"), tick("b")]);
+		const after = (await getData(harness, "test/items", context)) as { done: boolean }[];
+		assert.equal(after.filter((one) => one.done).length, 1);
 	} finally {
 		await done();
 	}

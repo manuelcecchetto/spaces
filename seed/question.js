@@ -17,14 +17,15 @@ import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, Button, Input, InputState } from "gpui-base";
 import { call } from "brain";
 import { chats, follow, kept } from "./lib/brain.js";
-import { on } from "./lib/bus.js";
+import { connectionLost, said as reason } from "./lib/chat-actions.js";
+import { emit, on } from "./lib/bus.js";
 import { enter } from "./motion.js";
 import { depth, radius, space, tone, type } from "./theme.js";
 import { icon, iconButton, pill, pressed } from "./ui.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {{ label: string, words?: string, value?: string, default?: boolean, picture?: { src: string, width: number, height: number } }} Choice */
-/** @typedef {{ chat: number, id: string, question: string, options: string[], choices?: Choice[], extra?: Record<string, any> | null, at?: number, secret?: boolean, space: string | null, title: string }} Asked */
+/** @typedef {{ chat: number, run?: string, id: string, question: string, options: string[], choices?: Choice[], extra?: Record<string, any> | null, at?: number, secret?: boolean, space: string | null, title: string }} Asked */
 
 /** The answers a question offers, as records; a brain from before choices gives only their words. @param {Asked} asked @returns {Choice[]} */
 export const choicesOf = (asked) => (Array.isArray(asked.choices) ? asked.choices : (asked.options ?? []).map((label) => ({ label })));
@@ -62,6 +63,7 @@ export default class Question extends View {
     });
     /** When each question answers itself, by `<chat>/<id>`: `{ until, answer }` (`brain/questions.mjs`). @type {Record<string, { until: number, answer: string, label?: string }>} */
     this.timers = {};
+    this.holding = new Set();
     follow(cx, "questions/timers", (value) => {
       this.timers = value ?? {};
     });
@@ -128,6 +130,19 @@ export default class Question extends View {
     const asked = this.current();
     const timer = asked && this.timers[`${asked.chat}/${asked.id}`];
     return timer && timer.until > Date.now() ? timer : undefined;
+  }
+
+  hold(asked, cx) {
+    const key = `${asked.chat}/${asked.id}`;
+    if (this.holding.has(key)) return;
+    this.holding.add(key);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try { await call("questions.hold", { chat: asked.chat, question: asked.id }); }
+      catch (error) {
+        emit("action-error", { text: connectionLost(error) ? "Keep waiting was not confirmed. The Mac’s timer may still run." : reason(error) });
+      } finally { this.holding.delete(key); cx.notify(); }
+    });
   }
 
   /** Ticks or unticks an answer, while several may be picked. @param {number} index @param {Context} cx */
@@ -232,6 +247,7 @@ export default class Question extends View {
     const typed = field.value().trim() !== "" || this.picked.size > 0;
     const origin = this.origin(asked);
     const timer = this.timer();
+    const holding = this.holding.has(`${asked.chat}/${asked.id}`);
     return v_flex()
       .w_full()
       // Each question comes up as a new card, also when it follows another.
@@ -257,7 +273,7 @@ export default class Question extends View {
               .child(div().text_size(type.prose).line_height(1.5).text_color(colors.fg).child(asked.question)),
           )
           // Not answering ends the work that waits on the answer.
-          .child(iconButton(`answer-${asked.id}-stop`, "x", () => chats.stop(asked.chat, this.bare ? "notch" : "chat"), cx).mt(-4).mr(-4).tooltip("Stop")),
+          .child(iconButton(`answer-${asked.id}-stop`, "x", () => chats.stop(asked.chat, this.bare ? "notch" : "chat", asked.run ?? `question:${asked.id}`), cx).mt(-4).mr(-4).tooltip("Stop")),
       )
       .when(choices.length > 0, (el) =>
         el.child(
@@ -279,7 +295,7 @@ export default class Question extends View {
         ),
       )
       // It answers itself when the time is up: say with what, and leave a way to keep it waiting.
-      .when(timer !== undefined, (el) =>
+      .when(timer !== undefined || holding, (el) =>
         el.child(
           h_flex()
             .w_full()
@@ -293,15 +309,15 @@ export default class Question extends View {
                 .min_w_0()
                 .text_size(type.small)
                 .text_color(colors.muted)
-                .child(`Goes with “${timer?.label ?? timer?.answer ?? ""}” in ${left((timer?.until ?? 0) - Date.now())}`),
+                .child(holding ? "Asking the Mac to keep waiting…" : `Goes with “${timer?.label ?? timer?.answer ?? ""}” in ${left((timer?.until ?? 0) - Date.now())}`),
             )
             .child(
               pill(`answer-${asked.id}-hold`, cx)
                 .h(24)
                 .px(space.sm)
                 .text_size(type.small)
-                .on_click(() => void call("questions.hold", { chat: asked.chat, question: asked.id }).catch(() => undefined))
-                .child("Keep waiting"),
+                .on_click((_event, cx) => this.hold(asked, cx))
+                .child(holding ? "Pending…" : "Keep waiting"),
             ),
         ),
       )

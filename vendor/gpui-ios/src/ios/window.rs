@@ -305,6 +305,8 @@ pub(crate) struct IosWindowState {
     paste_control: RefCell<Option<(Retained<objc2_ui_kit::UIPasteControl>, PasteLook)>>,
     /// Called when the system's edit menu went away by itself.
     edit_menu_dismissed_callback: CallbackSlot<Box<dyn FnMut()>>,
+    /// Called when an item of a read-only edit menu is chosen.
+    edit_menu_action_callback: CallbackSlot<Box<dyn FnMut(gpui::EditMenuAction)>>,
     /// Current bounds in pixels
     bounds: Cell<Bounds<Pixels>>,
     /// Scale factor
@@ -482,6 +484,7 @@ impl IosWindow {
             text_input_view,
             paste_control: RefCell::new(None),
             edit_menu_dismissed_callback: CallbackSlot::default(),
+            edit_menu_action_callback: CallbackSlot::default(),
             bounds: Cell::new(screen_bounds),
             scale_factor: Cell::new(scale_factor),
             input_handler: CallbackSlot::default(),
@@ -835,6 +838,17 @@ impl IosWindowState {
         self.input_callback.with(|callback| callback(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke })));
     }
 
+    /// An item of a read-only edit menu was chosen.
+    pub(super) fn edit_menu_action(&self, action: gpui::EditMenuAction) {
+        self.edit_menu_action_callback.with(|callback| callback(action));
+    }
+
+    /// Whether iOS runs the focused field's caret, selection and menu (`UITextInteraction`). Set
+    /// `SPACES_DRAWN_SELECTION=1` to go back to the drawn ones, to compare.
+    pub(super) fn native_text_interaction(&self) -> bool {
+        std::env::var_os("SPACES_DRAWN_SELECTION").is_none()
+    }
+
     /// The system's edit menu went away by itself.
     pub(super) fn edit_menu_dismissed(&self) {
         self.edit_menu_dismissed_callback.with(|callback| callback());
@@ -1118,6 +1132,8 @@ impl PlatformWindow for IosWindow {
 
     fn draw(&self, scene: &Scene) {
         self.renderer.lock().draw(scene);
+        // The field may have moved or grown in this frame: iOS's caret and handles read their place again.
+        self.text_input_view.selection_layout_changed();
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
@@ -1171,6 +1187,18 @@ impl PlatformWindow for IosWindow {
 
     fn on_edit_menu_dismissed(&self, callback: Box<dyn FnMut()>) {
         self.state.edit_menu_dismissed_callback.set(callback);
+    }
+
+    fn on_edit_menu_action(&self, callback: Box<dyn FnMut(gpui::EditMenuAction)>) {
+        self.state.edit_menu_action_callback.set(callback);
+    }
+
+    fn set_loupe(&mut self, caret: Option<Bounds<Pixels>>) {
+        self.state.text_input_view.set_loupe(caret);
+    }
+
+    fn native_text_interaction(&self) -> bool {
+        self.state.native_text_interaction()
     }
 }
 

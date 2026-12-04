@@ -55,8 +55,9 @@ handle("ready", () => {
 // client follows one. A topic `brain.ts` has still to seed is answered as soon as it is there (`follow`).
 handle("watch", async (params) => {
 	if (typeof params.topic !== "string") throw new Error('"topic" must be a string');
-	return (await follow(params.topic, typeof params.rev === "number" ? params.rev : 0)) as unknown as Json;
-}, "Follows a topic: { topic, rev } waits until it is newer than rev and gives { value, rev }. brain.describe lists every topic.");
+	const rev = typeof params.rev === "number" ? params.rev : 0;
+	return follow(params.topic, rev, typeof params.epoch === "string" ? params.epoch : undefined);
+}, "Follows a topic: { topic, rev, epoch? } gives { value, rev, epoch } when the revision differs or the brain has restarted. brain.describe lists every topic.");
 
 // A window that switches to another computer's Spaces (`switch_to` in `src/kernel.rs`) asks this brain to stay: its
 // spaces' updaters, the phone and the agents go on, and the window of the other computer holds it (`brain.hold`) for as

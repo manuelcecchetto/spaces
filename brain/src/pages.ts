@@ -29,6 +29,7 @@ import { HOME, LIVE } from "./home.ts";
 import { device, fromDevice } from "./device.ts";
 import { as, invoke, type Json } from "./rpc.ts";
 import { reveal } from "./system.ts";
+import { current, has, wait } from "./topics.ts";
 
 /** The names a page asks for the bridge by. */
 const BRIDGE = new Set(["spaces.js", "pigna.js"]);
@@ -39,7 +40,7 @@ const TOKEN = randomBytes(18).toString("base64url");
  * that runs (commands), reads a secret or opens something on this computer (`files.open`): a page's text, or what it
  * shows from outside, must not reach a shell. Work for the agent goes through `here`, marked as the page's own.
  */
-export const METHODS = new Set(["data.get", "data.set", "data.add", "data.about", "remote.me", "watch", "files.pick"]);
+export const METHODS = new Set(["data.get", "data.set", "data.add", "data.edit", "data.about", "remote.me", "watch", "files.pick"]);
 /** What a page may follow: the app's data, and the topic that tells each change of it with who made it. */
 const FOLLOWS = (topic: unknown): boolean => typeof topic === "string" && (topic.startsWith("data/") || topic === "changes");
 /** The longest prompt a page may send the agent. */
@@ -193,7 +194,7 @@ export function pagesRoot(): Promise<string> {
  * page drew blank (2026-12-02). Sockets are not counted in those six. The page sends `{ id, topic, rev }` to follow and
  * `{ id, stop: true }` to stop; each value comes back as `{ id, value, rev }`, or `{ id, error }` for a topic a page may
  * not follow. A window of another computer reaches the pages through `pages_proxy.rs`, which passes plain requests
- * only: there the bridge follows by requests as before.
+ * only: there the bridge follows with a single bounded batch request instead.
  */
 function follows(request: IncomingMessage, socket: Duplex): void {
 	const url = new URL(request.url ?? "/", "http://127.0.0.1");
@@ -276,6 +277,67 @@ function follows(request: IncomingMessage, socket: Duplex): void {
 	socket.on("error", close);
 }
 
+// A phone proxy cannot upgrade a socket. One HTTP request holds all of a page's cursors. Every data
+// publication also updates `changes` (data.ts), so just one brain waiter can wake *all* the pages.
+// A closed or timed-out request retains no listener, even if none of its topics ever changes again.
+const pageChecks = new Set<() => void>();
+let listening = false;
+async function listenForData(): Promise<void> {
+	if (listening) return;
+	listening = true;
+	try {
+		while (pageChecks.size) {
+			await wait("changes", current("changes").rev);
+			for (const check of pageChecks) check();
+		}
+	} finally {
+		listening = false;
+	}
+}
+
+type Cursor = { id: number; topic: string; rev: number };
+async function batchFollow(request: IncomingMessage, response: ServerResponse): Promise<void> {
+	const batch = JSON.parse((await body(request)).toString("utf8")) as Cursor[];
+	if (!Array.isArray(batch) || !batch.length || !batch.every(row => Number.isSafeInteger(row?.id) && Number.isSafeInteger(row?.rev)))
+		return fail(response, 400, "a page follows a list of subscription ids and revisions");
+	if (!batch.every(row => FOLLOWS(row.topic))) return fail(response, 403, "a page follows data only: `data/<key>`, and `changes`");
+	// Use watch to load persisted keys before reading their cursors: current alone creates a null topic.
+	const errors = new Map<string, string>();
+	for (const topic of new Set(batch.map(row => row.topic))) {
+		if (has(topic)) continue;
+		try { await invoke("watch", { topic, rev: 0 }); }
+		catch (error) { errors.set(topic, String(error)); }
+	}
+	const changed = (): Json[] => {
+		const result: Json[] = [];
+		for (const { id, topic, rev } of batch) {
+			const error = errors.get(topic);
+			if (error !== undefined) result.push({ id, error });
+			else {
+				const next = current(topic);
+				if (rev !== next.rev) result.push({ id, ...next });
+			}
+		}
+		return result;
+	};
+	const ready = changed();
+	if (ready.length) return reply(response, ready);
+	if (response.destroyed) return;
+	const finish = () => {
+		pageChecks.delete(check);
+		clearTimeout(timer);
+		response.off("close", finish);
+		if (!response.destroyed) reply(response, changed());
+	};
+	const check = () => { if (batch.some(row => current(row.topic).rev !== row.rev)) finish(); };
+	// Six parked *pages* can still fill WebKit's six slots. Yield each slot periodically for queued files and saves;
+	// this also bounds a forward whose reply can no longer reach the phone.
+	const timer = setTimeout(finish, 4000);
+	response.once("close", finish);
+	pageChecks.add(check);
+	void listenForData();
+}
+
 function fail(response: ServerResponse, status: number, message: string): void {
 	if (response.headersSent) return void response.destroy();
 	response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
@@ -312,6 +374,7 @@ async function answer(request: IncomingMessage, response: ServerResponse): Promi
 	if (token !== TOKEN) return fail(response, 404, "not found");
 	const path = rest.map((part) => decodeURIComponent(part)).join("/");
 
+	if (request.method === "POST" && path === "follow") return batchFollow(request, response);
 	if (request.method === "POST" && path.startsWith("call/")) {
 		const method = path.slice("call/".length);
 		if (!METHODS.has(method)) return fail(response, 403, `a page cannot call "${method}"`);

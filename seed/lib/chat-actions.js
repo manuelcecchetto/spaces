@@ -1,5 +1,5 @@
 // Window-local actions layered over the brain's confirmed state, never written into its watch/patch ledger.
-// A send's reference is echoed in the turn/note id: identical text is not a receipt. No retries of a write.
+// A send's reference is echoed in the turn/note id: identical text is not a receipt. A lost reply is retried only with the same operation id.
 // Kept independent of GPUI so delayed, failed and reordered replies can be tested without a window.
 import { randomUUID } from "crypto";
 
@@ -9,8 +9,16 @@ export const said = (error) => {
   return text === "" ? "Try again." : /[.!?]$/.test(text) ? text : `${text}.`;
 };
 
+export const connectionLost = (error) => /connection was lost|not reachable|brain stopped/i.test(String(error?.message ?? error));
+export const liveRun = (view) => view?.run ?? view?.turns.findLast((turn) => turn.live && !turn.queued)?.id;
+
 export class ChatActions {
-  constructor(call, changed, event) {
+  /** @param {Function} call @param {Function} changed @param {Function} event @param {() => unknown} [place] @param {() => boolean} [linked] */
+  constructor(call, changed, event, place = () => undefined, linked = () => true) {
+    this.place = place;
+    this.linked = linked;
+    this.reconnect = new Set();
+    this.generation = 0;
     this.call = call;
     this.changed = changed;
     this.event = event;
@@ -24,6 +32,34 @@ export class ChatActions {
     this.readers = new Map();
     this.stops = new Map();
     this.answers = new Map();
+  }
+
+  link(up) {
+    if (!up) return;
+    this.generation++;
+    for (const resume of this.reconnect) resume();
+    this.reconnect.clear();
+  }
+
+  // A disconnect does not tell us whether the Mac acted. Preserve the request (including the place and target)
+  // until its receipt or an explicit refusal. The link can come back before the failed call wakes this window.
+  async operation(method, params, op = randomUUID(), receipt = () => undefined) {
+    const request = { ...params, op };
+    let triedUp = -1;
+    for (;;) {
+      const generation = this.generation;
+      try { return await this.call(method, request); }
+      catch (error) {
+        const accepted = receipt();
+        if (accepted !== undefined) return accepted;
+        if (!connectionLost(error)) throw error;
+        if (this.linked() && (this.generation !== generation || triedUp !== generation)) {
+          triedUp = this.generation;
+        } else await new Promise((resume) => this.reconnect.add(resume));
+        const placed = receipt();
+        if (placed !== undefined) return placed;
+      }
+    }
   }
 
   resolve(chat) { return this.aliases.get(chat) ?? chat; }
@@ -50,6 +86,7 @@ export class ChatActions {
     chat ??= this.next--;
     if (fresh && this.created.has(chat)) more = { ...this.created.get(chat).retry, ...more };
     const ref = `ui:${randomUUID()}`;
+    const here = this.place();
     const view = this.view(chat);
     // How it meets work under way (`whenBusy`, `whenIdle`, `onAbort` of chat.send): by default it steers that work.
     const mode = { ...(more.whenBusy ? { whenBusy: more.whenBusy } : {}), ...(more.whenIdle ? { whenIdle: more.whenIdle } : {}), ...(more.onAbort ? { onAbort: more.onAbort } : {}) };
@@ -63,14 +100,16 @@ export class ChatActions {
     const sent = Promise.resolve(stopping?.sent ?? creating).then(() => {
       const id = this.resolve(chat);
       if (this.stops.get(id)?.done) this.stops.delete(id);
-      return this.call("chat.send", {
+      return this.operation("chat.send", {
+        ...(here ? { here } : {}),
         text, reference: ref, files: entry.files.map((file) => file.src),
         ...(fresh ? (more.space ? { space: more.space } : {}) : { chat: this.resolve(chat) }),
         ...(more.model ? { model: more.model } : {}), ...(more.thinkingLevel ? { thinkingLevel: more.thinkingLevel } : {}),
         ...(more.shown ? { shown: more.shown } : {}),
         ...mode,
-      });
+      }, ref, () => entry.receipt);
     }).then((id) => {
+      entry.acknowledged = true;
       if (fresh) {
         this.aliases.set(chat, id);
         for (const pending of this.pending.values()) if (pending.chat === chat) pending.chat = id;
@@ -107,11 +146,31 @@ export class ChatActions {
     if (revision && before?.epoch === revision.epoch && before.rev > revision.rev) return;
     if (revision) this.revisions.set(chat, revision);
     this.views.set(chat, view);
-    if (!view.busy && this.stops.get(chat)?.done) this.stops.delete(chat);
-    for (const [ref, entry] of this.pending) {
-      if (this.resolve(entry.chat) !== chat) continue;
-      if (view.turns.some((turn) => turn.id === `said:${ref}` || turn.steps.some((step) => step.id === `note:${ref}`))) this.pending.delete(ref);
+    const stop = this.stops.get(chat);
+    if (stop && view.run && stop.run.startsWith("said:") && view.turns.some((t) => t.live && t.id === stop.run)) stop.run = view.run;
+    let changed = false;
+    if (stop && ((!view.busy && stop.done) || (view.busy && liveRun(view) && liveRun(view) !== stop.run))) {
+      this.stops.delete(chat);
+      changed = true;
     }
+    for (const [ref, entry] of this.pending) {
+      const id = this.resolve(entry.chat);
+      if (id >= 0 && id !== chat) continue;
+      const turn = view.turns.find((one) => one.id === `said:${ref}`);
+      let note;
+      if (!turn) for (const one of view.turns) {
+        note = one.steps.find((step) => step.id === `note:${ref}`);
+        if (note) break;
+      }
+      if ((turn && !turn.queued) || (note && !note.queued)) entry.receipt = chat;
+      // A new conversation still needs its local bubble until the real id resolves. A queued note is useful for
+      // drawing, but cannot prove acceptance: it may be the brain's own overlay while submit is still pending.
+      if (id === chat && (turn || note)) {
+        this.pending.delete(ref);
+        changed = true;
+      }
+    }
+    if (changed) this.changed();
   }
 
   view(chat) {
@@ -136,7 +195,10 @@ export class ChatActions {
   }
 
   topic(topic, value) {
-    if (topic === "questions") return (value ?? []).filter((one) => !this.stops.has(one.chat) && !this.answers.has(`${one.chat}/${one.id}`));
+    if (topic === "questions") return (value ?? []).filter((one) => {
+      const stop = this.stops.get(one.chat);
+      return !(stop && (stop.question === one.id || (one.run && stop.run === one.run))) && !this.answers.has(`${one.chat}/${one.id}`);
+    });
     if (topic === "assistants") {
       const next = { ...(value ?? {}) };
       for (const row of this.created.values()) if (row.space && row.sent) next[row.space] = row.id;
@@ -146,17 +208,25 @@ export class ChatActions {
     const rows = [...(value ?? [])];
     // A new conversation whose first send failed is kept only for its retry: no row stands for it meanwhile.
     for (const row of this.created.values()) if (row.sent) rows.unshift({ id: row.id, title: row.title, updatedAt: row.updatedAt, busy: this.view(row.id).busy, ...(row.space ? { space: row.space } : {}) });
-    return rows.map((row) => this.stops.has(row.id) ? { ...row, busy: false } : this.view(row.id).busy ? { ...row, busy: true } : row);
+    const sending = new Set([...this.pending.values()].filter((entry) => !entry.acknowledged).map((entry) => this.resolve(entry.chat)));
+    return rows.map((row) => {
+      const stop = this.stops.get(row.id);
+      return stop && !stop.done && (!row.run || row.run === stop.run) ? { ...row, busy: false } : sending.has(row.id) ? { ...row, busy: true } : row;
+    });
   }
 
-  stop(chat, place) {
+  stop(chat, place, target) {
     const id = this.resolve(chat);
     const held = this.stops.get(id);
-    if (held) return held.sent;
-    const state = {};
+    const raw = this.views.get(id);
+    const run = target ?? raw?.run ?? liveRun(this.view(chat));
+    if (held && (!run || held.run === run)) return held.sent;
+    if (target && raw?.run && target !== raw.run && !target.startsWith("question:") && !target.startsWith("said:")) return Promise.resolve();
+    if (!run) return Promise.resolve(); // No observed work: never send an unqualified Stop.
+    const state = { run, question: raw?.question?.id };
     this.stops.set(id, state);
     const entries = [...this.pending.values()].filter((entry) => this.resolve(entry.chat) === id);
-    const sent = Promise.allSettled(entries.map((entry) => entry.sent)).then(() => this.resolve(chat) < 0 ? null : this.call("chat.stop", { chat: this.resolve(chat) })).then((back) => {
+    const sent = Promise.allSettled(entries.map((entry) => entry.sent)).then(() => this.resolve(chat) < 0 ? null : this.operation("chat.stop", { chat: this.resolve(chat), run })).then((back) => {
       state.done = true;
       // A message sent with onAbort "keep" stays queued in the brain for the next run: it stays in sight here too.
       for (const entry of entries) if (!entry.keep) this.pending.delete(entry.ref);
@@ -165,9 +235,9 @@ export class ChatActions {
       const real = this.resolve(chat);
       const view = this.views.get(real);
       // Keep masking late busy patches until an idle snapshot confirms the stop (or a new send starts).
-      if (!view?.busy) this.stops.delete(real);
+      if (!view?.busy && this.stops.get(real) === state) this.stops.delete(real);
     }).catch((error) => {
-      this.stops.delete(this.resolve(chat));
+      if (this.stops.get(this.resolve(chat)) === state) this.stops.delete(this.resolve(chat));
       this.event("action-error", { text: `Could not stop the work. ${said(error)}` });
       throw error;
     }).finally(() => { this.changed(); });
@@ -180,7 +250,7 @@ export class ChatActions {
   answer(chat, question, text) {
     const key = `${chat}/${question}`;
     if (this.answers.has(key)) return this.answers.get(key);
-    const sent = Promise.resolve().then(() => this.call("chat.answer", { chat, question, text })).then((value) => {
+    const sent = Promise.resolve().then(() => this.operation("chat.answer", { chat, question, text })).then((value) => {
       this.event("answer-confirmed", { chat, question });
       return value;
     }).catch((error) => {

@@ -53,7 +53,7 @@ export function takePicked(place) {
 
 export default class Composer extends View {
   /**
-   * @param {{ chat?: number, busy?: boolean, place?: string, hint?: string } | undefined} props `hint` is what the
+   * @param {{ chat?: number, run?: string, busy?: boolean, place?: string, hint?: string } | undefined} props `hint` is what the
    * empty field says. @param {Context} cx
    */
   init(props, cx) {
@@ -197,7 +197,7 @@ export default class Composer extends View {
     else window.sessionStorage.setItem(`files:${this.place}`, JSON.stringify(this.files));
   }
 
-  /** @param {{ chat?: number, busy?: boolean, asking?: boolean, place?: string } | undefined} props */
+  /** @param {{ chat?: number, run?: string, busy?: boolean, asking?: boolean, place?: string } | undefined} props */
   update(props) {
     // What is attached stays with the words, which stay in the field as the person moves between conversations.
     if (props?.place !== undefined) this.place = props.place;
@@ -208,6 +208,7 @@ export default class Composer extends View {
     this.chat = props?.chat;
     /** The agent is working in that conversation. */
     this.busy = props?.busy ?? false;
+    this.stopTarget = props?.run;
     if (this.draft) this.restore();
   }
 
@@ -249,6 +250,7 @@ export default class Composer extends View {
     const attached = this.files.length + waiting > 0;
     // While the agent works and nothing is typed, the button stops it; otherwise it sends.
     const stop = this.busy && !ready;
+    const chat = this.chat, target = this.stopTarget;
     // On a phone, while the keyboard is down and nothing is in it: one line, no model, a pill.
     const line = TOUCH && (phone()?.keyboard ?? 0) === 0 && !this.choosing && !attached && this.draft.value() === "";
     const round = TOUCH ? (line ? 999 : 26) : radius.field;
@@ -277,14 +279,18 @@ export default class Composer extends View {
       .when(attached, (el) =>
         el.child(
           div()
+            .id(`files-${this.place}`)
             .absolute()
-            // A strip of tiles above the words, as the message will show them.
+            // A strip of tiles above the words, as the message will show them: one row, scrolled sideways when
+            // there are more than fit, so the field keeps its height and its controls stay free.
             .left(14)
             .right(14)
             .top(14)
+            .overflow_x_scroll()
             .child(
               attachments(this.files, colors, {
                 cx,
+                row: true,
                 waiting,
                 onRemove: (index, cx) => {
                   this.files.splice(index, 1);
@@ -312,7 +318,7 @@ export default class Composer extends View {
           .bottom(TOUCH ? 7 : 10)
           .child(
             stop
-              ? this.round("stop", "square", colors.fg, colors.pane, true, [], () => this.chat !== undefined && chats.stop(this.chat, this.place))
+              ? this.round("stop", "square", colors.fg, colors.pane, true, [], () => chat !== undefined && chats.stop(chat, this.place, target))
               : this.round(
                   "send",
                   "arrow-up",

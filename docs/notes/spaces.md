@@ -124,3 +124,5 @@ something; put only a rule that holds every time in `AGENTS.md`.
   `<space>/commands/<name>`; a run cut off by a restart is set to "stopped" at start (`settleCommands`). Pages cannot
   run commands. The publish gate parses every `commands.json`. A handler must use the `cx` it is given: one that
   closes over the render's `cx` changes state without drawing it (both `segmented`'s `onChoose` and `on_click`).
+
+- 2026-12-03, `data_get` paged (`brain/src/data-page.ts`). Every tool result is cut by the engine at 2,000 lines or 50 KB, keeping the head; `data_get` wrote indented JSON, so a list of ~150 records lost its newest ones silently (diet/meals, 48 KB: today's meals unseen). Now compact JSON, a list one record per line in pages under 40 KB / 1,500 lines, a first line saying which records and the next offset, `offset` (negative from the end), `limit` and `path`. Tried in `brain/test/data-page.test.ts`.

@@ -14,7 +14,8 @@ import { additionsReport, shellPrepare } from "./additions.ts";
 import { Answer, type Asked, type Choice } from "./calls.ts";
 import { afterLoad, announcePublished, behindOriginal, errorsSince, forgetful, listPages, listPlaced, listSpaces, PublishError, publish, SEED, unpublished } from "./app.ts";
 import { expand, tilde } from "./hints.ts";
-import { addData, getData, listKeys, setData } from "./data.ts";
+import { addData, editData, edits, getData, listKeys, setData } from "./data.ts";
+import { at, pageOf } from "./data-page.ts";
 import { checkSteps, look, STEP_KINDS } from "./look.ts";
 import { movedNote } from "./moved.ts";
 import { APP, LIVE, readConfig } from "./home.ts";
@@ -465,11 +466,24 @@ export function createAgentRegistry(host: AgentHost) {
 
 	const dataGet = defineTool({
 		name: "data_get",
-		description: 'Read a value of the app\'s data by its key, such as "todos/items". A key never written reads null.',
-		parameters: obj({ key: str() }),
+		description:
+			'Read a value of the app\'s data by its key, such as "todos/items". A key never written reads null. It comes as ' +
+			"compact JSON; a list comes one record per line, a page at a time when it is long, with a first line saying " +
+			"which records are shown and the offset of the next page. `offset` starts a page there (negative counts from " +
+			"the end: -20 is the newest 20), `limit` caps how many records, and `path` reads one part of the value " +
+			'("days.3", "settings.goal").',
+		parameters: obj({
+			key: str(),
+			path: opt(str({ description: 'A part of the value, by field names and list indexes joined with dots ("meals.-1.items")' })),
+			offset: opt(num({ description: "With a list: the first record to read; negative counts from the end" })),
+			limit: opt(num({ description: "With a list: how many records at most" })),
+		}),
 		replay: "safe",
 		execute: async (args, _api, context: Context) => {
-			const value = JSON.stringify(await getData(host.harness(), args.key, context), null, 2);
+			const whole = (await getData(host.harness(), args.key, context)) as Json;
+			const found = at(whole, args.path);
+			if (found.value === undefined) return failure(`${args.key} has nothing at "${args.path}": no "${found.missing}" there.`);
+			const value = pageOf(args.key, found.value, { path: args.path, offset: args.offset, limit: args.limit });
 			const from = fetchedBy(args.key);
 			// What an updater fetched was written by someone else: it is read as data, whatever it says.
 			return text(
@@ -501,11 +515,35 @@ export function createAgentRegistry(host: AgentHost) {
 		name: "data_set",
 		description:
 			"Write a value of the app's data. The whole value is replaced, and every view showing it updates at once. " +
-			"Read it first when you are changing part of it.",
+			"Read it first when you are changing part of it; to change some records of a list, use data_edit instead.",
 		parameters: obj({ key: str(), value: unknown({ description: "Any JSON value" }) }),
 		execute: async (args, api, context: Context) => {
 			await as(`agent:${api.conversationId}`, () => setData(host.harness(), args.key, args.value as Json, context));
 			return text(`Wrote ${args.key}.`);
+		},
+	});
+
+	const dataEdit = defineTool({
+		name: "data_edit",
+		description:
+			"Change records of the list a data key holds, found by their id: merge fields into each (a field set to null " +
+			"is taken off) or remove it. It does not read or rewrite the rest of the list, so a person ticking an item on " +
+			"their phone at the same moment keeps their tick. Use it instead of data_get then data_set to change, tick or " +
+			"remove records of a list.",
+		parameters: obj({
+			key: str(),
+			edits: arr(
+				obj({
+					id: str({ description: "The id of the record to change" }),
+					set: opt(unknown({ description: "Fields to set on it, such as { done: true }; null removes a field" })),
+					remove: opt(bool({ description: "true takes the record out of the list" })),
+				}),
+				{ description: "One or more changes, each to one record" },
+			),
+		}),
+		execute: async (args, api, context: Context) => {
+			const count = await as(`agent:${api.conversationId}`, () => editData(host.harness(), args.key, edits(args.edits), context));
+			return text(`Changed ${count} of ${args.edits.length} in ${args.key}.`);
 		},
 	});
 
@@ -572,7 +610,7 @@ export function createAgentRegistry(host: AgentHost) {
 	const app = () => defineExtension({
 		name: "app",
 		tools: [
-			publishTool, showTool, lookTool, askTool, errorsTool, updateTool, dataGet, dataSet, dataAdd, dataKeys,
+			publishTool, showTool, lookTool, askTool, errorsTool, updateTool, dataGet, dataSet, dataAdd, dataEdit, dataKeys,
 			...(webEnabled() ? [searchTool, fetchTool] : []),
 		],
 		sections: [

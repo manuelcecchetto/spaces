@@ -1,0 +1,62 @@
+name: SpacesWatch
+options:
+  bundleIdPrefix: app.usespaces
+  deploymentTarget:
+    watchOS: "11.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  SpacesWatch:
+    type: application
+    platform: watchOS
+    sources: [SpacesWatch, Shared]
+    dependencies:
+      - target: SpacesWidgets
+    info:
+      path: SpacesWatch/Info.plist
+      properties:
+        CFBundleDisplayName: Spaces
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: app.usespaces.phone
+        WKRunsIndependentlyOfCompanionApp: false
+        WKBackgroundModes: [workout-processing]
+        CFBundleURLTypes:
+          - CFBundleURLName: app.usespaces.watch
+            CFBundleURLSchemes: [spaces]
+        NSHealthShareUsageDescription: Spaces reads your heart rate, distance and energy during a workout a space runs.
+        NSHealthUpdateUsageDescription: Spaces saves the workouts its spaces record to Health.
+        NSLocationWhenInUseUsageDescription: Spaces records the route of an outdoor workout.
+    entitlements:
+      path: SpacesWatch/SpacesWatch.entitlements
+      properties:
+        com.apple.developer.healthkit: true
+        com.apple.developer.healthkit.access: []
+        keychain-access-groups: [SZZ5WBV4PY.app.usespaces.shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.usespaces.phone.watchkitapp
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  SpacesWidgets:
+    type: app-extension
+    platform: watchOS
+    sources: [Widgets, Shared]
+    info:
+      path: Widgets/Info.plist
+      properties:
+        CFBundleDisplayName: Spaces
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: Widgets/SpacesWidgets.entitlements
+      properties:
+        keychain-access-groups: [SZZ5WBV4PY.app.usespaces.shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.usespaces.phone.watchkitapp.widgets
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"

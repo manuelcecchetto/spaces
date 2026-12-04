@@ -16,7 +16,7 @@ import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { Harness } from "@earendil-works/pi-durable";
 import { listSpaces } from "./app.ts";
-import { addData, checkKey, getData, setData } from "./data.ts";
+import { addData, checkKey, editData, edits, getData, setData } from "./data.ts";
 import { HOME, LIVE } from "./home.ts";
 import { addedMethod } from "./additions.ts";
 import { as, invoke, type Json } from "./rpc.ts";
@@ -372,13 +372,18 @@ async function once(space: string, entry: Entry, why: Why): Promise<Outcome> {
 			context: { space, why, last: (entry.kept.last ?? null) as unknown as Json },
 			onCall: (method, params) => as(`update:${space}`, async () => {
 				if (method === "data.get") return getData(host.harness(), params.key as string, host.context);
-				if (method === "data.set" || method === "data.add") {
+				if (method === "data.set" || method === "data.add" || method === "data.edit") {
 					const key = params.key;
 					checkKey(key);
 					// What comes from outside stays in the keys of the space that fetched it.
 					if (!key.startsWith(`${space}/`))
 						throw new Error(`an updater writes only its own space's keys ("${space}/..."); got "${key}"`);
 					wrote.add(key);
+					if (method === "data.edit") {
+						const count = await editData(host.harness(), key, edits(params.edits), host.context);
+						if (count > 0) changed.add(key);
+						return count;
+					}
 					if (method === "data.add") {
 						changed.add(key);
 						return addData(host.harness(), key, Array.isArray(params.records) ? params.records : [], host.context);

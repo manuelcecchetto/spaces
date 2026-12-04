@@ -25,7 +25,7 @@ export const THINKING = { off: "Off", minimal: "Minimal", low: "Low", medium: "M
  */
 export const NOTCH = {
   hang: 34,
-  closed: { idle: 204, working: 184, done: 232, failed: 196, asking: 206 },
+  closed: { idle: 204, working: 184, done: 232, failed: 196, asking: 206, offline: 196 },
   wide: 540,
   full: 360,
   snap: 300,

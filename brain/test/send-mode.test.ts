@@ -78,7 +78,7 @@ test("Stop gives back a queued follow-up, and keeps one sent with onAbort keep f
 		await store.send(id, "give me back", undefined, [], undefined, {}, "ui:back", { whenBusy: "followUp" });
 		await store.send(id, "from another agent", undefined, [], undefined, {}, "ui:kept", { whenBusy: "followUp", onAbort: "keep" });
 		// The held reply does not hear the abort: it is let go while Stop waits for the run to end.
-		const stopping = store.stop(id);
+		const stopping = store.stop(id, (await view(id)).run);
 		setTimeout(first.release, 50);
 		const back = await stopping;
 		assert.equal(back.text, "give me back", "only the withdrawable message comes back");
@@ -92,4 +92,37 @@ test("Stop gives back a queued follow-up, and keeps one sent with onAbort keep f
 	} finally {
 		await done();
 	}
+});
+
+test("a delayed Stop cannot touch the new run, its unread input or its question", { timeout: 20_000 }, async () => {
+  const first = held("first"), second = held("second");
+  const { store, view, done } = await chatStore([first.step, second.step]);
+  try {
+    const id = await store.send(undefined, "one", undefined, [], undefined, {}, "ui:first");
+    const observed = (await view(id, v => v.busy)).run;
+    assert.match(observed, /^input:/, "continues can reuse a turn but never a placed submission"); first.release(); await view(id, v => !v.busy);
+    await store.send(id, "two", undefined, [], undefined, {}, "ui:second");
+    await view(id, v => v.busy); const answer = store.ask(id, "which?", ["yes"]); void answer.catch(() => {});
+    const question = (await view(id, v => v.question)).question.id;
+    await store.send(id, "keep this", undefined, [], undefined, {}, "ui:later", { whenBusy: "followUp" });
+    const late = store.stop(id, observed);
+    setTimeout(second.release, 100);
+    assert.deepEqual(await late, { text: "", files: [] });
+    store.answer(id, question, "yes"); assert.equal(await answer, "yes");
+  } finally { first.release(); second.release(); await done(); }
+});
+
+test("an optimistic Stop matches its first send and replays its exact unread return", { timeout: 20_000 }, async () => {
+  const { ChatOperations } = await import("../src/chats.ts");
+  const ops = new ChatOperations(), first = held("first");
+  const { store, view, done } = await chatStore([first.step]);
+  try {
+    const send = () => ops.run(undefined, "send", "press-1", () => store.send(undefined, "start", undefined, [], undefined, {}, "ui:start"));
+    const id = await send(); assert.equal(await send(), id); await view(id, v => v.busy);
+    await store.send(id, "unread", undefined, [], undefined, {}, "ui:back", { whenBusy: "followUp" });
+    const stop = () => ops.run(id, "stop", "press-2", () => store.stop(id, "said:ui:start"));
+    const stopped = stop(); setTimeout(first.release, 50);
+    assert.deepEqual(await stopped, { text: "unread", files: [] });
+    await view(id, v => !v.busy); assert.deepEqual(await stop(), { text: "unread", files: [] });
+  } finally { first.release(); await done(); }
 });

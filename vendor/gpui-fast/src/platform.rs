@@ -1316,6 +1316,18 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// Called when the platform's edit menu went away by itself (a tap
     /// elsewhere, or one of its items was chosen).
     fn on_edit_menu_dismissed(&self, _callback: Box<dyn FnMut()>) {}
+    /// Called when an item of a read-only edit menu (`editable: false`) is chosen.
+    fn on_edit_menu_action(&self, _callback: Box<dyn FnMut(EditMenuAction)>) {}
+    /// Show the platform's magnifier over `caret` (window coordinates) while a
+    /// selection handle is dragged, or take it away with None.
+    fn set_loupe(&mut self, _caret: Option<Bounds<Pixels>>) {}
+    /// Whether the platform itself runs the caret, selection, handles,
+    /// magnifier and edit menu of the focused text field (iOS's
+    /// `UITextInteraction`). A field then draws its text and leaves those
+    /// to the platform.
+    fn native_text_interaction(&self) -> bool {
+        false
+    }
     fn prompt(
         &self,
         level: PromptLevel,
@@ -2599,6 +2611,19 @@ pub struct NativeEditMenu {
     pub around: Bounds<Pixels>,
     /// Whether there is selected text, which Cut and Copy need.
     pub selected: bool,
+    /// Whether it stands over a text field (Cut, Copy, Paste and Select All as
+    /// the field's own shortcuts) or over read-only text (Copy and Select All,
+    /// reported back as [`EditMenuAction`]s).
+    pub editable: bool,
+}
+
+/// What a read-only edit menu's item asks for. See [`PlatformWindow::on_edit_menu_action`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditMenuAction {
+    /// Copy the selected text.
+    Copy,
+    /// Select all of the text the selection is in.
+    SelectAll,
 }
 
 /// See [`PlatformWindow::set_paste_control`].

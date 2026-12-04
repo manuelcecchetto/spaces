@@ -21,7 +21,7 @@ import Question from "./question.js";
 import { knowSpaces } from "./answer.js";
 import Settings, { SECTIONS, sectionOf, spaceSection } from "./settings.js";
 import { answered, app, chats, data, follow, kept, local, noting, updates, writtenHere } from "./lib/brain.js";
-import { away, computers, emit, on } from "./lib/bus.js";
+import { away, computers, emit, linked, on } from "./lib/bus.js";
 import { route } from "./lib/links.js";
 import { ago } from "./lib/format.js";
 import { family, runCost, runLabel } from "./runs.js";
@@ -363,21 +363,13 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       for (const model of value?.models ?? []) if (!seen.has(model.provider)) seen.set(model.provider, model.providerName ?? model.provider);
       this.accounts = [...seen].map(([id, name]) => ({ id, name }));
     });
+    chats.followLink(cx);
     // A computer was paired or forgotten: the switcher's list is read again.
     on(cx, "computers", () => undefined);
     on(cx, "onboarding", (what, cx) => (what === "close" ? this.unintroduce(cx) : this.introduce(cx)));
     /** Why a new version of the app is waiting, while one is: Settings › General says so, and its rows carry a dot. @type {string | null} */
     this.behind = null;
-    follow(cx, "app", (value, cx) => {
-      this.behind = value?.behind ?? null;
-      // A publish that changed one space alone: that space is imported anew, and nothing else of the window moves.
-      if (Array.isArray(value?.swap) && typeof value?.commit === "string" && this.swapped !== value.commit) {
-        const first = this.swapped === undefined;
-        this.swapped = value.commit;
-        // The value there when this copy started is what it was loaded with.
-        if (!first) void this.swap(value.swap, value.commit, cx);
-      } else if (this.swapped === undefined) this.swapped = value?.commit ?? null;
-    });
+    this.watchApp(cx);
     // While a row is marked, the sidebar is drawn again as the mark comes and goes.
     cx.timer.every(250, (cx) => {
       const age = this.published === null ? Infinity : Date.now() - this.published.at;
@@ -472,7 +464,9 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
     // A `spaces://` link opened from outside (`src/links.rs`), untrusted: `lib/links.js` decides what it does, by
     // default only `spaces://space/<id>` opening that space.
     on(cx, "link", (message) => {
-      const routed = route(message?.url, this.spaces.map((entry) => entry.id));
+      // A link-state notice has no URL. on() still redraws the phone with the host's current state.
+      if (typeof message?.url !== "string") return;
+      const routed = route(message.url, this.spaces.map((entry) => entry.id));
       if (routed?.open !== undefined) emit("open", routed.open);
     });
     // A click on the agent's notification (`src/notify.rs`): its conversation, in its space's notch when it has one.
@@ -511,6 +505,40 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
     // Once the window is drawn it takes the keyboard, so the shortcuts work before anything was pressed. A copy
     // loaded anew takes it when it is shown: hidden, it would take it from the field the person is typing in.
     if (this.launch) cx.timer.after(0, () => this.focus.focus());
+  }
+
+  /** A space-only publish swaps just its views; a paired window must wait for that commit's files. @param {Context} cx */
+  watchApp(cx) {
+    const paired = away();
+    /** @type {string | null | undefined} */
+    let announced;
+    /** @type {string | undefined} */
+    let mirrored;
+    // The opening snapshot is already mounted unless its own mirror finishes while we are watching.
+    let openingSnapshot = false;
+    /** Spaces changed while the local copy was catching up. @type {Set<string>} */
+    const changed = new Set();
+    const swapReady = (/** @type {Context} */ cx) => {
+      if (!announced || (paired && mirrored !== announced) || changed.size === 0) return;
+      const ids = [...changed];
+      changed.clear();
+      void this.swap(ids, announced, cx);
+    };
+    // The local mirror and the Mac's app topic arrive independently, in either order.
+    if (paired) on(cx, "mirrored", (copy, cx) => {
+      mirrored = copy?.commit;
+      swapReady(cx);
+    });
+    follow(cx, "app", (value, cx) => {
+      this.behind = value?.behind ?? null;
+      const commit = value?.commit ?? null;
+      if (announced === commit) return;
+      if (openingSnapshot) changed.clear();
+      openingSnapshot = announced === undefined;
+      announced = commit;
+      if ((!openingSnapshot || paired) && Array.isArray(value?.swap)) for (const id of value.swap) changed.add(id);
+      swapReady(cx);
+    });
   }
 
   /** Shows the introduction over the whole window. The look it wears is its own until it ends. @param {Context} cx */
@@ -691,16 +719,19 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       .child("count" in shown ? shown.count : shown.text);
   }
 
-  /** Brings the list of spaces in step with the published ones. @param {string[]} ids @param {Context} cx */
-  async load(ids, cx) {
-    const known = new Map(this.spaces.map((entry) => [entry.id, entry]));
-    for (const entry of this.spaces) if (!ids.includes(entry.id)) (entry.badge?.cancel(), entry.view !== undefined && this.letGo(entry.view, entry.fill));
-    const loaded = await Promise.all(
+  /**
+   * The sidebar's entry of each space: one already loaded as it is, a new one or one that failed imported (again).
+   * @param {string[]} ids @param {Map<string, Space>} known @param {Context} cx @returns {Promise<Space[]>}
+   */
+  async entries(ids, known, cx) {
+    return Promise.all(
       ids.map(async (id) => {
         const existing = known.get(id);
-        if (existing !== undefined) return existing;
+        // A space that failed is tried again: on a phone the list can name a new space before its files have come
+        // over, and a failure kept here stayed until the app was started again.
+        if (existing !== undefined && existing.failure === undefined) return existing;
         try {
-          const module = await import(`./spaces/${id}/main.js`);
+          const module = await import(`./spaces/${id}/main.js${existing === undefined ? "" : `?retry=${Date.now()}`}`);
           return {
             id,
             name: typeof module.name === "string" ? module.name : id,
@@ -719,6 +750,13 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
         }
       }),
     );
+  }
+
+  /** Brings the list of spaces in step with the published ones. @param {string[]} ids @param {Context} cx */
+  async load(ids, cx) {
+    const known = new Map(this.spaces.map((entry) => [entry.id, entry]));
+    for (const entry of this.spaces) if (!ids.includes(entry.id)) (entry.badge?.cancel(), entry.view !== undefined && this.letGo(entry.view, entry.fill));
+    const loaded = await this.entries(ids, known, cx);
     this.spaces = this.inOrder(loaded);
     // Answers draw a link to a space with its icon and name (`answer.js`).
     knowSpaces(this.spaces.map((entry) => ({ id: entry.id, name: entry.name, glyph: entry.glyph })));
@@ -935,8 +973,14 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
    */
   async step(place, cx) {
     if (place.home) return this.homeStep();
-    const entry = this.spaces.find((entry) => entry.id === place.space);
+    let entry = this.spaces.find((entry) => entry.id === place.space);
     if (entry === undefined) return undefined;
+    // Opened again after it failed: its files may have arrived since (a phone's copy catching up).
+    if (entry.failure !== undefined) {
+      const [again] = await this.entries([entry.id], new Map([[entry.id, entry]]), cx);
+      this.spaces = this.inOrder(this.spaces.map((one) => (one.id === again.id ? again : one)));
+      entry = again;
+    }
     const n = ++this.steps;
     if (typeof place.page !== "string") {
       if (entry.view === undefined && entry.View !== undefined) {
@@ -1599,7 +1643,9 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
         .justify_center()
         .bg(colors.window)
         .window_control_area("drag")
-        .child(ring("start-wait", cx));
+        .child(phone() !== null && !linked()
+          ? div().text_size(type.small).text_color(colors.muted).child("Reconnecting…")
+          : ring("start-wait", cx));
     const edges = phone();
     // What a space lays itself out in (`sheetWidth` in ui.js): the window less the sidebar or rail and the glass
     // around the sheet; on a phone, the width less its gutters. Set before the views below are drawn.

@@ -7,6 +7,7 @@
 //   spaces.data.get(key)                 the app's data, the same values the views and the agent read and write
 //   spaces.data.set(key, value)
 //   spaces.data.add(key, ...records)
+//   spaces.data.edit(key, edits)         changes records of a list by id, in one commit: [{ id, set?, remove? }]
 //   spaces.data.follow(key, onValue)     onValue(value) now and after every change, whoever made it; returns a stop
 //   spaces.data.about(key)               who changed it last and when: { by, at } or null; `by` is "host", a device's
 //                                       id or the brain's own work ("agent:<chat>", "update:<space>")
@@ -40,15 +41,48 @@
   const root = `${base.origin}/${base.pathname.split("/")[1]}`;
   const space = /\/spaces\/([^/]+)\/web\//.exec(location.pathname)?.[1] ?? "";
 
-  async function call(method, params) {
-    const response = await fetch(`${root}/call/${method}`, {
+  // A missing receipt is not a refusal. Never resend a mutation: its caller checks the saved data (for an append,
+  // the stable record ids), or the destination file, before deciding whether another save is needed.
+  async function request(path, options, saving = false) {
+    let answer, response;
+    try {
+      response = await fetch(`${root}/${path}`, options);
+      answer = await response.json();
+      if (response.status === 502 || response.status === 504 || (response.ok && !("result" in answer)))
+        throw new Error(answer?.error ?? "No reply from the Mac");
+    } catch (cause) {
+      if (!saving) throw cause;
+      const error = new Error("Save not confirmed. Check what was saved before trying again.", { cause });
+      error.name = "SaveOutcomeUnknown";
+      throw error;
+    }
+    if (!response.ok) throw new Error(answer.error);
+    return answer.result;
+  }
+
+  function call(method, params, saving = false) {
+    return request(`call/${method}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(params ?? {}),
-    });
-    const answer = await response.json();
-    if (!response.ok) throw new Error(answer.error);
-    return answer.result;
+    }, saving);
+  }
+
+  async function add(key, ...records) {
+    try {
+      return await call("data.add", { key, records: records.map((record) => record ?? null) }, true);
+    } catch (error) {
+      if (error.name === "SaveOutcomeUnknown" && records.length && records.every(record => typeof record?.id === "string" && record.id)) {
+        // A read can confirm presence, not *which* append committed or the length it returned. Do not invent a receipt.
+        const list = await call("data.get", { key }).catch(() => null);
+        if (Array.isArray(list)) {
+          const ids = new Set(list.map(record => record?.id));
+          const present = records.filter(record => ids.has(record.id)).length;
+          if (present) error.message = `Save not confirmed. ${present} of ${records.length} requested records already present. Do not add them again.`;
+        }
+      }
+      throw error;
+    }
   }
 
   const url = (src) => `${root}/${src}`;
@@ -70,10 +104,10 @@
   // Follows go over one WebSocket (`follows` in the brain's pages.ts): WebKit opens at most six connections to the
   // page server for all pages together, and a follow by plain requests holds one until the value changes, so a few
   // follows left no page room to load its files. Where no socket opens (a window of another computer, whose proxy
-  // passes plain requests only), a follow asks again and again as before.
+  // passes plain requests only), one bounded request carries the whole set of follows.
   const follows = new Map();
   let socket = null;
-  let sockets = true;
+  let sockets = typeof WebSocket === "function";
   let next = 1;
   function connect() {
     if (socket !== null || !sockets) return;
@@ -94,52 +128,63 @@
     ws.onclose = () => {
       socket = null;
       if (!opened) {
-        // No socket here: every follow asks by requests instead.
+        // No socket here: the proxy carries plain requests.
         sockets = false;
-        for (const [id, one] of follows) follows.delete(id), poll(one);
+        pollChanged();
         return;
       }
       if (follows.size > 0) setTimeout(connect, 1000);
     };
   }
 
-  function poll(one) {
-    (async () => {
-      while (!one.stopped) {
-        try {
-          const answer = await call("watch", { topic: one.topic, rev: one.rev });
-          one.rev = answer.rev;
-          if (!one.stopped) one.onValue(answer.value);
-        } catch {
-          await new Promise((resolve) => setTimeout(resolve, 1000));
+  let polling = false;
+  let held;
+  function pollChanged() {
+    held?.abort(); // Include new subscriptions immediately, and stop waiting when none remain.
+    if (polling) return;
+    polling = true;
+    queueMicrotask(async () => {
+      try {
+        while (follows.size) {
+          const batch = [...follows].map(([id, { topic, rev }]) => ({ id, topic, rev }));
+          const controller = new AbortController();
+          held = controller;
+          try {
+            const results = await request("follow", { method: "POST", body: JSON.stringify(batch), signal: controller.signal });
+            for (const { id, rev, value, error } of results) {
+              const one = follows.get(id);
+              if (!one) continue;
+              if (error !== undefined) { follows.delete(id); report(error); continue; }
+              one.rev = rev;
+              try { one.onValue(value); } catch (error) { report(error); }
+            }
+          } catch {
+            if (!controller.signal.aborted) await new Promise((resolve) => setTimeout(resolve, 1000));
+          } finally {
+            held = undefined;
+          }
         }
+      } finally {
+        polling = false;
       }
-    })();
+    });
   }
 
   function watch(topic, onValue) {
-    const one = { topic, rev: 0, onValue, stopped: false };
-    if (!sockets || typeof WebSocket !== "function") {
-      poll(one);
-      return () => {
-        one.stopped = true;
-      };
-    }
     const id = next++;
-    follows.set(id, one);
-    if (socket === null) connect();
+    follows.set(id, { topic, rev: 0, onValue });
+    if (!sockets) pollChanged();
+    else if (socket === null) connect();
     else if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id, topic, rev: 0 }));
     return () => {
-      one.stopped = true;
-      if (follows.delete(id) && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id, stop: true }));
+      if (!follows.delete(id)) return;
+      if (!sockets) pollChanged();
+      else if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id, stop: true }));
     };
   }
 
-  async function post(path, body) {
-    const response = await fetch(`${root}/${path}`, { method: "POST", body });
-    const answer = await response.json();
-    if (!response.ok) throw new Error(answer.error);
-    return answer.result;
+  function post(path, body, saving = false) {
+    return request(path, { method: "POST", body }, saving);
   }
 
   const spaces = {
@@ -147,8 +192,9 @@
     theme: null,
     data: {
       get: (key) => call("data.get", { key }),
-      set: (key, value) => call("data.set", { key, value: value ?? null }),
-      add: (key, ...records) => call("data.add", { key, records: records.map((record) => record ?? null) }),
+      set: (key, value) => call("data.set", { key, value: value ?? null }, true),
+      add,
+      edit: (key, edits) => call("data.edit", { key, edits }, true),
       about: (key) => call("data.about", { key }),
       follow: (key, onValue) => watch(`data/${key}`, onValue),
     },
@@ -173,13 +219,10 @@
       async save(path, data, options) {
         const body = data instanceof Blob ? data : new Blob([data]);
         const query = new URLSearchParams({ path, ...(options?.replace ? { replace: "1" } : {}) });
-        const response = await fetch(`${root}/save?${query}`, { method: "POST", body });
-        const answer = await response.json();
-        if (!response.ok) throw new Error(answer.error);
-        return answer.result;
+        return request(`save?${query}`, { method: "POST", body }, true);
       },
       async keep(name, data) {
-        const kept = await post(`keep?${new URLSearchParams({ name })}`, data instanceof Blob ? data : new Blob([data]));
+        const kept = await post(`keep?${new URLSearchParams({ name })}`, data instanceof Blob ? data : new Blob([data]), true);
         return { ...kept, url: url(kept.src) };
       },
       async reveal(path) {

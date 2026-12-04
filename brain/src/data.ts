@@ -137,6 +137,74 @@ export async function addData(harness: Harness, key: string, records: readonly J
 	return list.length;
 }
 
+/** One change of `editData`: the record with this id gets these fields (null removes one), or is taken out. */
+export type Edit = { id: string; set?: Record<string, Json>; remove?: boolean };
+
+/** The edits a request carries, checked: `{ id, set? , remove? }`, each id a non-empty string. */
+export function edits(value: unknown): Edit[] {
+	const list = Array.isArray(value) ? value : value && typeof value === "object" ? [value] : [];
+	if (list.length === 0) throw new Error("edits is a list of { id, set?: { field: value }, remove?: true }");
+	return list.map((one) => {
+		const { id, set, remove } = (one ?? {}) as Record<string, unknown>;
+		if (typeof id !== "string" || id === "") throw new Error("each edit names the record it changes by its id");
+		if (set !== undefined && (set === null || typeof set !== "object" || Array.isArray(set))) throw new Error(`the set of ${id} is an object of fields`);
+		return { id, ...(set ? { set: set as Record<string, Json> } : {}), ...(remove === true ? { remove: true } : {}) };
+	});
+}
+
+/**
+ * Changes records of the list a key holds, found by their `id`, in one commit: each edit merges its fields into its
+ * record (a field set to null is taken off) or takes it out. Two writers changing the list at once both keep their
+ * change, which a get then a set cannot promise (2026-12-03: two ticks a phone sent a millisecond apart read the same
+ * list, and the second write unticked the first). A record not in the list is left out of the count, not an error:
+ * someone else took it away. Returns how many records were changed.
+ */
+export async function editData(harness: Harness, key: string, changes: readonly Edit[], context: Context): Promise<number> {
+	checkKey(key);
+	const by = caller();
+	const at = Date.now();
+	let list: Json[] = [];
+	let count = 0;
+	await harness.commit(async (tx) => {
+		const doc = await tx.doc(Value, key, null);
+		if (doc.value !== null && !Array.isArray(doc.value))
+			throw new Error(`${key} does not hold a list, so its records cannot be edited; replace it with data_set instead`);
+		list = JSON.parse(JSON.stringify(doc.value ?? [])) as Json[];
+		const byId = new Map(changes.map((one) => [one.id, one]));
+		const next: Json[] = [];
+		for (const record of list) {
+			const id = record && typeof record === "object" && !Array.isArray(record) ? (record as Record<string, Json>).id : undefined;
+			const change = typeof id === "string" ? byId.get(id) : undefined;
+			if (!change) {
+				next.push(record);
+				continue;
+			}
+			if (change.remove) {
+				count++;
+				continue;
+			}
+			const merged = { ...(record as Record<string, Json>) };
+			for (const [field, value] of Object.entries(change.set ?? {})) {
+				if (field === "id") continue;
+				if (value === null) delete merged[field];
+				else merged[field] = value;
+			}
+			if (JSON.stringify(merged) !== JSON.stringify(record)) count++;
+			next.push(merged);
+		}
+		list = next;
+		if (count === 0) return;
+		doc.value = list;
+		doc.by = by;
+		doc.at = at;
+	}, context);
+	if (count > 0) {
+		publish(PREFIX + key, list);
+		told(key, by, at);
+	}
+	return count;
+}
+
 export async function listKeys(harness: Harness, context: Context): Promise<string[]> {
 	return [...((await harness.snapshot(Keys, context))?.keys ?? [])].sort();
 }

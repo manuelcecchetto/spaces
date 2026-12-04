@@ -60,8 +60,10 @@ export class Page extends View {
   init(props, cx) {
     this.space = props.space;
     this.file = props.file ?? "index.html";
-    /** Where the brain serves the pages, once it said. @type {string | undefined} */
-    this.root = undefined;
+    /** The URL includes both the current brain's token and the revision of this space's web folder. */
+    this.address = undefined;
+    this.lookup = 0;
+    this.retrying = false;
     /** @type {any} */
     this.state = undefined;
     /** The look the page was last told, as JSON. */
@@ -74,32 +76,40 @@ export class Page extends View {
           if (open === true) this.covered.add(name);
           else this.covered.delete(name);
         });
-    // A publish that changed only this space's page does not load the app anew (`reach` in the brain's app.ts): the
-    // page loads its new files alone, and everything else in the window stays as it was.
-    /** The newest change of the app seen, so the first value (the one before this page opened) reloads nothing. */
-    this.seen = undefined;
-    /** Whether the change this copy of the app was loaded for also changed this page's files. */
-    this.stale = false;
-    follow(cx, "app", (value) => {
-      const commit = value?.commit ?? null;
-      const first = this.seen === undefined;
-      if (commit === this.seen) return;
-      this.seen = commit;
-      const mine = Array.isArray(value?.web) && value.web.includes(this.space);
-      if (first) {
-        this.stale = mine;
-        // The page was already taken over before this arrived: it loads its new files now.
-        if (mine && this.state?.adopted?.() && !this.refreshed) (this.refreshed = true), this.state.reload();
-        return;
-      }
-      if (this.state && mine) this.state.reload();
+    this.refresh(cx);
+    on(cx, "link", (link, cx) => {
+      if (link?.up) this.refresh(cx);
     });
+    follow(cx, "app", (value, cx) => {
+      if (value?.web?.includes(this.space)) this.refresh(cx);
+    });
+  }
+
+  /** A lookup and its retry sleep belong to the view. A newer reconnect or publish supersedes an older reply. */
+  refresh(cx) {
+    const lookup = ++this.lookup;
     cx.spawn(async (cx) => {
-      try {
-        this.root = (await call("pages.root", {})).root;
+      while (lookup === this.lookup) {
+        let address;
+        try {
+          const [{ root }, { stamp }] = await Promise.all([call("pages.root", {}), call("pages.stamp", { space: this.space })]);
+          address = `${root}/spaces/${this.space}/web/${this.file}?v=${encodeURIComponent(stamp)}`;
+        } catch {
+          if (lookup !== this.lookup) return;
+          this.retrying = true;
+          cx.notify();
+          await cx.sleep(1000);
+          continue;
+        }
+        if (lookup !== this.lookup) return;
+        this.retrying = false;
+        if (address !== this.address) {
+          this.address = address;
+          // WebViewState adopts by URL across publishes. Keep that key in step with what is actually shown.
+          this.state = undefined;
+        }
         cx.notify();
-      } catch (error) {
-        console.log(`the page of ${this.space} cannot be shown: ${String(error)}`);
+        return;
       }
     });
   }
@@ -107,8 +117,8 @@ export class Page extends View {
   /** @param {import("gpui-kit").Context} cx */
   render(cx) {
     const look = JSON.stringify(looks(cx));
-    if (this.state === undefined && this.root !== undefined) {
-      this.state = WebViewState(`${this.root}/spaces/${this.space}/web/${this.file}#theme=${encodeURIComponent(look)}`);
+    if (this.state === undefined && this.address !== undefined) {
+      this.state = WebViewState(`${this.address}#theme=${encodeURIComponent(look)}`);
       this.told = look;
       // A copy of the app loaded anew (a publish) takes over the page the copy before showed, as it was: what is open
       // in it, what can be undone, a call. It loads again only when that publish changed its own files.
@@ -116,8 +126,7 @@ export class Page extends View {
       if (typeof this.state.adopted === "function" && this.state.adopted()) {
         const state = this.state;
         cx.timer.after(0, () => {
-          if (this.stale && !this.refreshed) (this.refreshed = true), state.reload();
-          else state.evaluate_script(`window.spaces && window.spaces.retheme(${look})`);
+          state.evaluate_script(`window.spaces && window.spaces.retheme(${look})`);
         });
       }
     } else if (this.state !== undefined && look !== this.told) {
@@ -133,6 +142,7 @@ export class Page extends View {
       .absolute()
       .inset_0()
       .overflow_hidden()
+      .when(!state && this.retrying, (el) => el.flex().items_center().justify_center().text_color(tone(cx).muted).child("Waiting for the Mac…"))
       .when(state !== undefined, (el) =>
         el.child(
           div()

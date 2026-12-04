@@ -10,7 +10,7 @@ import { HANG } from "./notch.js";
 import { SIDE } from "./layout.js";
 import Settings from "./settings.js";
 import { app, follow } from "./lib/brain.js";
-import { emit, on } from "./lib/bus.js";
+import { emit, linked, on } from "./lib/bus.js";
 import { phone } from "host";
 import { enter, motion } from "./motion.js";
 import { depth, frame, paper, radius, scrim, space, tone, type } from "./theme.js";
@@ -73,12 +73,14 @@ export const Phone = (Base) =>
       // A space's end scrolls clear of the notch, and of a question pinned over it.
       // The closed notch stands in the top right corner, so only a question pinned over the bottom needs room there.
       this.room = asking ? ROOM : 0;
+      const statusHeight = linked() ? 0 : space.lg;
       const sheet = div()
         .flex_1()
         .min_h_0()
         .w_full()
         .rounded_t(radius.box)
         .rounded_b(bottom)
+        .pt(statusHeight)
         .pb(home)
         .bg(colors.pane)
         .shadow(depth(cx).sheet)
@@ -92,6 +94,8 @@ export const Phone = (Base) =>
                 .map(enter(`stage-${this.stage}`, cx, { order: 0, rise: 8 }))
                 .child(this.section !== undefined ? this.settingsPane() : this.sheetChat()),
         )
+        .when(statusHeight > 0, (el) => el.child(div().absolute().top_0().left_0().right_0().h(statusHeight)
+          .flex().justify_center().items_center().text_size(type.small).text_color(colors.muted).child("Reconnecting…")))
         .child(this.parking(cx))
         .child(this.pinned(asking, cx, home + (current !== undefined ? HANG : 0)))
         // Closed, the notch is a button in the bottom-right corner; open, it takes the sheet's width.
@@ -124,7 +128,7 @@ export const Phone = (Base) =>
         .when(!docked, (el) => el.child(
           afloat(MENU_BUTTON.box, cx)
             .absolute()
-            .top(edges.top + TOP + MENU_BUTTON.inset)
+            .top(edges.top + TOP + statusHeight + MENU_BUTTON.inset)
             .left(edges.left + GUTTER + MENU_BUTTON.inset)
             .child(
               iconButton("phone-menu", "menu", (_event, cx) => {
@@ -142,7 +146,7 @@ export const Phone = (Base) =>
           el.child(
             h_flex()
               .absolute()
-              .top(edges.top + TOP + MENU_BUTTON.inset)
+              .top(edges.top + TOP + statusHeight + MENU_BUTTON.inset)
               .left(docked ? wide : 0)
               .right(0)
               .justify_center()

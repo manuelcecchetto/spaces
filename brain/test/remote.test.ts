@@ -18,18 +18,18 @@ writeFileSync(join(home, "secret.txt"), "not for phones");
 
 const { caller, handle, invoke } = await import("../src/rpc.ts");
 const { listFiles, open, pairLink, reachable, readWithin, seal, sessionKeys, startRemote } = await import("../src/remote.ts");
-const { current } = await import("../src/topics.ts");
+const { current, follow, followers, publish, seed, wait } = await import("../src/topics.ts");
 const awaitedMirror = await import("../src/remote.ts");
 handle("test.echo", (params) => params.text ?? null);
 startRemote();
 
-type Pairing = { port: number; hosts: string[]; id: string; key: string; name?: string };
+type Pairing = { port: number; hosts: string[]; id: string; key: string; name?: string; host: string };
 
 /** A phone: the hello, the Mac's nonce, then sealed requests. */
 async function session(
 	pairing: Pairing,
 	tamper = false,
-): Promise<{ ask: (method: string, params?: object) => Promise<unknown>; socket: Socket; closed: Promise<void>; unasked: Promise<Record<string, unknown>> }> {
+): Promise<{ ask: (method: string, params?: object) => Promise<unknown>; socket: Socket; closed: Promise<void>; notices: Record<string, unknown>[]; refusal?: Record<string, unknown>; unasked: Promise<Record<string, unknown>> }> {
 	const socket = connect(pairing.port, "127.0.0.1");
 	await new Promise<void>((resolve, reject) => (socket.once("connect", resolve), socket.once("error", reject)));
 	const mine = randomBytes(16);
@@ -41,13 +41,17 @@ async function session(
 	const waiting = new Map<number, (value: unknown) => void>();
 	let told: (message: Record<string, unknown>) => void = () => {};
 	const unasked = new Promise<Record<string, unknown>>((resolve) => (told = resolve));
+	const notices: Record<string, unknown>[] = [];
+	let refusal: Record<string, unknown> | undefined;
 	const ready = new Promise<void>((resolve) => {
 		socket.on("data", (chunk: Buffer) => {
 			buffered = Buffer.concat([buffered, chunk]);
 			if (keys === undefined) {
 				const end = buffered.indexOf(0x0a);
 				if (end < 0) return;
-				const theirs = Buffer.from(JSON.parse(buffered.subarray(0, end).toString()).nonce, "base64");
+				const hello = JSON.parse(buffered.subarray(0, end).toString());
+				if (hello.refused) { refusal = hello; return; }
+				const theirs = Buffer.from(hello.nonce, "base64");
 				buffered = buffered.subarray(end + 1);
 				keys = sessionKeys(Buffer.from(pairing.key, "base64"), mine, theirs);
 				resolve();
@@ -63,7 +67,7 @@ async function session(
 					return;
 				}
 				buffered = buffered.subarray(4 + length);
-				if (message.id === undefined) told(message);
+				if (message.id === undefined) { notices.push(message); told(message); }
 				else waiting.get(message.id)?.(message.error ?? message.result);
 			}
 		});
@@ -79,8 +83,21 @@ async function session(
 			if (tamper) frame[frame.length - 1] ^= 1;
 			socket.write(frame);
 		});
-	return { ask, socket, closed, unasked };
+	return { ask, socket, closed, unasked, notices, refusal };
 }
+
+test("forgetting the only connected phone sends its sealed notice before the listener stops", async () => {
+	const pairing = (await invoke("remote.pair", { name: "Live" })) as Pairing;
+	const { ask, closed, notices } = await session(pairing);
+	assert.equal(await ask("test.echo", { text: "up" }), "up");
+	const listed = () => (current("remote/devices").value as { id: string; connected: boolean }[]).find((one) => one.id === pairing.id);
+	assert.equal(listed()?.connected, true);
+	assert.equal((await invoke("remote.devices", {}) as unknown[]).length, 1);
+	await invoke("remote.unpair", { id: pairing.id });
+	await Promise.race([closed, new Promise((_, reject) => setTimeout(() => reject(new Error("still connected after it was forgotten")), 2000))]);
+	assert.equal(listed(), undefined);
+	assert.deepEqual(notices.at(-1), { forgotten: true }, "last sealed frame precedes EOF");
+});
 
 test("a paired phone opens a session and is answered, sealed", async () => {
 	const pairing = (await invoke("remote.pair", { name: "Test phone" })) as Pairing;
@@ -105,10 +122,11 @@ test("a phone is told where the Mac is now at every connection, sealed, so it fo
 	socket.destroy();
 });
 
-test("a device that is not paired, or a frame not sealed with its key, gets nothing", async () => {
+test("an unknown device gets only a refusal; a wrong key or broken frame gets no RPC answer", async () => {
 	const pairing = (await invoke("remote.pair", {})) as Pairing;
 	const stranger = await session({ ...pairing, id: "not-a-device" });
 	await stranger.closed;
+	assert.deepEqual(stranger.refusal, { refused: "unknown-device", host: pairing.host });
 	const wrongKey = await session({ ...pairing, key: randomBytes(32).toString("base64") });
 	// The hello succeeds (the Mac cannot tell yet), but the first sealed request closes the connection unanswered.
 	let answered = false;
@@ -285,6 +303,12 @@ test("the pairing is also the link a phone's Camera opens, and its QR code", asy
 	assert.ok(!pairing.hosts.some((host) => host.startsWith("169.254.")), "no link-local address");
 	assert.ok(typeof pairing.name === "string" && pairing.name !== "", "the link names this computer");
 	assert.equal(decodeURIComponent(fields.n), pairing.name);
+	assert.match(pairing.host, /^[0-9a-f-]{36}$/);
+	assert.equal(fields.host, pairing.host);
+	assert.equal(JSON.parse(readFileSync(join(home, "remote.json"), "utf8")).host.id, pairing.host);
+	const next = await invoke("remote.pair", {}) as Pairing;
+	assert.equal(next.host, pairing.host);
+	assert.notEqual(next.id, pairing.id);
 	assert.ok(pairing.qr.length >= 21 && pairing.qr.every((row) => row.length === pairing.qr.length && /^[01]+$/.test(row)));
 });
 
@@ -300,17 +324,6 @@ test("showing the code again replaces a pairing never used, and keeps one that c
 	const refused = await session(unused);
 	await refused.closed;
 	socket.destroy();
-});
-
-test("a phone shows as connected while it is, and forgetting it cuts it off at once", async () => {
-	const pairing = (await invoke("remote.pair", { name: "Live" })) as Pairing;
-	const { ask, closed } = await session(pairing);
-	assert.equal(await ask("test.echo", { text: "up" }), "up");
-	const listed = () => (current("remote/devices").value as { id: string; connected: boolean }[]).find((one) => one.id === pairing.id);
-	assert.equal(listed()?.connected, true);
-	await invoke("remote.unpair", { id: pairing.id });
-	await Promise.race([closed, new Promise((_, reject) => setTimeout(() => reject(new Error("still connected after it was forgotten")), 2000))]);
-	assert.equal(listed(), undefined);
 });
 
 test("a phone is given the addresses it can reach, Tailscale's last", () => {
@@ -471,6 +484,53 @@ test("a device's name and profile never reach the agent's prompt", () => {
 	for (const file of ["agent.ts", "chats.ts", "chat.ts", "hints.ts", "additions.ts"]) {
 		const source = readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
 		assert.doesNotMatch(source, /remote\/devices|remote\.devices|remote\/host|remote\.me|\.profile\b/, `${file} must not read devices' names or profiles`);
+	}
+});
+
+test("a closed phone connection loses only its own watches, never an accepted write", { timeout: 3000 }, async () => {
+	const pairing = await invoke("remote.pair", {}) as Pairing;
+	const one = await session(pairing);
+	const two = await session(pairing);
+	const topic = "quiet-link-test";
+	const writes = "accepted-write-test";
+	seed(topic, null);
+	seed(writes, null);
+	handle("watch", () => follow(topic, 1));
+	handle("chat.watch", () => wait(topic, 1));
+	let completed = false;
+	handle("test.write", async () => { await wait(writes, 1); completed = true; return null; });
+	try {
+		void one.ask("watch");
+		void one.ask("chat.watch");
+		void one.ask("test.write");
+		const live = two.ask("watch");
+		await Promise.all([one.ask("test.echo"), two.ask("test.echo")]);
+		assert.equal(followers()[topic], 3);
+		const gone = wait("remote/devices", current("remote/devices").rev);
+		one.socket.destroy();
+		await gone;
+		assert.equal(followers()[topic], 1);
+		assert.equal(followers()[writes], 1);
+		publish(topic, "next");
+		publish(writes, "go");
+		assert.equal((await live as { value: string }).value, "next");
+		assert.equal(completed, true);
+	} finally { one.socket.destroy(); two.socket.destroy(); }
+});
+
+test("stream snapshots identify the run: only another epoch ignores the matching revision", async () => {
+	for (const name of ["ui", "notifications/all", "quiet-list"]) {
+		seed(name, "snapshot");
+		const first = await follow(name, 0);
+		assert.equal(typeof first.epoch, "string");
+		const same = follow(name, first.rev, first.epoch);
+		const legacy = follow(name, first.rev);
+		const fresh = follow(name, first.rev, "another-run");
+		assert.equal(followers()[name], 2);
+		assert.deepEqual(await fresh, first);
+		publish(name, "next");
+		for (const value of await Promise.all([same, legacy]))
+			assert.deepEqual(value, { value: "next", rev: first.rev + 1, epoch: first.epoch });
 	}
 });
 

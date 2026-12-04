@@ -6,6 +6,12 @@ These notes are the history behind `AGENTS.md`: what was built, why, what broke 
 date. Read the entries for the files you touch before changing them. Add a dated entry here when a change teaches
 something; put only a rule that holds every time in `AGENTS.md`.
 
+- 0.1.31 (2026-12-02, desktop only: `chat-recall` and `page-sockets`, both brain and seed, no Rust): the Mac job of
+  the Release workflow was cancelled after 15 minutes waiting for a runner ("not acquired by Runner of type hosted",
+  GitHub short of macOS arm64 machines) while Windows and Linux finished; `gh run rerun <id> --failed` built it in 18
+  minutes. `gh run watch --exit-status` exits 1 for that, so read the job's annotations before taking it for a build
+  failure. Tried from the notarized DMG on a new home under `env -i`: `behind` null, every addition loaded,
+  `recall.sqlite` made.
 - 0.1.30 (2026-12-01, desktop only, three queued branches): `split-main-js` conflicted in `seed/main.js` with every
   branch that edited it before the split; take the split's file and re-apply the other branch's hunks where the code
   now lives (`sidebar.js` for the runs fold). A test that reads `seed/main.js` for something that moved (phone.test.ts,

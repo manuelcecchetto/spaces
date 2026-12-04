@@ -8,7 +8,7 @@ import { h_flex, v_flex, Button, Popover } from "gpui-base";
 import { ShimmerText, Spinner } from "gpui-component";
 import { arrived, enter, motion } from "./motion.js";
 import { depth, dim, frame, radius, shade, shape, space, tone, type } from "./theme.js";
-import { back } from "./lib/bus.js";
+import { back, emit } from "./lib/bus.js";
 import { agent, files, updates } from "./lib/brain.js";
 import { ago } from "./lib/format.js";
 import { phone } from "host";
@@ -360,29 +360,53 @@ export const menuItem = ({ id, glyph, label, chosen = false, danger = false, onC
 /**
  * What a field's "+" does on a phone: the system's own menu (as the "+" of the Claude and ChatGPT apps) of where an
  * attachment comes from, the photo library (several at once), the camera or Files, each the system's own picker,
- * which attaches what the person picked (`files.photos`). Where the phone has no such menu (before iOS 17.4, or an
+ * which keeps the picked bytes in the field until upload succeeds or the person discards them. Where the phone has no such menu (before iOS 17.4, or an
  * older phone app) it is drawn here instead. `state` is the view's own `{ open: false }`; `button` is the "+" itself,
  * which needs no click of its own. On a Mac the "+" opens the Mac's dialog (`files.pick`) instead: use this only where
  * `phone()` is not null.
- * @param {string} id @param {{ open: boolean }} state @param {Element} button
+ * @param {string} id @param {{ open: boolean, busy?: boolean, upload?: () => Promise<import("./lib/brain.js").Upload[]> }} state @param {Element} button
  * @param {(files: import("./lib/brain.js").Upload[], cx: Context) => void} onPicked @param {Context} cx
  */
 export const photoMenu = (id, state, button, onPicked, cx) => {
-  /** @param {"library" | "camera" | "files"} source @param {Context} cx */
-  const pick = (source, cx) =>
-    cx.spawn(async (cx) => {
-      try {
-        const picked = await files.photos(source);
-        if (picked.length > 0) onPicked(picked, cx);
-      } catch (error) {
-        console.log(`no picture from the ${source}: ${String(error)}`);
-      }
-    });
-  const take = (/** @type {"library" | "camera" | "files"} */ source) => (/** @type {unknown} */ _event, /** @type {Context} */ cx) => {
+  /** No source on Retry: use the same bytes and receipt id, not a second camera session.
+   * @param {Context} cx @param {"library" | "camera" | "files"} [source] */
+  const pick = (cx, source) => {
+    if (state.busy) return;
     state.open = false;
+    state.busy = true;
     cx.notify();
-    pick(source, cx);
+    cx.spawn(async (cx) => {
+      /** @type {import("./lib/brain.js").Upload[] | undefined} */
+      let picked = undefined;
+      try {
+        if (source) state.upload = (await files.photoUpload(source)) ?? undefined;
+        if (!state.upload) return; // the picker was cancelled
+        picked = await state.upload();
+        state.upload = undefined;
+      } catch (error) {
+        if (state.upload) state.open = true; // show Retry beside this field; closing it keeps the selection
+        else emit("action-error", { text: `Could not pick an attachment: ${error instanceof Error ? error.message : String(error)}. Tap + to try again.` });
+      } finally {
+        state.busy = false;
+        cx.notify();
+      }
+      if (picked?.length) onPicked(picked, cx);
+      else if (picked) emit("action-error", { text: "No file was accepted. Tap + and choose a different file." });
+    });
   };
+  if (state.busy) return div().size(36).flex().items_center().justify_center().child(Spinner.new().size("xsmall").color(tone(cx).muted));
+  if (state.upload) {
+    return Popover.new(`${id}-failed`).open(state.open).anchor("bottom_left")
+      .on_open_change((open, cx) => { state.open = open; cx.notify(); })
+      .trigger(div().size(36).flex().items_center().justify_center().text_color(tone(cx).warn).child(icon("circle-alert", 19)))
+      .content(menu(cx).w(200)
+        .child(menuLabel("Attachment not added", cx))
+        .child(menuItem({ id: `${id}-retry`, label: "Retry upload", onClick: (_e, cx) => pick(cx) }, cx))
+        .child(menuItem({ id: `${id}-discard`, label: "Discard selection", onClick: (_e, cx) => {
+          state.upload = undefined; state.open = false; cx.notify();
+        } }, cx)));
+  }
+  const take = (/** @type {"library" | "camera" | "files"} */ source) => (/** @type {unknown} */ _event, /** @type {Context} */ cx) => pick(cx, source);
   const SOURCES = [
     { id: "library", title: "Photo library", symbol: "photo.on.rectangle" },
     { id: "camera", title: "Take a photo", symbol: "camera" },
@@ -397,7 +421,7 @@ export const photoMenu = (id, state, button, onPicked, cx) => {
     cx.spawn(async (cx) => {
       try {
         const chosen = await host.menu(at, SOURCES);
-        if (chosen === "library" || chosen === "camera" || chosen === "files") pick(chosen, cx);
+        if (chosen === "library" || chosen === "camera" || chosen === "files") pick(cx, chosen);
       } catch {
         state.open = true;
         cx.notify();
@@ -842,13 +866,14 @@ const fileGlyph = (name) => {
  * @param {ReturnType<typeof tone>} colors
  * @param {{ size?: number, onRemove?: (index: number, cx: Context) => void, cx?: Context, waiting?: number }} [options]
  * `size` is a tile's side, 56 as it comes; `waiting` is how many files are still being kept, each an empty tile with
- * a spinner after the others, so a paste or a drop shows at once.
+ * a spinner after the others, so a paste or a drop shows at once. `row: true` keeps them on one row (the caller scrolls it).
  */
 export const attachments = (files, colors, options) => {
   const side = options?.size ?? 56;
   const cx = options?.cx;
-  return h_flex()
-    .flex_wrap()
+  // In a prompt field the tiles stay on one row, which its strip scrolls sideways: wrapped, ten photos ran over the
+  // field's own controls.
+  return (options?.row ? h_flex().flex_nowrap() : h_flex().flex_wrap())
     .gap(space.sm)
     .children(
       files.map((file, index) =>

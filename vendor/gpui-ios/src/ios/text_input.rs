@@ -139,6 +139,15 @@ pub(super) struct TextInputIvars {
     /// Where it stands, and whether there is a selection for Cut and Copy.
     edit_menu_target: Cell<CGRect>,
     edit_menu_selected: Cell<bool>,
+    /// Whether the menu shown is a text field's, or read-only text's (Copy and Select All only).
+    edit_menu_editable: Cell<bool>,
+    /// The system's magnifier while a selection handle GPUI drew is dragged.
+    loupe: RefCell<Option<Retained<UITextLoupeSession>>>,
+    /// iOS's own caret, selection, handles, magnifier, taps and menu over the focused field
+    /// (`UITextInteraction`), added while a field has the keyboard.
+    text_interaction: RefCell<Option<Retained<UITextInteraction>>>,
+    /// What draws iOS's caret, highlight and handles for the interaction above (since iOS 17 it does not draw them itself).
+    selection_display: RefCell<Option<Retained<UITextSelectionDisplayInteraction>>>,
     /// While a shown menu gives way to the next one, its going is not a dismissal.
     edit_menu_replacing: Cell<bool>,
 }
@@ -151,6 +160,18 @@ define_class!(
     pub(super) struct TextInputView;
 
     unsafe impl NSObjectProtocol for TextInputView {}
+
+    unsafe impl UITextInteractionDelegate for TextInputView {
+        /// iOS's text gestures are the field's only: a tap or a press anywhere else is GPUI's (a button, a scroll),
+        /// and a text gesture recognised there would cancel it.
+        #[unsafe(method(interactionShouldBegin:atPoint:))]
+        fn interaction_should_begin(&self, _interaction: &UITextInteraction, point: CGPoint) -> bool {
+            let bounds = self.with_handler(|handler| handler.element_bounds()).flatten();
+            bounds.is_some_and(|bounds| bounds.contains(&gpui::point(px(point.x as f32), px(point.y as f32))))
+        }
+    }
+
+    unsafe impl UITextSelectionDisplayInteractionDelegate for TextInputView {}
 
     unsafe impl UIEditMenuInteractionDelegate for TextInputView {
         /// The system's menu stands by the selection GPUI drew, not by this one-point view.
@@ -179,7 +200,9 @@ define_class!(
         #[unsafe(method(canPerformAction:withSender:))]
         fn can_perform_action(&self, action: objc2::runtime::Sel, _sender: Option<&AnyObject>) -> bool {
             let selected = self.ivars().edit_menu_selected.get();
-            if action == sel!(cut:) || action == sel!(copy:) {
+            if !self.ivars().edit_menu_editable.get() {
+                (action == sel!(copy:) && selected) || action == sel!(selectAll:)
+            } else if action == sel!(cut:) || action == sel!(copy:) {
                 selected
             } else if action == sel!(paste:) {
                 let board = UIPasteboard::generalPasteboard();
@@ -195,16 +218,32 @@ define_class!(
         #[unsafe(method(cut:))]
         fn cut(&self, _sender: Option<&AnyObject>) { self.press("x"); }
         #[unsafe(method(copy:))]
-        fn copy(&self, _sender: Option<&AnyObject>) { self.press("c"); }
+        fn copy(&self, _sender: Option<&AnyObject>) {
+            if self.ivars().edit_menu_editable.get() { self.press("c"); } else { self.read_only(gpui::EditMenuAction::Copy); }
+        }
         #[unsafe(method(paste:))]
         fn paste(&self, _sender: Option<&AnyObject>) { self.press("v"); }
         #[unsafe(method(selectAll:))]
-        fn select_all(&self, _sender: Option<&AnyObject>) { self.press("a"); }
+        fn select_all(&self, _sender: Option<&AnyObject>) {
+            if self.ivars().edit_menu_editable.get() { self.press("a"); } else { self.read_only(gpui::EditMenuAction::SelectAll); }
+        }
+
+        /// No keyboard for a read-only selection's menu: an empty input view stands in for it.
+        #[unsafe(method_id(inputView))]
+        fn input_view(&self) -> Option<Retained<UIView>> {
+            if self.ivars().edit_menu_editable.get() || self.ivars().keyboard_desired.get() {
+                None
+            } else {
+                Some(UIView::initWithFrame(UIView::alloc(self.mtm()), CGRect::ZERO))
+            }
+        }
 
         #[unsafe(method(canBecomeFirstResponder))]
         fn can_become_first_responder(&self) -> bool {
-            self.ivars().keyboard_desired.get()
-                && self.ivars().keyboard_eligible.get()
+            (self.ivars().keyboard_desired.get() && self.ivars().keyboard_eligible.get())
+                // A read-only selection's menu asks the first responder what it can do; no keyboard comes up
+                // for it, since the field's input view is not this view's then.
+                || !self.ivars().edit_menu_editable.get()
         }
 
         #[unsafe(method(resignFirstResponder))]
@@ -231,6 +270,8 @@ define_class!(
                         .is_some_and(|selection| contains_range(&document, &selection.range))
                 }).unwrap_or(false);
             self.ivars().keyboard_eligible.set(eligible);
+            let native = self.ivars().window.with_window(|window| window.native_text_interaction()).unwrap_or(false);
+            self.set_text_interaction(native && eligible);
             if self.canBecomeFirstResponder() {
                 if !self.isFirstResponder() { self.becomeFirstResponder(); }
             } else if self.isFirstResponder() {
@@ -252,6 +293,9 @@ define_class!(
                     delegate.selectionWillChange(input);
                     delegate.selectionDidChange(input);
                     if content_changed { delegate.textDidChange(input); }
+                }
+                if let Some(display) = self.ivars().selection_display.borrow().as_ref() {
+                    display.setNeedsSelectionUpdate();
                 }
             }
         }
@@ -339,9 +383,10 @@ define_class!(
 
     unsafe impl UITextInput for TextInputView {
         #[unsafe(method_id(textInRange:))]
-        fn text_in_range(&self, range: &UITextRange) -> Option<Retained<NSString>> {
+        // iOS's edit menu asks with no range at all (nil) while it builds its items.
+        fn text_in_range(&self, range: Option<&UITextRange>) -> Option<Retained<NSString>> {
             (|| {
-            let range = self.validated_range(range)?;
+            let range = self.validated_range(range?)?;
             self.with_handler(|handler| read_text(handler, range)).flatten()
             })()
         }
@@ -576,6 +621,10 @@ impl TextInputView {
             edit_menu: RefCell::new(None),
             edit_menu_target: Cell::new(CGRect::ZERO),
             edit_menu_selected: Cell::new(false),
+            edit_menu_editable: Cell::new(true),
+            loupe: RefCell::new(None),
+            text_interaction: RefCell::new(None),
+            selection_display: RefCell::new(None),
             edit_menu_replacing: Cell::new(false),
         });
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
@@ -703,6 +752,10 @@ impl TextInputView {
     /// Shows the system's edit menu by `around` (window points), or takes it away with None.
     pub(super) fn set_edit_menu(&self, menu: Option<gpui::NativeEditMenu>) {
         let Some(menu) = menu else {
+            let was_read_only = !self.ivars().edit_menu_editable.replace(true);
+            if was_read_only && self.isFirstResponder() && !self.ivars().keyboard_desired.get() {
+                self.resignFirstResponder();
+            }
             if let Some(interaction) = self.ivars().edit_menu.borrow().as_ref() {
                 self.ivars().edit_menu_replacing.set(true);
                 interaction.dismissMenu();
@@ -713,6 +766,7 @@ impl TextInputView {
         let target = native_rect(menu.around);
         self.ivars().edit_menu_target.set(target);
         self.ivars().edit_menu_selected.set(menu.selected);
+        self.ivars().edit_menu_editable.set(menu.editable);
         let interaction = self
             .ivars()
             .edit_menu
@@ -739,6 +793,64 @@ impl TextInputView {
         interaction.presentEditMenuWithConfiguration(&configuration);
     }
 
+    /// An item of a read-only menu: the window's text selection does it, not a field.
+    fn read_only(&self, action: gpui::EditMenuAction) {
+        self.ivars().window.with_window(|window| window.edit_menu_action(action));
+    }
+
+    /// Shows the system's magnifier over `caret` (window points), or takes it away.
+    pub(super) fn set_loupe(&self, caret: Option<gpui::Bounds<gpui::Pixels>>) {
+        let Some(caret) = caret.map(native_rect) else {
+            if let Some(loupe) = self.ivars().loupe.borrow_mut().take() {
+                loupe.invalidate();
+            }
+            return;
+        };
+        let Some(host) = self.superview() else { return };
+        let point = CGPoint::new(caret.origin.x, caret.origin.y + caret.size.height / 2.);
+        let mut loupe = self.ivars().loupe.borrow_mut();
+        if loupe.is_none() {
+            *loupe = UITextLoupeSession::beginLoupeSessionAtPoint_fromSelectionWidgetView_inView(point, None, &host);
+        }
+        if let Some(loupe) = loupe.as_ref() {
+            loupe.moveToPoint_withCaretRect_trackingCaret(point, caret, true);
+        }
+    }
+
+    /// Puts iOS's own text interaction over the focused field, or takes it away. The interaction's views and
+    /// gestures go on the window's view, whose coordinates are GPUI's: `textInputView` answers it.
+    fn set_text_interaction(&self, on: bool) {
+        let mut slot = self.ivars().text_interaction.borrow_mut();
+        let Some(host) = self.superview() else { return };
+        match (on, slot.is_some()) {
+            (true, false) => {
+                let interaction = UITextInteraction::textInteractionForMode(UITextInteractionMode::Editable, self.mtm());
+                unsafe { interaction.setTextInput(Some(objc2::ClassType::as_super(objc2::ClassType::as_super(self)))) };
+                interaction.setDelegate(Some(ProtocolObject::from_ref(self)));
+                host.addInteraction(ProtocolObject::from_ref(&*interaction));
+                *slot = Some(interaction);
+                let display = UITextSelectionDisplayInteraction::initWithTextInput_delegate(
+                    UITextSelectionDisplayInteraction::alloc(self.mtm()),
+                    ProtocolObject::from_ref(self),
+                    ProtocolObject::from_ref(self),
+                );
+                host.addInteraction(ProtocolObject::from_ref(&*display));
+                display.setActivated(true);
+                *self.ivars().selection_display.borrow_mut() = Some(display);
+            }
+            (false, true) => {
+                if let Some(interaction) = slot.take() {
+                    host.removeInteraction(ProtocolObject::from_ref(&*interaction));
+                }
+                if let Some(display) = self.ivars().selection_display.borrow_mut().take() {
+                    display.setActivated(false);
+                    host.removeInteraction(ProtocolObject::from_ref(&*display));
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Sends the field ⌘ and `key`, as a hardware keyboard would.
     fn press(&self, key: &str) {
         let keystroke = gpui::Keystroke {
@@ -747,6 +859,13 @@ impl TextInputView {
             key_char: None,
         };
         self.ivars().window.with_window(|window| window.press(keystroke));
+    }
+
+    /// Asks iOS's selection display to lay its caret, highlight and handles out again, when it is shown.
+    pub(super) fn selection_layout_changed(&self) {
+        if let Some(display) = self.ivars().selection_display.borrow().as_ref() {
+            display.setNeedsSelectionUpdate();
+        }
     }
 
     pub(super) fn set_keyboard_visible(&self, visible: bool) {

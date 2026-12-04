@@ -71,3 +71,13 @@ event from the next without an id. Tests: `an_inner_area_that_slides_under_the_p
 `a_mouse_wheel_keeps_scrolling_the_page_over_a_box_that_slides_in` (both fail before). The crate's tests run with
 `[workspace] members = [".", "vendor/gpui-base"]` added to the root Cargo.toml for the run, and
 `cargo test -p gpui-base --features test-support --lib scroll`.
+
+
+## Native selection on iOS (2026-12-03)
+
+`text_selection.rs`: `set_platform_menu` / `platform_touch_selection`; while the platform shows the menu,
+`touch_selection()` reports it closed so gpui-component's drawn menu stays away. A dragged handle on one line decides
+which end it holds within half a line, not by exact y (the drag showed the wrong end). `input/base`: a focused field
+whose window runs native text interaction skips its own caret and selection paint, and answers
+`selection_bounds_for_range` (`TextElement::range_rects`) so iOS can draw the highlight. `touch_selection.rs`:
+`with_menu_open` is public. Drop with the gpui-ios patch of the same date.

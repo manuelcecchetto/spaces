@@ -1353,6 +1353,8 @@ struct WindowSelectionState {
     /// A prepaint projection owned by this window and reset with its selection.
     table_cell_anchor: Cell<Option<(TextSelectionEndpoint, Bounds<Pixels>)>>,
     touch_select_all: bool,
+    /// The platform shows the edit menu itself (iOS): a drawn menu is told it is closed.
+    platform_menu: bool,
     anchor: Option<SelectionEndpoint>,
     cursor: Option<SelectionEndpoint>,
     pending_extension_anchor: Option<SelectionEndpoint>,
@@ -2176,7 +2178,14 @@ impl WindowSelectionState {
             .and_then(|snapshot| snapshot.window_points())
         {
             let (anchor, cursor) = (points.anchor(), points.cursor());
-            let cursor_first = cursor.y < anchor.y || (cursor.y == anchor.y && cursor.x < anchor.x);
+            // On one line the two points need not share a y (the finger's point sits a little off the held end's
+            // middle), so "the same line" is within half a line, and there the order is left to right.
+            let half_line = self
+                .touch_selection()
+                .map(|snapshot| snapshot.start().size.height / 2.)
+                .unwrap_or(px(0.));
+            let same_line = (cursor.y - anchor.y).abs() < half_line;
+            let cursor_first = if same_line { cursor.x < anchor.x } else { cursor.y < anchor.y };
             let edge = if cursor_first {
                 SelectionEdge::Start
             } else {
@@ -2912,11 +2921,28 @@ impl TextSelection {
     }
 
     /// Returns the selection a long press made, laid out for its handles and
-    /// edit menu, or `None` when the selection was made with a pointer.
+    /// edit menu, or `None` when the selection was made with a pointer. While
+    /// the platform shows the menu ([`Self::set_platform_menu`]) it reads
+    /// closed here, so no layer draws a second one.
     pub fn touch_selection(window: &Window, cx: &App) -> Option<TouchSelectionSnapshot> {
+        let state = WindowSelectionState::existing(window, cx)?.read(cx);
+        let snapshot = state.touch_selection()?;
+        Some(if state.platform_menu { snapshot.with_menu_open(false) } else { snapshot })
+    }
+
+    /// The touch selection with its menu as it really is, for the one who
+    /// shows the platform's menu.
+    pub fn platform_touch_selection(window: &Window, cx: &App) -> Option<TouchSelectionSnapshot> {
         WindowSelectionState::existing(window, cx)?
             .read(cx)
             .touch_selection()
+    }
+
+    /// Says that the platform shows the edit menu of this window's touch
+    /// selection itself (iOS's own), so drawn layers leave it out.
+    pub fn set_platform_menu(platform: bool, window: &Window, cx: &mut App) {
+        let state = WindowSelectionState::acquire(window.window_handle().window_id(), cx);
+        state.update(cx, |state, _| state.platform_menu = platform);
     }
 
     /// Records where a touch handle or the edit menu is painted this frame, so

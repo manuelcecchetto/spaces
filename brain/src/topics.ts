@@ -1,7 +1,11 @@
 // Values that change over time (the chat, the list of spaces, the published app, a data value) and how a client
 // follows one: it asks for the value with the revision it already has, and is answered when the revision differs.
 // Nothing is pushed, so a client that went away simply never reads its answer.
-import { type Json, whenSettled } from "./rpc.ts";
+import { randomUUID } from "node:crypto";
+import { type Json, watchSignal, whenSettled } from "./rpc.ts";
+
+/** Revisions belong to one run of this brain. */
+export const EPOCH = randomUUID();
 
 export type Versioned = { readonly value: Json; readonly rev: number };
 type Topic = { value: Json; rev: number; readonly waiting: Set<(current: Versioned) => void> };
@@ -68,15 +72,29 @@ export const provideStore = (load: (name: string) => Promise<void>): void => pro
  * A client's `watch`: as `wait`, once the topic is there. A value of the storage is loaded first; any other topic
  * that has no value yet is waited for until the brain has loaded, after which a name nobody seeded is simply null.
  */
-export async function follow(name: string, since: number): Promise<Versioned> {
+export async function follow(name: string, since: number, epoch?: string): Promise<Versioned & { epoch: string }> {
 	if (name.startsWith("data/") || name.startsWith("chat/")) await (await store)(name);
 	else if (!topics.has(name)) await Promise.race([seeded(name), whenSettled()]);
-	return wait(name, since);
+	return { ...await wait(name, epoch !== undefined && epoch !== EPOCH ? 0 : since), epoch: EPOCH };
 }
 
 /** Resolves at once when the topic's revision is not `since`, and with its next change otherwise. */
 export function wait(name: string, since: number): Promise<Versioned> {
+	const signal = watchSignal();
+	signal?.throwIfAborted();
 	const found = topic(name);
 	if (found.rev !== since) return Promise.resolve({ value: found.value, rev: found.rev });
-	return new Promise((resolve) => found.waiting.add(resolve));
+	if (!signal) return new Promise((resolve) => found.waiting.add(resolve));
+	return new Promise((resolve, reject) => {
+		const wake = (next: Versioned) => {
+			signal.removeEventListener("abort", cancel);
+			resolve(next);
+		};
+		const cancel = () => {
+			found.waiting.delete(wake);
+			reject(signal.reason);
+		};
+		found.waiting.add(wake);
+		signal.addEventListener("abort", cancel, { once: true });
+	});
 }

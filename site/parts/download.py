@@ -177,7 +177,7 @@ SOURCE = {
              '<a href="/github">GitHub</a>.',
 }
 
-# What's new: each version's notes, in a visitor's words. 0.1.7 to 0.1.30 are the notes of the signed update.json each
+# What's new: each version's notes, in a visitor's words. 0.1.7 to 0.1.31 are the notes of the signed update.json each
 # release published; 0.1.0 to 0.1.6, which had none, are the commits that prepared them. 0.1.13 was prepared but no
 # signed update or download of it is in the history, so it is left out.
 CHANGES = {
@@ -191,6 +191,10 @@ CHANGES = {
     "files": 'The files of each version since 0.1.26 are on <a href="/github/releases">GitHub</a>.',
     # (version, date, systems, notes)
     "versions": [
+        ("0.1.31", "2026-12-02", "mwl",
+         "The agent remembers every conversation: it can search everything said, run and found in earlier chats and "
+         "agent runs, and read around what it finds. Web pages inside spaces no longer draw blank when several are "
+         "open."),
         ("0.1.30", "2026-12-01", "mwl",
          "A publish no longer interrupts you: the notch, the conversation's folds and scroll, unread marks, a space's "
          "filters and its web page stay as they were, a dialog or a held press waits, and a change to one space swaps "

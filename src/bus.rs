@@ -128,49 +128,77 @@ pub fn module(bus: Arc<Bus>) -> HostModule {
         })
 }
 
-/// Passes on what the brain sends the views (the agent's `show`, files dropped on the Mac's window), from the moment
-/// this app follows it: what was sent before is not for it. Each side's brain speaks to that side's own bus.
-pub fn follow(brain: Arc<Brain>, bus: Arc<Bus>, cx: &mut App) {
-    cx.spawn(async move |cx| {
-        // A failed wait is the connection going (a phone that slept): wait, and follow again from what is there now.
-        let retry = || cx.background_executor().timer(std::time::Duration::from_secs(1));
-        let (mut rev, mut seen) = loop {
-            match brain.call("watch", json!({ "topic": "ui", "rev": 0 })).await {
-                Ok(first) => break (first["rev"].as_u64().unwrap_or(0), first["value"]["n"].as_u64().unwrap_or(0)),
-                // Its pairing was forgotten: nothing comes from it again.
-                Err(_) if brain.gone() => return,
-                Err(_) => retry().await,
-            }
-        };
+/// Numbered events belong to one brain process. A network failure is not a new process.
+#[derive(Default)]
+pub struct Cursor {
+    rev: u64,
+    epoch: Option<String>,
+    seen: u64,
+}
+
+impl Cursor {
+    pub async fn next(&mut self, brain: &Brain, topic: &str, list: &str, executor: &gpui_kit::BackgroundExecutor) -> Option<Vec<Value>> {
         loop {
-            let Ok(next) = brain.call("watch", json!({ "topic": "ui", "rev": rev })).await else {
-                if brain.gone() {
-                    return;
-                }
-                retry().await;
-                // The brain may have started again, counting from the beginning: what it holds now is the start.
-                if let Ok(first) = brain.call("watch", json!({ "topic": "ui", "rev": 0 })).await {
-                    rev = first["rev"].as_u64().unwrap_or(0);
-                    seen = first["value"]["n"].as_u64().unwrap_or(0);
-                }
-                continue;
-            };
-            rev = next["rev"].as_u64().unwrap_or(rev);
-            for message in next["value"]["recent"].as_array().into_iter().flatten() {
-                let n = message["n"].as_u64().unwrap_or(0);
-                if n > seen {
-                    bus.post(message["name"].as_str().unwrap_or_default().to_owned(), message["value"].clone());
+            let mut params = json!({ "topic": topic, "rev": self.rev });
+            if let Some(epoch) = &self.epoch { params["epoch"] = json!(epoch); }
+            match brain.call("watch", params).await {
+                Ok(snapshot) => return Some(self.accept(&snapshot, list)),
+                Err(_) if brain.gone() => return None,
+                Err(_) => {
+                    // An older brain cannot identify its run. Preserve its previous reconnect baseline.
+                    if self.epoch.is_none() { self.rev = 0; }
+                    executor.timer(std::time::Duration::from_secs(1)).await;
                 }
             }
-            seen = next["value"]["n"].as_u64().unwrap_or(seen);
         }
-    })
-    .detach();
+    }
+
+    fn accept(&mut self, snapshot: &Value, list: &str) -> Vec<Value> {
+        let epoch = snapshot["epoch"].as_str().map(str::to_owned);
+        let baseline = self.rev == 0 || self.epoch != epoch;
+        self.rev = snapshot["rev"].as_u64().unwrap_or(0);
+        self.epoch = epoch;
+        if baseline { self.seen = 0; }
+        let mut events = Vec::new();
+        for item in snapshot["value"][list].as_array().into_iter().flatten() {
+            let n = item["n"].as_u64().unwrap_or(0);
+            if n > self.seen {
+                self.seen = n;
+                if !baseline { events.push(item.clone()); }
+            }
+        }
+        events
+    }
+}
+
+/// The agent's show and other retained messages go to this side only.
+pub fn follow(brain: Arc<Brain>, bus: Arc<Bus>, cx: &mut App) {
+    let executor = cx.background_executor().clone();
+    cx.spawn(async move |_| {
+        let mut cursor = Cursor::default();
+        while let Some(events) = cursor.next(&brain, "ui", "recent", &executor).await {
+            for message in events {
+                bus.post(message["name"].as_str().unwrap_or_default().into(), message["value"].clone());
+            }
+        }
+    }).detach();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_events_cross_connection_loss_but_not_a_brain_restart() {
+        let mut cursor = Cursor::default();
+        let snap = |epoch, numbers: &[u64]| json!({"epoch":epoch, "rev":4,
+            "value":{"recent": numbers.iter().map(|n| json!({"n":n})).collect::<Vec<_>>()}});
+        assert!(cursor.accept(&snap("first", &[7,8]), "recent").is_empty());
+        assert_eq!(cursor.accept(&snap("first", &[8,9,10]), "recent"), [json!({"n":9}), json!({"n":10})]);
+        assert!(cursor.accept(&snap("first", &[9,10]), "recent").is_empty());
+        assert!(cursor.accept(&snap("second", &[1]), "recent").is_empty());
+        assert_eq!(cursor.accept(&snap("second", &[1,2]), "recent"), [json!({"n":2})]);
+    }
 
     /// Runs a future on this thread, parking it until the future is woken.
     fn block_on<F: std::future::Future>(future: F) -> F::Output {

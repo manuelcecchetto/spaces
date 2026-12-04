@@ -1,0 +1,163 @@
+// Exercise the actual seed module with controllable host calls. Releasing a view in QuickJS can
+// leave its host promise unsettled; deliberately never settle that call in the Back test.
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { setImmediate as turn } from "node:timers/promises";
+import { test } from "node:test";
+
+const stubs: Record<string, string> = {
+	brain: "export const call = (...args) => globalThis.testCall(...args)",
+	host: "export const phone = () => ({}), photos = () => globalThis.testPhotos()",
+	"./bus.js": "export const on = () => ({ cancel() {} }), emit = () => {}, away = () => true, openFile = () => {}, windowHere = undefined",
+};
+const hooks = registerHooks({ resolve(specifier, context, next) {
+	const stub = stubs[specifier];
+	return stub ? { url: `data:text/javascript,${encodeURIComponent(stub)}`, shortCircuit: true } : next(specifier, context);
+} });
+const seed = await import(new URL("../../seed/lib/brain.js", import.meta.url).href);
+// Only record control ids, labels and presses; this is a behaviour test, not a layout test.
+Object.assign(stubs, {
+	"gpui-kit": "export const div = (...a) => globalThis.element(...a), image = div, svg = div",
+	"gpui-base": "export const h_flex = () => globalThis.element(), v_flex = h_flex, Button = { new: id => globalThis.element(id) }, Popover = Button",
+	"gpui-component": "export const ShimmerText = {}, Spinner = { new: () => globalThis.element() }",
+	"./theme.js": "export const tone = () => ({}), depth = tone, space = {}, dim = {}, frame = {}, radius = {}, shade = {}, shape = {}, type = {}",
+	"./motion.js": "export const arrived = () => true, enter = () => el => el, motion = {}",
+	"./lib/bus.js": "export const back = () => {}, emit = (...args) => globalThis.testEmit(...args)",
+});
+const ui = await import(new URL("../../seed/ui.js", import.meta.url).href);
+hooks.deregister();
+const host = globalThis as any;
+function context() {
+	const cx = { notify() {}, spawn(fn: (cx: any) => Promise<void>) { void fn(cx); return { cancel() {} }; }, sleep: () => turn() };
+	return cx;
+}
+function requests() {
+	const calls: { method: string; args: any; resolve(value: any): void; reject(error: Error): void }[] = [];
+	host.testCall = (method: string, args: any) => new Promise((resolve, reject) => calls.push({ method, args, resolve, reject }));
+	return calls;
+}
+
+test("Back before the first answer does not strand a surviving follower or a reopened page", async () => {
+	const calls = requests();
+	const seen: string[] = [];
+	const first = seed.follow(context(), "data/test", () => assert.fail("released follower"));
+	const other = seed.follow(context(), "data/test", (value: string) => seen.push(value));
+	// Native release does NOT run the JS cancel method or settle calls[0].
+	const reopened = seed.follow(context(), "data/test", (value: string) => seen.push(value));
+	assert.equal(calls.length, 3);
+	calls[1].resolve({ value: "current", rev: 1, epoch: "start" });
+	calls[2].resolve({ value: "current", rev: 1, epoch: "start" });
+	await turn();
+	assert.deepEqual(seen, ["current", "current"]);
+	first.cancel(); other.cancel(); reopened.cancel();
+	calls.at(-1)!.resolve({ value: "late", rev: 2, epoch: "start" });
+	await turn();
+	assert.equal(seen.length, 2);
+});
+
+test("a watch carries the process epoch, even if the restarted brain reuses the revision", async () => {
+	const calls = requests();
+	const seen: string[] = [];
+	const stop = seed.follow(context(), "spaces", (value: string) => seen.push(value));
+	assert.deepEqual(calls[0].args, { topic: "spaces", rev: 0 });
+	calls[0].resolve({ value: "old", rev: 1, epoch: "old-process" });
+	await turn();
+	assert.deepEqual(calls[1].args, { topic: "spaces", rev: 1, epoch: "old-process" });
+	calls[1].resolve({ value: "new", rev: 1, epoch: "new-process" });
+	await turn();
+	assert.deepEqual(seen, ["old", "new"]);
+	assert.equal(calls[2].args.epoch, "new-process");
+	stop.cancel();
+});
+
+test("a lost watch retries; only the reopened view's first read clears its loading indicator", async () => {
+	const calls = requests();
+	const note = seed.noting();
+	const old = seed.follow(context(), "data/list", () => {});
+	note();
+	const again = seed.noting();
+	const current = seed.follow(context(), "data/list", () => {});
+	const keys = again();
+	old.cancel();
+	assert.equal(seed.answered(keys), false);
+	calls[1].reject(new Error("the connection was lost"));
+	await turn(); await turn();
+	assert.equal(calls[2].args.rev, 0);
+	calls[2].resolve({ value: [], rev: 1 }); // older brain, no epoch
+	await turn();
+	assert.deepEqual(calls[3].args, { topic: "data/list", rev: 1 });
+	assert.equal(seed.answered(keys), true);
+	current.cancel();
+});
+
+for (const choice of [false, true]) test(`initial local import retries a lost reply; local choice: ${choice}`, async () => {
+	const calls = requests();
+	const values = new Map<string, string>();
+	host.window = { localStorage: { getItem: (k: string) => values.get(k) ?? null, setItem: (k: string, v: string) => values.set(k, v) } };
+	const migration = seed.local.follow(context(), "list/filter", () => {});
+	calls[0].reject(new Error("the connection was lost"));
+	await turn(); await turn();
+	assert.equal(calls.length, 2);
+	if (choice) seed.local.set("list/filter", "phone");
+	calls[1].resolve("shared");
+	await turn();
+	assert.equal(seed.local.get("list/filter"), choice ? "phone" : "shared");
+	migration.cancel();
+});
+
+test("retry uploads the same camera bytes and operation without opening the picker again", async () => {
+	const calls = requests();
+	let picks = 0;
+	host.testPhotos = () => (++picks, [{ name: "shot.jpg", data: "YQ==" }]);
+	const upload = await seed.files.photoUpload("camera");
+	const failed = assert.rejects(upload(), /lost/);
+	calls[0].reject(new Error("the connection was lost"));
+	await failed;
+	const second = upload();
+	assert.equal(picks, 1);
+	assert.ok(calls[0].args.op);
+	assert.equal(calls[0].method, "files.receive");
+	assert.deepEqual(calls[1].args, calls[0].args);
+	calls[1].resolve([{ src: "uploads/shot.jpg" }]);
+	assert.deepEqual(await second, [{ src: "uploads/shot.jpg" }]);
+	host.testPhotos = () => [];
+	assert.deepEqual(await seed.files.photos("library"), []);
+	assert.equal(calls.length, 2, "cancel does not upload");
+});
+
+
+test("the phone attachment menu distinguishes cancel from a lost reply and offers a working Retry", async () => {
+	const calls = requests();
+	const presses = new Map<string, (event: unknown, cx: unknown) => void>();
+	const labels: string[] = [];
+	const errors: unknown[] = [];
+	host.testEmit = (...args: unknown[]) => errors.push(args);
+	host.element = (id?: string) => {
+		const el: any = new Proxy({}, { get: (_, method) => (...args: any[]) => {
+			if (method === "on_click" && id) presses.set(id, args[0]);
+			if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
+			return el;
+		} });
+		return el;
+	};
+	const state = { open: false };
+	const picked: unknown[] = [];
+	const cx = context();
+	const draw = () => { presses.clear(); labels.length = 0; ui.photoMenu("field", state, host.element(), (items: unknown[]) => picked.push(...items), cx); };
+	host.testPhotos = () => [];
+	draw(); presses.get("field-camera")!(null, cx); await turn();
+	assert.equal(calls.length, 0);
+	assert.deepEqual(errors, []);
+	let picks = 0;
+	host.testPhotos = () => (++picks, [{ name: "camera.jpg", data: "YQ==" }]);
+	draw(); presses.get("field-camera")!(null, cx); await turn();
+	calls[0].reject(new Error("the connection was lost")); await turn();
+	draw(); assert.equal(state.open, true); assert.ok(labels.includes("Attachment not added"));
+	assert.ok(labels.includes("Retry upload"));
+	const retry = presses.get("field-retry")!;
+	retry(null, cx); retry(null, cx); await turn();
+	assert.equal(calls.length, 2, "double tap starts only one retry");
+	calls[1].resolve([{ src: "uploads/kept.jpg" }]); await turn();
+	draw(); assert.equal(picks, 1); assert.deepEqual(picked, [{ src: "uploads/kept.jpg" }]);
+	assert.equal(presses.has("field-retry"), false);
+});

@@ -112,6 +112,8 @@ const DECLARATIONS: &str = r#"
      * of that computer, `pick` for this computer's file dialog. `lib/bus.js` has `away()` and `openFile` for it.
      */
     export function away(): boolean;
+    /** Whether this copy is connected to its computer. Always true on the computer itself. */
+    export function linked(): boolean;
     /**
      * Keeps a file on this computer: `data` is its bytes in base64, `name` its own name (any folder in it is dropped).
      * `"downloads"` writes it to the person's Downloads under a free name ("Diet 2.pdf"); `"opened"` keeps a copy
@@ -270,6 +272,7 @@ pub fn export() {
 /// The module for one of the Spaces a window can show (`sides.rs`): what a copy of that side's app asks of the window
 /// (its theme, its backdrop) applies while it is the one in sight. `None` is a run with no sides, such as a check.
 pub fn module(side: Option<Arc<Side>>) -> HostModule {
+    let connection = side.clone();
     let (theming, behind, whose, linked, sided, switching, leaving, listed) =
         (side.clone(), side.clone(), side.clone(), side.clone(), side.clone(), side.clone(), side.clone(), side.clone());
     HostModule::new("host")
@@ -382,6 +385,7 @@ pub fn module(side: Option<Arc<Side>>) -> HostModule {
             let chosen = crate::photos::menu(at, items).map_err(HostError::new)?;
             Ok(async move { Ok(chosen.recv().await.ok().flatten().map(HostValue::Str).unwrap_or(HostValue::Null)) })
         })
+        .function("linked", move |_| Ok(HostValue::Bool(connection.as_ref().is_none_or(|s| s.here || s.brain.connected()))))
         .function("away", move |_| Ok(HostValue::Bool(whose.as_ref().map_or(!crate::DESKTOP, |side| !side.here))))
         .async_function("save", |arguments| {
             use base64::Engine as _;

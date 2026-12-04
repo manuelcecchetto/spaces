@@ -11,6 +11,7 @@ import {
 	AssistantEntry,
 	CompactionEntry,
 	type EntryRecord,
+	type LiveRun,
 	type LiveState,
 	ResetEntry,
 	ToolResultEntry,
@@ -158,7 +159,7 @@ export type Turn = {
 	stopReason?: string;
 };
 
-export type ChatView = { readonly busy: boolean; readonly turns: readonly Turn[]; readonly context: ContextUse | null; readonly compacting: Compacting };
+export type ChatView = { readonly run: string | null; readonly busy: boolean; readonly turns: readonly Turn[]; readonly context: ContextUse | null; readonly compacting: Compacting };
 
 /** The most a model can hold, by `provider/id`. */
 export type WindowOf = (model: string) => number | undefined;
@@ -342,6 +343,10 @@ const said = (entry: EntryRecord): Said | undefined => (entry.kind === SAID ? (e
 
 const byOf = (said: Said): { by?: string } => (said.by === undefined ? {} : { by: said.by });
 
+/** Continuing a failed run may reuse its first entry, but not its starting submission. During afterRun only the
+ * generation task remains; a Stop of that phase still names exactly the task it was pressed for. */
+export const runName = (run: LiveRun): string => run.inputs?.[0] === undefined ? `task:${run.taskId}` : `input:${run.inputs[0]}`;
+
 /** The messages of the person that have an entry, by their `ref`. */
 export const placed = (view: View): Set<string> =>
 	new Set(view.entries.flatMap((entry) => said(entry)?.ref ?? []));
@@ -494,7 +499,7 @@ export function reduce(view: View, waiting: readonly (Said & { readonly at?: num
 		turn.steps = turn.steps.map((step) => (step.kind === "text" ? withPictures(step) : step));
 		if (turn.answer !== undefined) turn.answer = withPictures(turn.answer);
 	}
-	return { busy, turns, context, compacting };
+	return { busy, turns, context, compacting, run: live.run ? runName(live.run) : null };
 }
 
 /**

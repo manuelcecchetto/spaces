@@ -21,7 +21,7 @@ use crate::{
     RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR,
     ScaledPixels, Scene, Shadow, SharedString, Size, StrikethroughStyle, Style, SubpixelSprite,
     Subscription, SystemWindowTab, SystemWindowTabController, TabStopMap, Task,
-    NativeEditMenu, PasteControl, TextInputConfiguration, TextInputStateChange, TextRenderingMode, TextStyle,
+    EditMenuAction, NativeEditMenu, PasteControl, TextInputConfiguration, TextInputStateChange, TextRenderingMode, TextStyle,
     TextStyleRefinement, ThermalState, TransformationMatrix, Underline, UnderlineStyle,
     WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControls, WindowDecorations,
     WindowInsets, WindowOptions, WindowParams, WindowTextSystem, WindowVisibility, point,
@@ -1282,6 +1282,10 @@ pub struct Window {
     edit_menu: Option<(EntityId, NativeEditMenu)>,
     /// The entity whose platform edit menu went away by itself, until it hears of it.
     edit_menu_dismissed: Option<EntityId>,
+    /// An item a read-only platform edit menu's owner chose, until it hears of it.
+    edit_menu_action: Option<(EntityId, EditMenuAction)>,
+    /// The entity whose platform magnifier is shown now.
+    loupe: Option<(EntityId, Bounds<Pixels>)>,
     focused_text_input: Option<FocusId>,
     pub(crate) image_cache_stack: Vec<AnyImageCache>,
     pub(crate) rendered_frame: Frame,
@@ -2279,6 +2283,19 @@ impl Window {
                     .log_err();
             }
         }));
+        platform_window.on_edit_menu_action(Box::new({
+            let mut cx = cx.to_async();
+            move |action| {
+                handle
+                    .update(&mut cx, |_, window, _| {
+                        if let Some((owner, _)) = window.edit_menu.as_ref() {
+                            window.edit_menu_action = Some((*owner, action));
+                            window.refresh();
+                        }
+                    })
+                    .log_err();
+            }
+        }));
         platform_window.on_edit_menu_dismissed(Box::new({
             let mut cx = cx.to_async();
             move || {
@@ -2437,6 +2454,8 @@ impl Window {
             paste_control: None,
             edit_menu: None,
             edit_menu_dismissed: None,
+            edit_menu_action: None,
+            loupe: None,
             focused_text_input: None,
             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
@@ -5957,6 +5976,43 @@ impl Window {
             return true;
         }
         false
+    }
+
+    /// The item of `owner`'s read-only platform edit menu chosen since it last
+    /// asked; asking forgets it.
+    pub fn take_edit_menu_action(&mut self, owner: EntityId) -> Option<EditMenuAction> {
+        match self.edit_menu_action {
+            Some((chosen_by, action)) if chosen_by == owner => {
+                self.edit_menu_action = None;
+                Some(action)
+            }
+            _ => None,
+        }
+    }
+
+    /// Shows the platform's magnifier over `caret` for `owner`, as a selection
+    /// handle is dragged. A frame asking for the same leaves it as it is.
+    pub fn show_loupe(&mut self, owner: EntityId, caret: Bounds<Pixels>) {
+        if self.loupe == Some((owner, caret)) {
+            return;
+        }
+        self.loupe = Some((owner, caret));
+        self.platform_window.set_loupe(Some(caret));
+    }
+
+    /// Takes away the magnifier `owner` showed. Another owner's stays.
+    pub fn hide_loupe(&mut self, owner: EntityId) {
+        if self.loupe.is_some_and(|(shown, _)| shown == owner) {
+            self.loupe = None;
+            self.platform_window.set_loupe(None);
+        }
+    }
+
+    /// Whether the platform runs the focused text field's caret, selection,
+    /// handles, magnifier and edit menu itself (iOS). See
+    /// [`PlatformWindow::native_text_interaction`].
+    pub fn native_text_interaction(&self) -> bool {
+        self.platform_window.native_text_interaction()
     }
 
     /// Takes away the paste button `owner` showed. Another owner's stays.

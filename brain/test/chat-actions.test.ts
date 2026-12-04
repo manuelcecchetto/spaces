@@ -12,13 +12,13 @@ function deferred() {
 const tick = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 const raw = (busy = false, turns: any[] = [], question: any = null) => ({ busy, turns, context: null, question });
 const turn = (id = "old", live = true) => ({ id, text: "earlier", files: [], at: 1, steps: [], live });
-function fixture() {
+function fixture(place: () => unknown = () => undefined, linked = () => false) {
   const calls: { method: string; args: any; wait: ReturnType<typeof deferred> }[] = [];
   const events: { name: string; value: any }[] = [];
   let changes = 0;
   const actions = new ChatActions((method: string, args: any) => {
     const wait = deferred(); calls.push({ method, args, wait }); return wait.promise;
-  }, () => changes++, (name: string, value: any) => events.push({ name, value }));
+  }, () => changes++, (name: string, value: any) => events.push({ name, value }), place, linked);
   return { actions, calls, events, changed: () => changes };
 }
 
@@ -234,4 +234,63 @@ test("a follow-up shows as a queued turn of its own and passes its mode on; the 
   assert.equal(calls[0].args.whenBusy, "followUp");
   assert.equal(calls[0].args.onAbort, "keep");
   assert.equal(calls[1].args.whenBusy, undefined);
+});
+
+for (const action of ["send", "stop", "answer"]) test(`${action}: lost reply remains pending and reuses the same press on reconnect`, async () => {
+  const { actions: a, calls, events } = fixture();
+  a.receive(7, raw(true, [turn("run-A")]));
+  const result = action === "send" ? a.send(undefined, "hello") : action === "stop" ? a.stop(7) : a.answer(7, "q", "yes");
+  await tick();
+  assert.ok(calls[0].args.op);
+  if (action === "stop") assert.equal(calls[0].args.run, "run-A");
+  calls[0].wait.reject(new Error("the connection was lost")); await tick();
+  assert.equal(events.length, 0); assert.equal(calls.length, 1);
+  a.link(true); await tick(); assert.deepEqual(calls[1].args, calls[0].args);
+  calls[1].wait.resolve(action === "stop" ? { text: "unread", files: [] } : 8);
+  await result; assert.equal(events.length, 1);
+  assert.equal(events[0].name, action === "stop" ? "unsent" : action === "send" ? "chat-resolved" : "answer-confirmed");
+});
+
+test("list and questions do not inherit stale transcript activity", async () => {
+  const { actions: a, calls } = fixture();
+  a.receive(7, raw(true, [turn("A")], { id: "old" }));
+  assert.equal(a.topic("chats", [{ id: 7, busy: false }])[0].busy, false);
+  const stop = a.stop(7); await tick(); calls[0].wait.resolve({}); await stop;
+  const question = { chat: 7, id: "new", run: "B" };
+  assert.deepEqual(a.topic("questions", [question]), [question]);
+  a.receive(7, raw(true, [turn("B")], question));
+  assert.equal(a.view(7).busy, true); assert.deepEqual(a.view(7).question, question);
+});
+
+test("send snapshots the place on press, not on dispatch", async () => {
+  let page = "a";
+  const { actions: a, calls } = fixture(() => ({ space: "trip", chat: null, trail: [{ page }] }));
+  const sent = a.send(7, "this"); page = "b"; await tick();
+  assert.equal(calls[0].args.here.trail[0].page, "a"); calls[0].wait.resolve(7); await sent;
+});
+
+test("a placed send receipt proves acceptance even if its RPC reply is lost", async () => {
+  const { actions: a, calls, events } = fixture();
+  const sent = a.send(undefined, "first"); await tick();
+  const receipt = turn(`said:${calls[0].args.reference}`);
+  a.receive(9, raw(true, [receipt])); calls[0].wait.reject(new Error("the connection was lost"));
+  await tick(); a.link(true); await tick();
+  assert.equal(calls.length, 1); assert.equal(await sent, 9);
+  assert.deepEqual(events.map(e => e.name), ["chat-resolved"]);
+});
+
+test("reconnect before the rejection wakes the window still retries exactly once", async () => {
+  const { actions: a, calls, events } = fixture(undefined, () => true);
+  const answer = a.answer(7, "q", "answer"); await tick();
+  a.link(true); calls[0].wait.reject(new Error("the brain stopped")); await tick();
+  assert.deepEqual(calls[1].args, calls[0].args);
+  calls[1].wait.resolve(null); await answer; assert.deepEqual(events.map(e => e.name), ["answer-confirmed"]);
+});
+
+test("list accepts idle after a send acknowledgement even without a transcript reader", async () => {
+  const { actions: a, calls } = fixture();
+  const sent = a.send(7, "hello"); await tick();
+  assert.equal(a.topic("chats", [{ id: 7, busy: false }])[0].busy, true);
+  calls[0].wait.resolve(7); await sent;
+  assert.equal(a.topic("chats", [{ id: 7, busy: false }])[0].busy, false);
 });

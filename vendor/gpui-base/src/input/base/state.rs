@@ -5065,6 +5065,24 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         cx.notify();
     }
 
+    /// The boxes of a range as it is laid out, one per visual line: iOS's own selection draws its highlight
+    /// and handles on them.
+    fn selection_bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Vec<Bounds<Pixels>> {
+        let Some(last_layout) = self.last_layout.as_ref() else { return Vec::new() };
+        let mut range = self.range_from_utf16(&range_utf16);
+        if self.masked {
+            range = super::element::masked_display_offset(&self.text, range.start)
+                ..super::element::masked_display_offset(&self.text, range.end);
+        }
+        TextElement::<M>::range_rects(range, last_layout, bounds)
+    }
+
     /// Used to position IME candidates.
     fn bounds_for_range(
         &mut self,

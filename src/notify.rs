@@ -62,8 +62,7 @@ pub fn follow(side: Arc<crate::sides::Side>, window: &mut Window, cx: &mut App) 
 /// `notifications/all` whose `device` is its own id (`me`, its pairing's) or `"all"`. A plain notification, with no
 /// aim, stays the brain's computer's, as it always was: an app file (`seed/brain/alerts.mjs`, an updater) aims one at
 /// a device by asking. Only while the app runs: a phone's closed app gets nothing (that would need a push relay).
-/// The side's pairing holds the `id` this device is known by there; it is read once the brain answers, since a phone
-/// pairs after its window opened. A device paired with several computers follows each of them.
+/// A replacement pairing starts a fresh side, device id, and cursor. A device follows each paired computer.
 pub fn follow_device(side: Arc<crate::sides::Side>, window: &mut Window, cx: &mut App) {
     run(side, true, window, cx);
 }
@@ -79,11 +78,12 @@ pub fn aimed_at(item: &Value, me: &str) -> bool {
 
 fn run(side: Arc<crate::sides::Side>, device: bool, window: &mut Window, cx: &mut App) {
     let brain: Arc<Brain> = side.brain.clone();
-    let device = device.then(|| side.pairing());
-    let whose = side.id.clone();
+    let me = side.device.clone();
+    if device && me.is_none() { return; }
+    let whose = match &me { Some(id) => format!("{}/{id}", side.id), None => side.id.clone() };
     let (status, statuses) = async_channel::unbounded::<&'static str>();
     // What the system allows is told to the brain by its own computer's window only: it is that computer's setting.
-    let here = device.is_none();
+    let here = !device;
     let first = !STARTED.swap(true, std::sync::atomic::Ordering::Relaxed);
     let posting = bundled() && (!here || STATUS.set(status.clone()).is_ok() || STATUS.get().is_some());
     if posting {
@@ -115,13 +115,17 @@ fn run(side: Arc<crate::sides::Side>, device: bool, window: &mut Window, cx: &mu
         .spawn(cx, async move |cx| {
             while let Ok((space, chat, action, reply, tag, from)) = CLICKED.1.recv().await {
                 // The Spaces that sent it; one forgotten since is nobody's.
-                let Some(side) = crate::sides::get(&from) else { continue };
+                let (from, device) = from.split_once('/').map_or((from.as_str(), None), |(s,d)| (s, Some(d)));
+                let Some(side) = crate::sides::get(from) else { continue };
+                if !side.here && (device.is_none() || device != side.device.as_deref()) { continue; }
                 // A button or a reply of the notification: told to this window's views (`notification` on the bus)
                 // and to the brain (`notifications/answered`), for an addition to act on. Nothing opens by itself.
                 if !action.is_empty() && action != DEFAULT_ACTION {
                     let answer = json!({ "space": space, "chat": chat.parse::<u64>().ok(), "action": action, "reply": (!reply.is_empty()).then_some(reply), "tag": (!tag.is_empty()).then_some(tag) });
                     side.bus.post("notification".into(), answer.clone());
-                    drop(side.brain.call("host.notificationAnswered", answer).await);
+                    if side.brain.call("host.notificationAnswered", answer).await.is_err() {
+                        side.bus.post("action-error".into(), json!({"text":"The computer did not confirm your notification response. Check it before trying again."}));
+                    }
                     continue;
                 }
                 // It opens in the Spaces it is of: the window shows that one first (`Kernel::show_side`), and its
@@ -147,28 +151,14 @@ fn run(side: Arc<crate::sides::Side>, device: bool, window: &mut Window, cx: &mu
         })
         .detach();
     }
+    let executor = cx.background_executor().clone();
     window
         .spawn(cx, async move |_| {
-            let topic = if device.is_some() { "notifications/all" } else { "host/notify" };
-            // What the topic holds when the window opens was for an earlier window.
-            let Some(first) = brain.watch(topic, 0).await else { return };
-            let mut rev = first.rev;
-            let mut seen = newest(&first.value);
-            let me = device.as_deref().map(|pairing| crate::remote::Pairing::read(pairing).map(|pairing| pairing.id).unwrap_or_default());
-            loop {
-                let Some(next) = brain.watch(topic, rev).await else { return };
-                rev = next.rev;
-                // A new brain numbers its notifications from the start: what it holds when it is reached is not new.
-                if next.again {
-                    seen = newest(&next.value);
-                    continue;
-                }
-                for item in next.value["items"].as_array().into_iter().flatten() {
-                    let n = item["n"].as_u64().unwrap_or(0);
-                    if n <= seen {
-                        continue;
-                    }
-                    seen = n;
+            let topic = if device { "notifications/all" } else { "host/notify" };
+            let mut cursor = crate::bus::Cursor::default();
+            while let Some(items) = cursor.next(&brain, topic, "items", &executor).await {
+                if brain.closed() { return; }
+                for item in &items {
                     if let Some(me) = &me
                         && !aimed_at(item, me)
                     {
@@ -189,11 +179,6 @@ fn run(side: Arc<crate::sides::Side>, device: bool, window: &mut Window, cx: &mu
             }
         })
         .detach();
-}
-
-/// The highest number among the notifications a value of the topic holds.
-fn newest(value: &Value) -> u64 {
-    value["items"].as_array().into_iter().flatten().filter_map(|item| item["n"].as_u64()).max().unwrap_or(0)
 }
 
 /// Whether this run is an app bundle the system knows: only one can use `UNUserNotificationCenter`, which throws

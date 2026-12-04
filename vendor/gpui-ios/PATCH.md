@@ -15,3 +15,13 @@ Pro simulator: `["landscape"]` turned the window at once and the app drew at 874
 `read_from_clipboard` gave every picture as `UIImage.pngData`. For a photo that is seconds on the main thread and tens
 of megabytes. It now hands the clipboard's own `public.jpeg` or `public.png` bytes when it holds them, and otherwise
 (HEIC, a picture an app drew) a JPEG at 0.85 (`PASTED_QUALITY`). Compiled for the simulator; not yet timed on a phone.
+
+
+## iOS's own text selection (2026-12-03)
+
+`text_input.rs`: a focused field gets `UITextInteraction` (editable) and `UITextSelectionDisplayInteraction` on the
+window's view while `PlatformWindow::native_text_interaction()` is true (unless `SPACES_DRAWN_SELECTION` is set), begun
+only inside the field's bounds; the display is told to update after each selection change and each draw
+(`selection_layout_changed`). `textInRange:` takes an optional range (the edit menu passes nil). The hidden view also
+answers a read-only menu (`copy:`, `selectAll:` only, no keyboard) and runs `UITextLoupeSession` for a dragged handle
+(`set_loupe`). Cargo features for the UIKit classes are added. Drop when upstream gpui-ios hands selection to UIKit.

@@ -3,6 +3,7 @@
 // opening a file. Run: `node --test brain/test/*.test.ts`.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { Agent, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -117,4 +118,53 @@ test("a page keeps what it made as an upload, by a plain name", async () => {
 test("the bridge offers it to the page", () => {
 	const bridge = readFileSync(new URL("../../seed/lib/spaces.js", import.meta.url), "utf8");
 	for (const part of ["about: (key)", "changes: (onValue)", "me: () =>", 'post(\n          "here"', "async keep(name, data)"]) assert.ok(bridge.includes(part), part);
+});
+
+test("a plain request follows a page's subscriptions as a batch", async () => {
+	const topics = ["changes", ...Array.from({ length: 6 }, (_, i) => `data/sample/${i}`)];
+	const batch = topics.map((topic, id) => ({ topic, id, rev: 0 }));
+	const first = await post("follow", batch);
+	assert.equal(first.status, 200);
+	assert.equal(first.result.length, batch.length);
+	for (const one of first.result) batch[one.id].rev = one.rev;
+	assert.equal((await post("follow", [...batch, { id: 8, topic: "settings", rev: 0 }])).status, 403);
+
+	const { followers } = await import("../src/topics.ts");
+	const before = followers().changes ?? 0;
+	const next = post("follow", batch);
+	// Wait until the batch is actually held, not just sent: an immediate snapshot wouldn't prove wake-up works.
+	const deadline = Date.now() + 2000;
+	while ((followers().changes ?? 0) <= before && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+	assert.equal(followers().changes, before + 1);
+	writeFileSync(join(home, "live", "spaces", "rec", "web", "index.html"), "<p>ready</p>");
+	const file = await fetch(`${root}/spaces/rec/web/index.html`);
+	assert.equal(file.status, 200);
+	publish(topics[2], "updated");
+	publish("changes", { n: 3, recent: [] });
+	const result = await next;
+	assert.deepEqual(result.result, [
+		{ id: 0, value: { n: 3, recent: [] }, rev: batch[0].rev + 1 },
+		{ id: 2, value: "updated", rev: batch[2].rev + 1 },
+	]);
+});
+
+
+test("even six parked pages yield their HTTP slots without any data changing", async (t) => {
+	const pool = new Agent({ maxSockets: 6 }); // WebKit's per-origin limit, shared by every page.
+	t.after(() => pool.destroy());
+	const send = (path: string, data?: string) => new Promise<number>((resolve, reject) => {
+		const request = httpRequest(`${root}/${path}`, {
+			agent: pool, method: data ? "POST" : "GET", signal: AbortSignal.timeout(9000),
+		}, response => {
+			response.resume();
+			response.on("end", () => resolve(response.statusCode!));
+		});
+		request.on("error", reject).end(data);
+	});
+	const { rev } = (await post("call/watch", { topic: "changes", rev: 0 })).result;
+	const batch = JSON.stringify([{ id: 1, topic: "changes", rev }]);
+	writeFileSync(join(home, "live", "spaces", "rec", "web", "index.html"), "<p>ready</p>");
+	const parked = Array.from({ length: 6 }, () => send("follow", batch));
+	const results = await Promise.all([...parked, send("spaces/rec/web/index.html")]);
+	assert.deepEqual(results, Array(7).fill(200));
 });

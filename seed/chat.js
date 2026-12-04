@@ -7,6 +7,7 @@
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, Button, TextView } from "gpui-base";
 import { MessageScroller, MessageScrollerState, ShimmerText, Spinner } from "gpui-component";
+import { liveRun } from "./lib/chat-actions.js";
 import Composer from "./composer.js";
 import Question from "./question.js";
 import { app, chats, files, follow, kept } from "./lib/brain.js";
@@ -18,6 +19,7 @@ import { clock, number, span } from "./lib/format.js";
 import { entering } from "./motion.js";
 import { frame, mono, radius, space, tone, type } from "./theme.js";
 import { phone } from "host";
+import * as host from "host";
 import { call } from "brain";
 import { COLUMN } from "./layout.js";
 import { stepDrawing, toolOf } from "./steps.js";
@@ -212,9 +214,11 @@ export default class Chat extends View {
       this.armed = armed === true;
       cx.notify();
     });
-    // "Working for 12s" counts while the agent works.
+    this.linked = typeof host.linked === "function" ? host.linked() : true;
+    on(cx, "link", (value) => { if (typeof value?.up === "boolean") this.linked = value.up; });
+    // "Working for 12s" counts only while this window can see the work.
     cx.timer.every(1000, (cx) => {
-      if (this.busy) cx.notify();
+      if (this.busy && this.linked) cx.notify();
     });
     if (typeof props?.chat === "number") this.select(props.chat, cx);
   }
@@ -240,7 +244,7 @@ export default class Chat extends View {
 
   /** Tells the prompt field whom it writes to. @param {boolean} busy */
   address(busy) {
-    this.composer.set_props({ chat: this.id, busy, asking: this.asking, space: this.id === undefined ? this.space : undefined });
+    this.composer.set_props({ chat: this.id, run: this.stopTarget, busy, asking: this.asking, space: this.id === undefined ? this.space : undefined });
   }
 
   /** @param {number | undefined} id @param {Context} cx */
@@ -248,6 +252,7 @@ export default class Chat extends View {
     if (id === this.id) return;
     this.following?.cancel();
     this.id = id;
+    this.stopTarget = undefined;
     this.turns = [];
     this.rows = [];
     this.busy = false;
@@ -277,7 +282,9 @@ export default class Chat extends View {
       this.arrive(opened, changed, cx);
       opened = true;
       const asking = view.question !== null && view.question !== undefined;
-      const readdress = view.busy !== this.busy || asking !== this.asking;
+      const target = liveRun(view);
+      const readdress = view.busy !== this.busy || asking !== this.asking || target !== this.stopTarget;
+      this.stopTarget = target;
       this.busy = view.busy;
       this.asking = asking;
       if (readdress) this.address(view.busy);
@@ -733,9 +740,9 @@ export default class Chat extends View {
           .on_click((_event, cx) => this.toggle(() => this.folds.set(key, !open), cx))
           .hover((style) => style.text_color(colors.fg))
           .text_color(colors.muted)
-          .when(turn.live, (el) => el.child(Spinner.new().size("xsmall").color(colors.muted)))
+          .when(turn.live && this.linked, (el) => el.child(Spinner.new().size("xsmall").color(colors.muted)))
           .child(
-            turn.stopping
+            turn.live && !this.linked ? div().flex_none().child("Last seen working") : turn.stopping
               ? div().flex_none().child("Stopping…")
               : turn.live
               ? div().flex_none().child(ShimmerText.new(`Working for ${took}`).id(`working-${turn.id}`))
