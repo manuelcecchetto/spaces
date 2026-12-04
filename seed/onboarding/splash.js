@@ -1,9 +1,10 @@
-// What the introduction opens with: the app's mark, the ring painted on the ground, drawing itself on a dark window,
+// What the introduction opens with: the app's mark, one painted stroke that loops, drawing itself on a dark window,
 // and the words that say what the app is. Always dark, as the icon is.
 
 import { h_flex, v_flex } from "gpui-base";
-import { PathBuilder, div } from "gpui-kit";
+import { div } from "gpui-kit";
 import { enter, tween } from "../motion.js";
+import { band } from "../ring.js";
 import { space, tone, type } from "../theme.js";
 import { icon } from "../ui.js";
 
@@ -31,39 +32,13 @@ const colors = {
 /** @type {import("../theme.js").Look} */
 export const look = { dark: colors, light: colors };
 
-/** The ring as the icon paints it: wide, and seen from above at a slant, so its near side is the thicker. */
-const RING = { width: 340, height: 150, rx: 170, ry: 66, thick: 18, near: 4 };
-/** Points along the ring: enough that its edge is smooth at any size. */
-const STEPS = 180;
-/** How long the ring takes to draw, and when the words start to come after it. */
+/** The room the mark takes: the loop of the icon (`band` in ring.js), 200 across. */
+const RING = { width: 200, height: 184, thick: 28 };
+/** How long the loop takes to draw, and when the words start to come after it. */
 const DRAW = 1500;
 const WORDS = 1200;
 
-/**
- * The ring drawn as far as `share` of the way round, from its left side clockwise: the band between the ellipse of
- * its outer edge and that of its inner one, which sits a little higher so the near side is thicker.
- * @param {number} share @param {string} color
- */
-function ring(share, color) {
-  const { width, height, rx, ry, thick, near } = RING;
-  const cx = width / 2;
-  const cy = height / 2;
-  const inner = { rx: rx - thick, ry: ry - thick / 2, cy: cy - near };
-  const count = Math.max(2, Math.ceil(share * STEPS));
-  /** @type {[number, number][]} */
-  const outside = [];
-  /** @type {[number, number][]} */
-  const inside = [];
-  for (let at = 0; at <= count; at++) {
-    const angle = -Math.PI / 2 + (at / count) * share * 2 * Math.PI;
-    outside.push([cx + rx * Math.sin(angle), cy - ry * Math.cos(angle)]);
-    inside.push([cx + inner.rx * Math.sin(angle), inner.cy - inner.ry * Math.cos(angle)]);
-  }
-  const path = PathBuilder.fill().add_polygon([...outside, ...inside.reverse()], true).build();
-  return window.paint_path(path, color).absolute().top_0().left_0().w(width).h(height);
-}
-
-/** Light on the ground under the ring: the soft glow of a wide oval with nothing in it. @param {string} color */
+/** Light on the ground under the loop: the soft glow of a wide oval with nothing in it. @param {string} color */
 const ground = (color) =>
   div()
     .absolute()
@@ -96,7 +71,7 @@ export function splash(cx, onNext, onJoin = null) {
         .w(RING.width)
         .h(RING.height)
         .child(ground(shades.wash))
-        .when(drawn > 0.002, (el) => el.child(ring(drawn, shades.fg))),
+        .when(drawn > 0.002, (el) => el.child(band(0, drawn, RING.width, shades.fg, RING.thick))),
     )
     .child(
       div()

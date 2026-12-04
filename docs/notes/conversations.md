@@ -214,3 +214,12 @@ something; put only a rule that holds every time in `AGENTS.md`.
   `seed/brain/recall.mjs` (`recall_search`, `recall_open`, the instruction). Measured on a real 2.2 GB home (110,800
   entries): built in 13 s, 368 MB, worst batch 198 ms; searches 35–110 ms, a word in every chat ("the") 1.7 s.
   Deleting `recall.sqlite` rebuilds it at the next start. Tests: `recall`, `chat-history`, `defaults`.
+- Scrolling up a long transcript jumped (2026-12-04, phone-chat-scroll; a screen recording on the iPhone): the view
+  leapt back and forth by thousands of points each time a short row came in from above. Text read off each frame of the
+  recording and matched to the conversation showed every jump at one tool step with a picture between long thinking
+  rows. The list placed a row it had not measured from the top of its estimate (the average height, about 2,000 points
+  there); measured at 300, the place ran past it into the next row. Fixed in the list (`vendor/gpui-fast/PATCH.md`),
+  held by `src/list_scroll_test.rs` (a short row among tall ones, and a whole transcript scrolled up and down by steps
+  and flings while re-measured, each frame moving by the finger). The synthetic model's rows are too even to show it in
+  a scratch window: test scrolling with rows of very different heights.
+

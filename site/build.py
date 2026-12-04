@@ -17,7 +17,7 @@ from html.parser import HTMLParser
 
 import draw
 import words as W
-from parts import kit, front, product, devices, download, trust
+from parts import kit, front, product, devices, download, trust, story
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "dist")
@@ -95,13 +95,12 @@ def write(path, meta, body, schemas=(), index=True, parts=("front",)):
     """One page: `path` is its address ("/", "/examples/"), `meta` its title and description, `parts` whose styles
     and scripts it loads."""
     address = W.SITE + path
-    bar, end = front.nav(path), front.foot(draft=not LIVE)
-    sprite = draw.sprite()  # last: by now the body, the bar and the foot have named the icons they draw
+    bar, end = story.nav(path), story.foot(draft=not LIVE)
     robots = "" if LIVE and index else '<meta name="robots" content="noindex">\n'
     canonical = f'<link rel="canonical" href="{address}">' if index else ""  # the 404 has no address of its own
     data = "".join(f'<script type="application/ld+json">{json.dumps(s, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")}</script>\n' for s in schemas)
-    styles = [ASSET["style"]] + ([ASSET["personas"]] if path == "/" else []) + [CSS[p] for p in parts if p in CSS]
-    scripts = [ASSET["script"]] + [JS[p] for p in parts if p in JS]
+    styles = [ASSET["style"]]
+    scripts = [ASSET["get"], ASSET["script"]]  # front.js names the visitor's system on Download; story.js paints the line
     page = f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{html.escape(meta["title"])}</title>
@@ -111,20 +110,22 @@ def write(path, meta, body, schemas=(), index=True, parts=("front",)):
 <meta property="og:title" content="{attr(meta["title"])}"><meta property="og:description" content="{attr(meta["description"])}">
 {f'<meta property="og:url" content="{address}">' if index else ""}<meta property="og:image" content="{W.SITE}/og.jpg">
 <meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="A white circle painted on a dark pavement, with the words: {W.TAGLINE}">
+<meta property="og:image:alt" content="White words on asphalt black, underlined by a painted line: {W.TAGLINE}">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="/favicon.ico" sizes="32x32"><link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 {"".join(f'<link rel="stylesheet" href="{href}">' for href in styles)}
-<script>{FIT}</script>
+<link rel="preload" href="{ASSET["font"]}" as="font" type="font/woff2" crossorigin>
+<script>document.documentElement.className="js"</script>
 {"".join(f'<script src="{src}" defer></script>' for src in scripts)}
 {data}</head><body>
-{sprite}
+<div class="st">{story.DEFS}
 {bar}
 <main>
 {body}
 </main>
 {end}
+</div>
 </body></html>
 '''
     file = "404.html" if path == "/404" else os.path.join(path.strip("/"), "index.html")
@@ -143,7 +144,7 @@ def finish(file, page):
 # The pages.
 
 def home():
-    return "\n\n".join(PARTS[part].HOME[section]() for part, section in HOME_ORDER) + "\n" + front.call()
+    return story.home()
 
 
 def pages():
@@ -154,9 +155,7 @@ def pages():
 
 
 def missing():
-    links = "".join(f'<li><a href="{one["path"]}"><b>{one["name"]}</b><span>{one["summary"]}</span></a></li>' for _, one in pages())
-    return f'''{kit.top(MISSING["heading"], MISSING["lede"])}
-<section class="band tight"><div class="wrap"><ul class="facts links-list">{links}</ul></div></section>'''
+    return story.missing([one for _, one in pages()])
 
 
 MISSING = {
@@ -370,22 +369,23 @@ if __name__ == "__main__":
     shutil.rmtree(OUT, ignore_errors=True)
     shutil.copytree(os.path.join(HERE, "static"), OUT)
     shutil.copytree(os.path.join(HERE, "art"), os.path.join(OUT, "art"))
-    # The scale of the first page's stage, set before the first paint so nothing moves: the room there is over the
-    # width it is drawn at (style.css). CSS alone did it with tan(atan2()), which the WebKit of some iPhones reads as
-    # radians: the stage was drawn upside down at -1.29, folded over the headline. Without this, style.css has steps.
-    FIT = ('(()=>{const f=()=>{const n=innerWidth<=760,s=Math.min(1,(innerWidth-(n?16:40))/(n?1100:1600));'
-           'document.documentElement.style.setProperty("--fit",Math.max(.1,s).toFixed(4))};f();addEventListener("resize",f)})()')
-    ASSET = {"style": hashed("style.css"), "personas": hashed("personas.css"), "script": hashed("site.js"), "icon": hashed("icon-64.png", os.path.join(HERE, "static"))}
+    # The look is the story part's: one stylesheet with the font's address written in, front.js for the Download
+    # button, story.js for the painted line. The older parts' styles and drawings are no longer loaded.
+    here = os.path.join(HERE, "parts")
+    ASSET = {"font": hashed("Allo.woff2", os.path.join(HERE, "fonts")), "get": hashed("front.js", here), "script": hashed("story.js", here),
+             "icon": hashed("icon-64.png", os.path.join(HERE, "static"))}
+    with open(os.path.join(OUT, "story.css"), "w") as out:
+        out.write(open(os.path.join(here, "story.css")).read().replace("ALLO_URL", ASSET["font"]))
+    ASSET["style"] = hashed("story.css", OUT)
+    os.remove(os.path.join(OUT, "story.css"))
+    shutil.copy(os.path.join(HERE, "fonts", "Allo-OFL.txt"), os.path.join(OUT, "assets", "Allo-OFL.txt"))
     kit.ASSET["icon"] = ASSET["icon"]
     os.remove(os.path.join(OUT, "icon-64.png"))
-    here = os.path.join(HERE, "parts")
-    CSS = {name: hashed(f"{name}.css", here) for name in PARTS if os.path.exists(os.path.join(here, f"{name}.css"))}
-    JS = {name: hashed(f"{name}.js", here) for name in PARTS if os.path.exists(os.path.join(here, f"{name}.js"))}
 
     bodies = [("/", "Home", home())]
     write("/", front.META, bodies[0][2], [schema_site(), schema_software()], parts=tuple(PARTS))
     for part, one in pages():
-        body = one["body"]()
+        body = story.BODY[one["path"]]()
         schemas = [schema_trail(one["path"], one["name"])]
         if one["path"] == "/questions/":
             schemas.append(schema_questions(trust.QUESTIONS))

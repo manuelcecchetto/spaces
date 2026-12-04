@@ -411,3 +411,11 @@ something; put only a rule that holds every time in `AGENTS.md`.
   `"window":"client"` or the Mac's window plays them too. The owner chose the native bar as the default ("iOS's own Liquid Glass, that can be restyled if needed"): a look sets
   `shape.dock = "drawn"` for its own. Tabs wear the app's icons (`icon`, an SVG of the window's assets drawn with resvg
   as a template image), the SF Symbol only when it cannot be drawn. Not tried on a real phone.
+
+- 2026-12-04, the system tab bar across computers: with two computers paired on the iPhone, the Mac's Liquid Glass
+  bar stayed over the Windows PC's Spaces after a switch and covered it, because the bar is one UIKit view on the
+  window and `host.tabBar` laid down whatever any copy of an app asked for, also a copy behind the one in sight.
+  Now `src/theme.rs` keeps each side's last bar (`BARS`, like the palettes and backdrops), lays it only for the side
+  in sight, and `shown_changed` puts the shown side's bar back (or takes it away when that side never asked for one,
+  so its drawn bar shows). Checked: `cargo check` for the desktop and `aarch64-apple-ios`, `cargo test --bin spaces`;
+  not yet tried on the device.

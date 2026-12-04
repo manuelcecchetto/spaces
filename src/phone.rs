@@ -26,7 +26,7 @@ pub type Shared = (bool, Option<String>);
 pub const HAPTICS: [&str; 9] = ["light", "medium", "heavy", "soft", "rigid", "success", "warning", "error", "selection"];
 
 #[cfg(target_os = "ios")]
-pub use ios::{haptic, locate, preview, share, tab_bar};
+pub use ios::{haptic, locate, preview, share, tab_bar, tab_bar_shows};
 
 /// One tab of the system's tab bar (`host.tabBar`): what a press on it posts back, its words and its SF Symbol.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
@@ -61,6 +61,12 @@ pub struct TabBar {
 #[cfg(not(target_os = "ios"))]
 pub fn tab_bar(_bar: Option<TabBar>) -> Result<bool, String> {
     Ok(false)
+}
+
+/// Whether the system's tab bar can show here: never on a desktop.
+#[cfg(not(target_os = "ios"))]
+pub fn tab_bar_shows() -> bool {
+    false
 }
 
 /// A desktop opens a file in its own app (`local.rs`): this is never called there.
@@ -438,6 +444,11 @@ mod ios {
             // UIImageRenderingModeAlwaysTemplate.
             image.and_then(|image| msg_send![&*image, imageWithRenderingMode: 2isize])
         }
+    }
+
+    /// Whether the system's tab bar shows on this iPhone (iOS 26 or later).
+    pub fn tab_bar_shows() -> bool {
+        glass()
     }
 
     /// Lays iOS's own tab bar over the bottom of the window, or takes it away (`None`, or `hidden`). True when the

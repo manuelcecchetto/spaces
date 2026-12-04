@@ -210,6 +210,9 @@ thread_local! {
     /// What each Spaces the window can show asked for, by its side's id ("" for a run with no sides, a check): the
     /// window wears the tokens of the one in sight, and keeps the others' for when they are (`shown_changed`).
     static PALETTES: std::cell::RefCell<std::collections::HashMap<String, Palettes>> = Default::default();
+    /// The system's tab bar each side asked for last (`host.tabBar`), the same way: there is one on the screen, and a
+    /// copy of an app running behind another side's must not leave its bar over the one in sight.
+    static BARS: std::cell::RefCell<std::collections::HashMap<String, Option<crate::phone::TabBar>>> = Default::default();
     /// The backdrop each side asked for last, the same way.
     static BACKDROPS: std::cell::RefCell<std::collections::HashMap<String, (Option<String>, Option<String>, Option<crate::backdrop::Area>)>> = Default::default();
 }
@@ -229,6 +232,11 @@ pub fn shown_changed(cx: &mut App) {
     apply(cx);
     gpui_shell::repaint_scripts(cx);
     let id = key(&crate::sides::shown());
+    // The bar of the side in sight, or none when it never asked for one (an app that draws its own).
+    let bar = BARS.with_borrow(|kept| kept.get(&id).cloned().flatten());
+    if let Err(error) = crate::phone::tab_bar(bar) {
+        eprintln!("spaces: {error}");
+    }
     let (url, retheme, area) = BACKDROPS.with_borrow(|kept| kept.get(&id).cloned()).unwrap_or_default();
     crate::backdrop::set(url, retheme, area, cx);
 }
@@ -280,8 +288,8 @@ pub fn export() {
 /// (its theme, its backdrop) applies while it is the one in sight. `None` is a run with no sides, such as a check.
 pub fn module(side: Option<Arc<Side>>) -> HostModule {
     let connection = side.clone();
-    let (theming, behind, whose, linked, sided, switching, leaving, listed) =
-        (side.clone(), side.clone(), side.clone(), side.clone(), side.clone(), side.clone(), side.clone(), side.clone());
+    let (theming, behind, whose, linked, sided, switching, leaving, listed, barred) =
+        (side.clone(), side.clone(), side.clone(), side.clone(), side.clone(), side.clone(), side.clone(), side.clone(), side.clone());
     HostModule::new("host")
         .declarations(DECLARATIONS)
         .function("theme", move |arguments| {
@@ -443,9 +451,14 @@ pub fn module(side: Option<Arc<Side>>) -> HostModule {
             let _ = mask;
             Ok(HostValue::Null)
         })
-        .function("tabBar", |arguments| {
+        .function("tabBar", move |arguments| {
             let asked = to_json(arguments.value(0)?);
             let bar = if asked.is_null() { None } else { Some(serde_json::from_value::<crate::phone::TabBar>(asked).map_err(|error| HostError::new(format!("host.tabBar takes {{ items: [{{ id, label, symbol?, badge? }}], selected?, hidden? }} or null: {error}")))?) };
+            BARS.with_borrow_mut(|kept| kept.insert(key(&barred), bar.clone()));
+            // A copy behind another side's keeps its bar for when it takes the window, and is told whether it will show.
+            if !in_sight(&barred) {
+                return Ok(HostValue::Bool(bar.is_some() && crate::phone::tab_bar_shows()));
+            }
             crate::phone::tab_bar(bar).map(HostValue::Bool).map_err(HostError::new)
         })
         .function("haptic", |arguments| crate::phone::haptic(arguments.string(0)?).map(HostValue::Bool).map_err(HostError::new))

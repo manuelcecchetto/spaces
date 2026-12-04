@@ -91,6 +91,9 @@ pub(crate) struct ScrollAnchor {
 pub(crate) enum PendingScroll {
     Absolute(Pixels),
     Proportional(f32),
+    /// Spaces: this far above the row's bottom edge. A scroll up into a row known only by its estimate keeps its place
+    /// from the edge it came in by, so the row's real height does not move what is on screen.
+    FromEnd(Pixels),
 }
 
 enum ScrollAnchorMode {
@@ -934,14 +937,27 @@ impl StateInner {
         if self.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max {
             self.set_scroll_anchor(None);
         } else {
-            let (start, ..) =
+            let (start, _, item) =
                 self.items
                     .find::<ListItemSummary, _>((), &Height(new_scroll_top), Bias::Right);
             let scroll_top = ListOffset {
                 item_ix: start.count,
                 offset_in_item: new_scroll_top - start.height,
             };
+            // Spaces: scrolling up into a row the list has only estimated (an average of rows that may be far taller),
+            // the place is kept from the row's bottom edge, the one the view came in by. Kept from the top of the
+            // estimate, a short row put the view thousands of points down into the next one once it was measured
+            // (2026-12-04, a phone transcript of long thinking rows with tool steps between them).
+            let from_end = match item {
+                Some(ListItem::Unmeasured { size_hint: Some(hint), .. }) if delta.y > px(0.) => {
+                    Some((hint.height - scroll_top.offset_in_item).max(px(0.)))
+                }
+                _ => None,
+            };
             self.set_scroll_anchor(Some(scroll_top));
+            if let (Some(from_end), Some(anchor)) = (from_end, self.scroll_anchor.as_mut()) {
+                anchor.pending = Some(PendingScroll::FromEnd(from_end));
+            }
         }
 
         if delta.y > px(0.) {
@@ -1014,7 +1030,7 @@ impl StateInner {
             .and_then(|anchor| anchor.pending)
             .filter(|_| position.item_ix < self.items.summary().count)
             .and_then(|pending| match (pending, self.is_provisional()) {
-                (PendingScroll::Absolute(_), _) | (_, true) => {
+                (PendingScroll::Absolute(_) | PendingScroll::FromEnd(_), _) | (_, true) => {
                     Some(PendingScroll::Absolute(position.offset_in_item))
                 }
                 (PendingScroll::Proportional(_), false) => {
@@ -1127,6 +1143,34 @@ impl StateInner {
             AvailableSpace::MinContent,
         );
 
+        // Spaces: a place kept from a row's bottom edge (`PendingScroll::FromEnd`) is found among the real heights:
+        // the row and, when it is shorter than that distance, the rows above it, measured from the bottom up.
+        if preserve_anchor
+            && let Some(anchor) = self.scroll_anchor.as_mut()
+            && let Some(PendingScroll::FromEnd(mut from_end)) = anchor.pending
+        {
+            let mut ix = scroll_top.item_ix;
+            loop {
+                let mut element = render_item(ix, window, cx);
+                let height = crate::fast::layout_key::layout_as_list_item(
+                    &mut element,
+                    ix,
+                    available_item_space,
+                    window,
+                    cx,
+                )
+                .height;
+                if from_end <= height || ix == 0 {
+                    scroll_top = ListOffset { item_ix: ix, offset_in_item: (height - from_end).max(px(0.)) };
+                    break;
+                }
+                from_end -= height;
+                ix -= 1;
+            }
+            anchor.position = scroll_top;
+            anchor.pending = None;
+        }
+
         let mut cursor = old_items.cursor::<Count>(());
 
         // Render items after the scroll top, including those in the trailing overdraw
@@ -1166,6 +1210,7 @@ impl StateInner {
                     scroll_top.offset_in_item = match pending {
                         PendingScroll::Absolute(offset) => offset.min(element_size.height),
                         PendingScroll::Proportional(fraction) => element_size.height * fraction,
+                        PendingScroll::FromEnd(from_end) => (element_size.height - from_end).max(px(0.)),
                     };
                     anchor.position = scroll_top;
                 }

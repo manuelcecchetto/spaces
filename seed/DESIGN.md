@@ -236,14 +236,14 @@ moves as one.
   segmented choice, a tick filling its box, an attached file's tile, the dot of an unread conversation.
 - **Pressing.** Everything that can be pressed gives while it is held (`pressed`: 62% of its ink).
 - **Waiting.** Work in progress shimmers (`ShimmerText`) or spins (`Spinner`).
-  A space whose first data has not come is the ring in its place (`level` in `main.js`), and a part whose own data is
+  A space whose first data has not come is the app's mark in its place (`level` in `main.js`), and a part whose own data is
   slow draws its place instead, breathing between the faint fill and half of it (`loading` in `parts.js`): never an
   empty state for what is only late, and never an offer to fix a space whose file is still on its way.
-  A wait that fills the window or a whole space is the app's ring (`ring` in `ring.js`, and the window's own before
-  the app has loaded): nothing for the first half second, then the ring draws itself round, rests, and is taken away
-  from where it began. Words come only once the wait is long. A button, a row or a step keeps the small spinner.
-  The ring is also the agent's mark, never a sparkle: still on the closed notch and a phone's Ask button (`ringMark`),
-  drawing itself round there while the agent works, and filling with the finger in a pull to update. A button that
+  A wait that fills the window or a whole space is the app's mark, the painted loop of its icon (`ring` in `ring.js`,
+  named from when it was a ring, and the window's own before the app has loaded): nothing for the first half second,
+  then the stroke draws itself from its left end, rests, and is taken away from where it began. Words come only once the wait is long. A button, a row or a step keeps the small spinner.
+  The loop is also the agent's mark, never a sparkle: still on the closed notch and a phone's Ask button (`ringMark`),
+  drawing itself there while the agent works, and filling with the finger in a pull to update. A button that
   floats over a phone's sheet is a soft disc 36 across: a light wash (`raised`) with no outline and no shadow
   (`afloat` in `ui.js`), not glass.
 - **Less motion.** When the person asked the system to reduce motion (`calm()` in `motion.js`), what comes in

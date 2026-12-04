@@ -6,6 +6,12 @@ These notes are the history behind `AGENTS.md`: what was built, why, what broke 
 date. Read the entries for the files you touch before changing them. Add a dated entry here when a change teaches
 something; put only a rule that holds every time in `AGENTS.md`.
 
+- 0.1.33 (2026-12-04, desktop public, iPhone to internal TestFlight only): pointer-lock, ui-polish and
+  phone-bottom-bar merged without conflicts, but two brain tests stub seed modules by name (`seed-follow.test.ts`'s
+  theme.js, `phone-window-sync.test.ts`'s phone.js imports) and failed on the new names (`sans`, `dockFoot`, `DOCK`,
+  `host`): a branch that adds an import to `phone.js`, `ui.js` or `theme.js` updates those stubs. The Watch app was not
+  rebuilt (no change since 0.1.32's build); the iPhone binary was built release from pgd-mobile at main. All three
+  GitHub jobs passed on the first try.
 - 0.1.32 (2026-12-04, desktop public, iPhone and Watch to internal TestFlight only, as the owner asked): the queue of
   phone-sync, watch-spaces, data.edit, data_get paging and native-select. The scan of the public diff found a team id
   in a note (phone.md) and a work space's id in the watch's face pictures; both scrubbed on main before the
@@ -109,9 +115,13 @@ something; put only a rule that holds every time in `AGENTS.md`.
   writes the icons' names black on a light Mac and white on a dark one, so the ground is a mid grey both read on, not
   the icon's near-black. Seen mounted on a dark Mac with both bars on; not seen on a light one, and the signed,
   notarized run of the whole script was not made. dmgbuild still calls `hdiutil`, which macOS 27 warns about.
-- The icon is drawn in code by `scripts/icon.py` (Pillow only, no generated image): a white circle painted on a
-  city pavement, a space marked out on the ground. The pavement is drawn flat from above and then seen through a
-  camera (`DISTANCE`, `ELEVATION`, `TURN`), so the ring is a true circle in perspective; the tile has the bright
-  rim of an iOS icon (`rim`). One run writes `assets/icon.png`, `assets/icon.icns`, and the tile alone for the
-  app's home (`seed/assets/spaces.png`) and the landing page (`site/app-icon.png`). `src/dock.rs` shows `icon.png`
+- The icon is drawn in code by `scripts/icon.py` (Pillow only, no generated image). Since 2026-12-04 it is one
+  thick stroke of white paint on asphalt black that loops once and runs on: the painted line of usespaces.app, the
+  owner's pick of three (the ring it had before is the loop). The stroke is cubic curves in the 1024 drawing's points
+  (`START`, `CURVES`, `WIDTH`), smooth so it reads at 16 points; the tile keeps the bright rim of an iOS icon (`rim`).
+  One run writes `assets/icon.png`, `assets/icon.icns`, `assets/windows/spaces.ico`, the tile alone for the app's home
+  (`seed/assets/spaces.png`) and the site (`site/static`), and `ios/AppIcon.png`. The same run writes the menu bar's mark (`assets/tray.png`, the loop
+  alone with shorter tails, `MARK_CURVES`) and the watch app's icon; the site's bar, its share picture and the deck draw
+  that mark as SVG. Not redrawn: the ring the app draws while it waits and as the agent's mark (`seed/ring.js`), the
+  introduction's art and the DMG window's picture. `src/dock.rs` shows `icon.png`
   in the Dock when the app runs from `target/`.

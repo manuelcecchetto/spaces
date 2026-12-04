@@ -63,3 +63,45 @@ something; put only a rule that holds every time in `AGENTS.md`.
   button), not a bar of tabs. `style.css` lost the 428 selectors that matched nothing on any page, checked by taking
   every page's picture at 1440 and on an iPhone before and after: none differed. Open: `scripts/bundle.sh` says macOS
   13.0 and the site 13.5; GitHub still marks v0.1.26 "Latest".
+
+## 2026-12-04: the story look replaces the site
+
+What was wrong: the first page was a list of features, and the pages did not say what Spaces is strong at (no fork to
+maintain, nothing to build or deploy, one brain for every device and colleague).
+
+What changed: a new part, `site/parts/story.py` with `story.css` and `story.js`, draws everything a visitor sees: the
+bar, the first page as a story (the problem, say it, nothing to ship, it adds up, a team, yours), the eight other
+pages, the last call and the foot. Asphalt black, white paint, Allo (`site/fonts/Allo.woff2`, a Latin subset with its
+OFL licence beside it), yellow only for the three painted numerals and the "You" tag. `build.py` keeps its checks, the
+sitemap, the llms files and the schemas, and still takes each page's title, description and summary from the older
+parts; Questions and What's new are drawn from `trust.groups()` and `download.CHANGES`. The older parts' drawings,
+styles and scripts (`style.css`, `personas.*`, `site.js`, `parts/*.css`) are no longer loaded; `front.js` still names
+the visitor's system on Download.
+
+The painted line is drawn by `story.js` once per layout from where the `[data-ul]` headlines stand, so it holds at any
+width; its roughness is worked into the points, not a filter over a page-sized layer. Without script each headline
+has a plain bar. The pictures are 1x screenshots of the app with an invented person's spaces (`site/art/story`).
+
+How it was tried: `python3 site/build.py` with no problems; every page pictured at 1440 and 1024 in Chrome and at 390
+and 1440 in Playwright WebKit, with no sideways overflow and no console errors.
+
+Left open: the share picture (`og.py`) still shows the old look; the screenshots are not retina-sharp; the old parts'
+drawing code can be deleted once this look is live.
+
+## 2026-12-04: for engineers, and the loop as the mark
+
+The owner's steer after the first deploy: aim at AI-native people and software engineers, not "run" trackers.
+- The pictures (`site/art/story`) are the app in a dark terminal look (Menlo, green on near-black) with an engineer's
+  spaces: pull requests, a GitHub issue as a task, an order's state machine, wireframes, a fleet of agents. The look
+  and the fleet grid were made for the pictures in a scratch home (a `nerd.js` look worn by every fixture space); the
+  shipped seed has neither. No picture repeats the one above it: the devices show the issue, the team the wireframes.
+- The problem's headline carries a bell: `[data-bell]` with a `.st-bell` box beside it, and `story.js` lifts the
+  underline into a normal curve across that box ("Who features are thought for" under the peak, a yellow "You" on the
+  tail). Desktop only; a phone keeps the plain underline.
+- "Everything you build lives in one place" gave way to "Your agents, the way you like them" (one chat, or a fleet
+  with a judge).
+- The mark beside the name, the favicon and the share picture are the loop of the new app icon (`scripts/icon.py`,
+  `MARK_CURVES`; `story.MARK` is the same path).
+How it was tried: the build's checks, every changed page pictured at 1440 in Chrome and the first page, How it works
+and Devices at 390 in WebKit; the live pages read back after each deploy.
+

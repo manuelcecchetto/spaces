@@ -61,6 +61,13 @@ only move into what had been laid out and stalled (240,000 px of wheel moved 126
 what looked like the same thinking without end. With the estimate a scroll moves about a step per 650 px both ways
 (2026-11-19). Remove it when GPUI's list estimates unmeasured rows itself.
 
+A scroll up into a row known only by its estimate keeps its place from the row's bottom edge, the edge already on
+screen (`PendingScroll::FromEnd`: set in `StateInner::scroll`, resolved at the top of `layout_items` from the real
+heights, across the rows above when one step passes the whole row). From the top of the estimate, a short row (a tool
+step, a picture) estimated at the average of long thinking rows put the view thousands of points down into the row
+below once it was measured: on a phone a long transcript jumped back and forth while scrolled up (2026-12-04). Held by
+`src/list_scroll_test.rs`, which fails without it. Remove it with the estimate above.
+
 `NativeEditMenu`, `PlatformWindow::set_edit_menu`/`on_edit_menu_dismissed` and `Window::show_edit_menu`/`hide_edit_menu`/`take_edit_menu_dismissed` (`platform.rs`, `window.rs`): a text field asks for the platform's own edit menu over its touch selection; gpui-ios shows `UIEditMenuInteraction` and says when it went away by itself. Platforms without one return false and the field draws its own (2026-11-22).
 
 ## A window zooms as a whole

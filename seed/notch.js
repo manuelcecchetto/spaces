@@ -989,7 +989,7 @@ export default class Notch extends View {
       .cursor_pointer()
       .bg(colors.raised)
       .active(pressed)
-      .child(state === "working" ? ring("notch-knob-wait", cx, { width: 20, thick: 36, quiet: 0, color: colors.accent }) : (ring("notch-knob-wait", cx, { shown: false }), ringMark(cx, { width: 20, color: colors.fg })))
+      .child(state === "working" ? ring("notch-knob-wait", cx, { width: 20, thick: 46, quiet: 0, color: colors.accent }) : (ring("notch-knob-wait", cx, { shown: false }), ringMark(cx, { width: 20, color: colors.fg })))
       .when(dot !== null, (el) =>
         el.child(div().absolute().top(1).right(1).size(11).rounded_full().border(2).border_color(colors.window).bg(dot ?? colors.ok)),
       );

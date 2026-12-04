@@ -31,6 +31,8 @@ mod place;
 mod pointer;
 #[cfg(test)]
 mod bindings_test;
+#[cfg(test)]
+mod list_scroll_test;
 mod ready;
 mod remote;
 mod ring;

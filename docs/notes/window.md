@@ -247,6 +247,14 @@ something; put only a rule that holds every time in `AGENTS.md`.
   from a look, and `seed/skills/app-look/SKILL.md` says how to restyle in small in-place edits. Tried on Opus 5.5 in
   scratch homes, old guide against new: the new restyled `ui.js`, `parts.js`, `home.js`, `chat.js`, `notch.js` for
   autumn; "make the accent pink" stayed `theme.js` and `DESIGN.md` on both.
+- The mark is the loop (2026-12-04): with the icon redrawn as one painted stroke that loops (`release.md`), every
+  place that drew the ring draws that stroke instead: `seed/ring.js` (`ring`, `ringMark`, and `band`, which the
+  introduction's splash now uses too) and `src/ring.rs` for the window before the app loads. Names and timings are
+  unchanged, so no caller moved; `thick` now means the stroke's width at 340 across (34 by default, 46 small). The
+  stroke crosses itself, so neither side paints one outline of it: both cut the middle line (four cubic curves, the
+  icon's `MARK_CURVES`) into pieces of 20 points and fill each piece's outline with round ends, overlapping. Tried in
+  a scratch window: a sheet of it at 150, 84, 40, 24, 20 and 18 across and at six shares, the notch's mark, and the
+  window's own wait at start; `cargo test ring::`. Not seen: the introduction's splash itself (only `check-views`).
 - The waiting ring (2026-11-28): every wait the window draws itself (its own Spaces starting, reaching a paired
   computer, the first copy coming over) is the introduction's ring, 84 wide with a thicker band, in a loop: nothing for 450 ms, drawn in
   1.1 s, at rest 0.5 s, taken away from where it began in 0.8 s (`src/ring.rs`, a `canvas` that paints one path; the

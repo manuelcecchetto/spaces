@@ -72,9 +72,15 @@ export function dataKey(topic: string): string | undefined {
 	return topic.startsWith(PREFIX) ? topic.slice(PREFIX.length) : undefined;
 }
 
+/**
+ * A copy of the stored value, never the store's own object: a caller in this process (a file of `brain/`) that changed
+ * what it read and wrote it back would otherwise change the stored value in place, so `setData` found nothing new and
+ * stored nothing; the change lived in memory until the next start. (2026-12-04, design_edit lost its edits that way.)
+ */
 export async function getData(harness: Harness, key: string, context: Context): Promise<Json> {
 	checkKey(key);
-	return ((await harness.snapshot(Value, key, context))?.value ?? null) as Json;
+	const value = (await harness.snapshot(Value, key, context))?.value ?? null;
+	return (value === null ? null : structuredClone(value)) as Json;
 }
 
 /** Makes the key's topic hold its stored value, so the first `wait` on it answers with that. */

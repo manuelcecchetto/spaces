@@ -50,6 +50,27 @@ test("a key keeps its newest value, not every value it ever held", async () => {
 	}
 });
 
+test("a value read, changed and written back is stored (data.get hands out a copy)", async () => {
+	const { harness, path } = await store();
+	try {
+		await setData(harness, "test/doc", { name: "before", nodes: { a: { x: 1 } } }, context);
+		const doc = (await getData(harness, "test/doc", context)) as { name: string; nodes: Record<string, { x: number }> };
+		doc.name = "after";
+		doc.nodes.a.x = 2;
+		assert.equal(((await getData(harness, "test/doc", context)) as { name: string }).name, "before");
+		await setData(harness, "test/doc", doc as unknown as Json, context);
+		await harness.close(context);
+		const again = await Harness.open(await openNodeSqliteStorage(path), { registry: createRegistry(), models: { getAuth: async () => undefined }, env: () => undefined } as never, context);
+		try {
+			assert.deepEqual(await getData(again, "test/doc", context), { name: "after", nodes: { a: { x: 2 } } });
+		} finally {
+			await again.close(context);
+		}
+	} finally {
+		rmSync(join(path, ".."), { recursive: true, force: true });
+	}
+});
+
 test("a write of the same value stores nothing and tells nobody", async () => {
 	const { harness, path, done } = await store();
 	try {

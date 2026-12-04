@@ -1,18 +1,15 @@
-"""Draws the app icon: a circle painted on a city pavement, a space marked out on the ground.
+"""Draws the app icon: one stroke of white paint on asphalt black that loops once and runs on.
 
-The pavement is drawn flat, from above (slabs, their joints, the painted ring), then seen through a camera that stands
-back and looks down at it, so the ring lies on the ground as an ellipse and the joints run away from the eye. Light
-falls from the upper left. The tile has the bright rim of an iOS icon: strongest at the upper left, again at the
-lower right, almost nothing between.
+It is the painted line of usespaces.app (site/parts/story.js) where it loops in the first page's hero: the ring the
+icon had until 2026-12-04, now with the line running through it. The stroke is thick and smooth so it still reads at
+16 points. The tile has the bright rim of an iOS icon: strongest at the upper left, again at the lower right.
 
 It writes assets/icon.png (1024 points: the drawing cut to Apple's tile, an 824-point rounded square, over a soft
-shadow), assets/icon.icns, and the tile alone for the app's home (seed/assets/spaces.png) and the website
-(site/static: the mark in its bar, the icons of a browser tab and of a phone's home screen), and the iPhone app's
-icon (ios/AppIcon.png). Needs Pillow.
+shadow), assets/icon.icns, assets/windows/spaces.ico, and the tile alone for the app's home (seed/assets/spaces.png)
+and the website (site/static: the icons of a browser tab and of a phone's home screen), and the iPhone app's icon
+(ios/AppIcon.png). Needs Pillow.
 Usage: python3 scripts/icon.py"""
 
-import math
-import random
 import subprocess
 import tempfile
 from pathlib import Path
@@ -28,152 +25,74 @@ MARKS = [(ROOT / "seed" / "assets" / "spaces.png", 88), (SITE / "icon-64.png", 6
          (SITE / "apple-touch-icon.png", 180)]
 FAVICON = SITE / "favicon.ico"
 IOS = ROOT / "ios" / "AppIcon.png"
+ICO = ROOT / "assets" / "windows" / "spaces.ico"
+WATCH = ROOT / "watch" / "SpacesWatch" / "Assets.xcassets" / "AppIcon.appiconset" / "AppIcon.png"
+TRAY = ROOT / "assets" / "tray.png"
 S, TILE, RADIUS = 1024, (100, 100, 924, 924), 185
 SIDE = TILE[2] - TILE[0]
 
 # The scene is drawn at twice its size and brought down, which smooths every edge.
 D = 2
 VIEW = SIDE * D
-# The camera: how far it stands from the middle of the ring (in metres, say), how high it looks down from, how far
-# it has walked round the ring (so the joints run across the picture, not along it), and how long its lens is.
-DISTANCE, ELEVATION, TURN, LENS = 10.0, math.radians(37), math.radians(-27), 2.0 * VIEW
-# The ring: its outer and inner edge. The slabs: their side, where a joint falls from the ring's middle, a joint's width.
-OUTER, INNER = 1.86, 1.42
-SLAB, SHIFT, JOINT = 2.7, (0.95, 1.2), 0.036
-# How many pixels of the flat drawing a metre is.
-PPM = 300
-
-STONE, GAP, EDGE, PAINT, WORN = (58, 58, 61), (18, 18, 20), (88, 88, 91), (250, 250, 249), (236, 236, 234)
-
-
-def cross(a, b):
-    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
-
-
-def unit(v):
-    length = math.sqrt(sum(c * c for c in v))
-    return tuple(c / length for c in v)
-
-
-def ground(px, py):
-    """Where on the ground (x, z) the camera sees the point (px, py) of its picture."""
-    eye = (-DISTANCE * math.cos(ELEVATION) * math.sin(TURN), DISTANCE * math.sin(ELEVATION),
-           -DISTANCE * math.cos(ELEVATION) * math.cos(TURN))
-    forward = unit(tuple(-c for c in eye))
-    right = unit(cross((0, 1, 0), forward))
-    up = cross(forward, right)
-    # The ring's middle is drawn a little under the picture's: the far half of a circle on the ground looks smaller.
-    x, y = px - VIEW / 2, VIEW * 0.482 - py
-    ray = tuple(forward[i] * LENS + right[i] * x + up[i] * y for i in range(3))
-    t = -eye[1] / ray[1]
-    return eye[0] + t * ray[0], eye[2] + t * ray[2]
-
-
-def solve(rows, values):
-    """Solves a small linear system by elimination."""
-    n = len(values)
-    m = [row[:] + [value] for row, value in zip(rows, values)]
-    for col in range(n):
-        pivot = max(range(col, n), key=lambda r: abs(m[r][col]))
-        m[col], m[pivot] = m[pivot], m[col]
-        for r in range(n):
-            if r != col:
-                f = m[r][col] / m[col][col]
-                m[r] = [a - f * b for a, b in zip(m[r], m[col])]
-    return [m[i][n] / m[i][i] for i in range(n)]
-
-
-def camera():
-    """The flat drawing's extent on the ground (left, far, width, height in pixels) and the eight numbers with
-    which Pillow finds, for a point of the picture, its point in the flat drawing."""
-    corners = [(0, 0), (VIEW, 0), (VIEW, VIEW), (0, VIEW)]
-    seen = [ground(*corner) for corner in corners]
-    left, right = min(p[0] for p in seen) - 0.3, max(p[0] for p in seen) + 0.3
-    near, far = min(p[1] for p in seen) - 0.3, max(p[1] for p in seen) + 0.3
-    rows, values = [], []
-    for (x, y), (gx, gz) in zip(corners, seen):
-        u, v = (gx - left) * PPM, (far - gz) * PPM
-        rows += [[x, y, 1, 0, 0, 0, -x * u, -y * u], [0, 0, 0, x, y, 1, -x * v, -y * v]]
-        values += [u, v]
-    return (left, far, round((right - left) * PPM), round((far - near) * PPM)), solve(rows, values)
-
-
-def pavement(extent):
-    """The ground from above: the slabs, each a shade of its own, their joints, and the ring painted over them.
-    Returns the drawing and the ring alone."""
-    left, far, width, height = extent
-    at = lambda gx, gz: ((gx - left) * PPM, (far - gz) * PPM)
-    rnd = random.Random(4)
-    flat = Image.new("RGB", (width, height), STONE)
-    joints = Image.new("L", (width, height), 0)
-    draw, cut = ImageDraw.Draw(flat), ImageDraw.Draw(joints)
-    columns = range(math.floor((left - SHIFT[0]) / SLAB), math.ceil((left + width / PPM - SHIFT[0]) / SLAB) + 1)
-    rows = range(math.floor((far - height / PPM - SHIFT[1]) / SLAB), math.ceil((far - SHIFT[1]) / SLAB) + 1)
-    for i in columns:
-        for j in rows:
-            shade = rnd.randint(-7, 7)
-            x0, y1 = at(SHIFT[0] + i * SLAB, SHIFT[1] + j * SLAB)
-            x1, y0 = at(SHIFT[0] + (i + 1) * SLAB, SHIFT[1] + (j + 1) * SLAB)
-            draw.rectangle((x0, y0, x1, y1), tuple(c + shade for c in STONE))
-    half = JOINT * PPM / 2
-    for i in columns:
-        x = at(SHIFT[0] + i * SLAB, 0)[0]
-        draw.rectangle((x - half, 0, x + half * 2.2, height), EDGE)  # the next slab's edge catches the light
-        draw.rectangle((x - half, 0, x + half, height), GAP)
-        cut.rectangle((x - half, 0, x + half, height), 255)
-    for j in rows:
-        y = at(0, SHIFT[1] + j * SLAB)[1]
-        draw.rectangle((0, y - half, width, y + half * 2.2), EDGE)
-        draw.rectangle((0, y - half, width, y + half), GAP)
-        cut.rectangle((0, y - half, width, y + half), 255)
-    ring = Image.new("L", (width, height), 0)
-    stroke = ImageDraw.Draw(ring)
-    cx, cy = at(0, 0)
-    stroke.ellipse((cx - OUTER * PPM, cy - OUTER * PPM, cx + OUTER * PPM, cy + OUTER * PPM), 255)
-    stroke.ellipse((cx - INNER * PPM, cy - INNER * PPM, cx + INNER * PPM, cy + INNER * PPM), 0)
-    # The paint sinks a little into the joints it crosses.
-    paint = Image.composite(Image.new("RGB", (width, height), WORN), Image.new("RGB", (width, height), PAINT), joints)
-    flat.paste(paint, (0, 0), ring)
-    return flat, ring
+# The ground, top and bottom, and the paint.
+TOP, BOTTOM, PAINT = (28, 28, 32), (11, 11, 13), (255, 255, 255)
+# The stroke, in the 1024 drawing's own points: where it starts, then cubic curves (two handles and an end each).
+# It comes in from the left edge, loops once to the upper right and leaves by the lower right corner.
+START = (60, 560)
+CURVES = [((300, 700), (560, 740), (700, 640)), ((840, 540), (800, 330), (620, 310)),
+          ((440, 290), (330, 440), (420, 600)), ((500, 740), (760, 850), (980, 930))]
+WIDTH = 62
 
 
 def times(mask, f):
     return mask.point(lambda v: round(v * f))
 
 
-def pool(cx, cy, radius, size=VIEW):
-    """A round pool of light as a mask: white in its middle at (cx, cy), black from `radius` outwards."""
-    # Pillow's gradient reaches black only in its corners: at the middle of an edge it is still 74.
-    spot = ImageChops.invert(Image.radial_gradient("L")).point(lambda v: max(0, round((v - 74) * 255 / 181)))
-    spot = spot.resize((round(radius * 2),) * 2, Image.BICUBIC)
-    out = Image.new("L", (size, size), 0)
-    out.paste(spot, (round(cx - radius), round(cy - radius)))
+# The mark alone, where there is no tile (the menu bar, the site's bar, the deck): the same loop with shorter tails.
+# site/parts/story.py and the deck draw this path as SVG; keep them the same.
+MARK_START = (190, 600)
+MARK_CURVES = [((340, 680), (560, 730), (700, 640)), ((840, 540), (800, 330), (620, 310)),
+               ((440, 290), (330, 440), (420, 600)), ((480, 710), (640, 800), (820, 870))]
+MARK_BOX = (150, 225, 870, 945)  # a square round it
+
+
+def along(start, curves):
+    points, at = [], start
+    for one, two, end in curves:
+        for i in range(200):
+            t = i / 200
+            points.append(tuple((1 - t) ** 3 * a + 3 * (1 - t) ** 2 * t * b + 3 * (1 - t) * t ** 2 * c + t ** 3 * d
+                                for a, b, c, d in zip(at, one, two, end)))
+        at = end
+    return points + [at]
+
+
+def tray(size=36, width=78):
+    """The menu bar's mark: the loop in black on nothing, which macOS tints (a template picture)."""
+    big = size * 8
+    mask = Image.new("L", (big, big), 0)
+    k = big / (MARK_BOX[2] - MARK_BOX[0])
+    draw, r = ImageDraw.Draw(mask), width * k / 2
+    for x, y in along(MARK_START, MARK_CURVES):
+        x, y = (x - MARK_BOX[0]) * k, (y - MARK_BOX[1]) * k
+        draw.ellipse((x - r, y - r, x + r, y + r), fill=255)
+    out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    out.putalpha(mask.resize((size, size), Image.LANCZOS))
     return out
 
 
 def scene():
-    """The pavement as the camera sees it, lit, at the tile's size."""
-    extent, numbers = camera()
-    flat, ring = pavement(extent)
-    seen = flat.transform((VIEW, VIEW), Image.PERSPECTIVE, numbers, Image.BICUBIC)
-    mark = ring.transform((VIEW, VIEW), Image.PERSPECTIVE, numbers, Image.BICUBIC)
-    # The paint has a thickness: it shades the ground under its lower right, and its upper edge catches the light.
-    shade = ImageChops.offset(mark, 5 * D, 8 * D).filter(ImageFilter.GaussianBlur(6 * D))
-    seen.paste((0, 0, 0), (0, 0), times(ImageChops.subtract(shade, mark), 0.5))
-    seen.paste((255, 255, 255), (0, 0), times(ImageChops.subtract(mark, ImageChops.offset(mark, 2 * D, 3 * D)), 0.9))
-    seen.paste((176, 176, 178), (0, 0), times(ImageChops.subtract(mark, ImageChops.offset(mark, -2 * D, -3 * D)), 0.6))
-    # Morning light from the upper left, falling off towards the lower right. The paint stays white in the shade,
-    # where the stone goes dark, so it is lit apart: a little of the same fall, none of the glow.
-    dark = Image.new("RGB", (VIEW, VIEW), (0, 0, 0))
-    fall = pool(VIEW * 0.2, VIEW * 0.1, VIEW * 1.75)
-    paint = Image.composite(seen, dark, fall.point(lambda v: 208 + round(v * 0.185)))
-    seen = Image.composite(seen, dark, fall.point(lambda v: 96 + round(v * 0.62)))
-    seen = ImageChops.screen(seen, Image.merge("RGB", [times(pool(VIEW * 0.1, VIEW * 0.02, VIEW * 0.8), 0.22)] * 3))
-    seen.paste(paint, (0, 0), mark)
-    # A grain too fine to see as dots.
-    grain = Image.effect_noise((VIEW, VIEW), 6).convert("RGB")
-    seen = ImageChops.add(seen, grain, 1, -128)
-    return seen.resize((SIDE, SIDE), Image.LANCZOS)
+    """The square drawing: the ground and the stroke on it."""
+    out = Image.new("RGB", (1, 256))
+    out.putdata([tuple(round(a + (b - a) * y / 255) for a, b in zip(TOP, BOTTOM)) for y in range(256)])
+    out = out.resize((VIEW, VIEW), Image.BILINEAR)
+    k = VIEW / SIDE
+    place = lambda p: ((p[0] - TILE[0]) * k, (p[1] - TILE[1]) * k)
+    points = [place(p) for p in along(START, CURVES)]
+    draw, r = ImageDraw.Draw(out), WIDTH * k / 2
+    for x, y in points:  # discs along the path: round ends and joins, and no seams where the curve turns
+        draw.ellipse((x - r, y - r, x + r, y + r), fill=PAINT)
+    return out.resize((SIDE, SIDE), Image.LANCZOS)
 
 
 def rounded(inset=0.0, size=SIDE):
@@ -233,7 +152,10 @@ if __name__ == "__main__":
     for path, size in MARKS:
         mark.resize((size, size), Image.LANCZOS).save(path, optimize=True)
     mark.resize((48, 48), Image.LANCZOS).save(FAVICON, sizes=[(16, 16), (32, 32), (48, 48)])
+    made.resize((256, 256), Image.LANCZOS).save(ICO, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
     # The iPhone's icon is the scene alone, square and opaque: iOS cuts its corners and draws no rim of ours. The App
     # Store takes one picture of 1024 pixels, from which actool makes every size (scripts/ipa.sh).
     scene().resize((1024, 1024), Image.LANCZOS).save(IOS, optimize=True)
-    print(*(p.relative_to(ROOT) for p in [PNG, ICNS, FAVICON, IOS, *(path for path, _ in MARKS)]))
+    scene().resize((1024, 1024), Image.LANCZOS).save(WATCH, optimize=True)
+    tray().save(TRAY, optimize=True)
+    print(*(p.relative_to(ROOT) for p in [PNG, ICNS, ICO, FAVICON, IOS, *(path for path, _ in MARKS)]))
