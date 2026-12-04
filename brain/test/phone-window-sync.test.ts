@@ -88,16 +88,18 @@ test("the mounted phone sheet stays in place and says Reconnecting only while it
 		return el;
 	} });
 	const box = () => el;
-	const Phone = view("phone", { linked: () => up, frame: {}, sheetFoot: () => ({}), radius: {}, type: {}, space: { lg: 20 },
+	const Phone = view("phone", { linked: () => up, frame: {}, sheetFoot: () => ({}), dockFoot: () => ({}), host: {}, shape: {}, DOCK: { height: 56, gap: 8, button: 48 }, HANG: 0, icon: box, navLabel: box, navRow: box, pressed: box, Settings: class {}, app: {}, follow: box, kept: () => ({}), emit: box, on: box, phone: () => null, ROOM: 0, radius: {}, type: {}, space: { lg: 20 },
 		tone: box, depth: box, motion: {}, paper: box, scrim: 0, SIDE: 1, MENU_BUTTON: {}, enter: box,
 		div: box, h_flex: box, v_flex: box, solid: box, iconButton: box, afloat: box }, "Phone");
 	const win = new (Phone(class {}))();
-	Object.assign(win, { docked: () => false, spaces: [], asked: [], trail: [], sheetChat: () => "conversation",
+	Object.assign(win, { docked: () => false, spaces: [], chats: [], asked: [], trail: [], sheetChat: () => "conversation",
 		parking: box, pinned: box, wayBackTitle: () => null, side: box });
 	for (const connected of [true, false, true]) {
 		up = connected;
 		labels.length = 0;
 		win.phone({ top: 0, left: 0, right: 0, keyboard: 0 }, {});
-		assert.deepEqual(labels, connected ? ["conversation"] : ["conversation", "Reconnecting…"]);
+		// The bar of tabs adds its own labels; what matters is the sheet's title and Reconnecting only while down.
+		assert.ok(labels.includes("conversation"));
+		assert.equal(labels.includes("Reconnecting…"), !connected);
 	}
 });

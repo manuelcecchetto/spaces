@@ -145,3 +145,13 @@ click on.
 `platform.rs`/`window.rs`: `NativeEditMenu.editable`, `EditMenuAction` (Copy, SelectAll) reported back through
 `take_edit_menu_action`, `show_loupe`/`hide_loupe`, and `native_text_interaction()` (false by default; iOS says true).
 Lets a script-drawn selection use the platform's menu and magnifier. Drop with the gpui-ios patch of the same date.
+
+## A finger shows what it presses
+
+`TouchGestureRecognizer::pressing_at` (`src/gestures.rs`), `Window::touch_pressing_at` (`src/window.rs`) and the end of
+`Interactivity::compute_style_internal` (`src/elements/div.rs`): while a touch rests within the tap slop (not panning,
+not a long press, not a caught fling), elements under it draw their `active` and `group_active` styles. A tap's mouse
+down and up are only sent together when the finger lifts, so before this nothing looked pressed under a finger on
+iOS: every press answered on release, the "website" feel (2026-12-04, UI polish). A pan past the slop clears it.
+
+Remove it when gpui-fast sends a touch's press when the finger lands.

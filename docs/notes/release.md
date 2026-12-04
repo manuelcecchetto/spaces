@@ -6,6 +6,11 @@ These notes are the history behind `AGENTS.md`: what was built, why, what broke 
 date. Read the entries for the files you touch before changing them. Add a dated entry here when a change teaches
 something; put only a rule that holds every time in `AGENTS.md`.
 
+- 0.1.32 (2026-12-04, desktop public, iPhone and Watch to internal TestFlight only, as the owner asked): the queue of
+  phone-sync, watch-spaces, data.edit, data_get paging and native-select. The scan of the public diff found a team id
+  in a note (phone.md) and a work space's id in the watch's face pictures; both scrubbed on main before the
+  `commit-tree`. The entitlements and `watch/project.yml` carry the team's keychain group, which the build needs, as
+  ipa.sh's default identity already did. All three GitHub jobs ran on the first try (about 30 minutes).
 - 0.1.31 (2026-12-02, desktop only: `chat-recall` and `page-sockets`, both brain and seed, no Rust): the Mac job of
   the Release workflow was cancelled after 15 minutes waiting for a runner ("not acquired by Runner of type hosted",
   GitHub short of macOS arm64 machines) while Windows and Linux finished; `gh run rerun <id> --failed` built it in 18

@@ -396,3 +396,18 @@ something; put only a rule that holds every time in `AGENTS.md`.
   answered the stage, with "render_to_image not implemented" (2026-11-18). Both are `crate::DESKTOP` in `kernel.rs`.
 - A scratch brain for a phone checks the merged app with `SPACES_HOST_EXE`: point it at a build that has the host
   functions the seed imports (`host.phone`), or every publish is refused with "Could not find export".
+- A bar of tabs instead of the drawer (2026-12-04, the owner: "fewer and fewer phone apps have a sidebar"): `phone.js`
+  draws a pill of tabs over the bottom of the sheet (Chats, the first `TABBED` spaces at the top of the sidebar or the
+  ids in `TABS`, More with the other spaces first and Settings last) and a round new-chat button; a tab's list stands
+  over the sheet, an arrow in the top-left corner goes back to it, a pan from the left edge goes back. A foldable open
+  sideways keeps the sidebar beside the sheet and no bar. The notch grows into the conversation in full when pulled up
+  by its grabber and comes back with a pull down on the conversation's top band (`grip`, `sinkFromFull` in notch.js,
+  `pullDown` in phone.js), from the owner's copy. `host.tabBar` (src/phone.rs) lays iOS's own UITabBar over the window
+  on iOS 26+, and `shape.dock = "native"` hands the tabs to it (SF Symbols from `SYMBOLS` in phone.js), with New chat
+  as its last tab. Tried on the iPhone 18 Pro simulator (iOS 27.2) against a scratch brain: the drawn bar, More, a
+  space's tab, the notch up into full and back down by `dev.input`; the native bar by a real click through Device
+  Hub, since `dev.input` goes through GPUI and never reaches a UIKit view. Traps: a scratch brain beside the person's
+  needs its own `SPACES_REMOTE_PORT` (47823 is theirs), and `dev.input` touches take `"phase":"began"` and
+  `"window":"client"` or the Mac's window plays them too. The owner chose the native bar as the default ("iOS's own Liquid Glass, that can be restyled if needed"): a look sets
+  `shape.dock = "drawn"` for its own. Tabs wear the app's icons (`icon`, an SVG of the window's assets drawn with resvg
+  as a template image), the SF Symbol only when it cannot be drawn. Not tried on a real phone.

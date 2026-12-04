@@ -3693,6 +3693,21 @@ impl Interactivity {
             }
         }
 
+        // Spaces: a finger resting on something that can be pressed shows it pressed at once, as a native control
+        // does; a tap's mouse down only arrives with its release (PATCH.md).
+        if let Some(at) = window.touch_pressing_at() {
+            if let Some(group) = self.group_active_style.as_ref()
+                && GroupHitboxes::get(&group.group, cx).is_some_and(|id| id.hit_test_at(at, window))
+            {
+                style.refine(&group.style)
+            }
+            if let Some(active_style) = self.active_style.as_ref()
+                && hitbox.is_some_and(|hitbox| hitbox.is_hovered_at(at, window))
+            {
+                style.refine(active_style)
+            }
+        }
+
         style
     }
 

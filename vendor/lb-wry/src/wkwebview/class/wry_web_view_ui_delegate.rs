@@ -10,6 +10,8 @@ use block2::Block;
 use objc2::DefinedClass;
 use objc2::{define_class, msg_send, rc::Retained, runtime::NSObject, MainThreadOnly};
 #[cfg(target_os = "macos")]
+use objc2::runtime::Bool;
+#[cfg(target_os = "macos")]
 use objc2_app_kit::{NSModalResponse, NSModalResponseOK, NSOpenPanel, NSWindowDelegate};
 use objc2_foundation::{MainThreadMarker, NSObjectProtocol};
 #[cfg(target_os = "macos")]
@@ -96,6 +98,17 @@ define_class!(
   pub struct WryWebViewUIDelegate;
 
   unsafe impl NSObjectProtocol for WryWebViewUIDelegate {}
+
+  /// Spaces: WKUIDelegatePrivate. WebKit refuses `requestPointerLock()` in an embedded page unless its UI delegate
+  /// answers this (UIDelegate.mm, `UIClient::requestPointerLock`); once allowed it hides and pins the pointer and
+  /// sends raw movement itself, and lets go on Escape, on a navigation, and when the view loses focus (PATCH.md).
+  #[cfg(target_os = "macos")]
+  impl WryWebViewUIDelegate {
+    #[unsafe(method(_webViewDidRequestPointerLock:completionHandler:))]
+    fn did_request_pointer_lock(&self, _webview: &WryWebView, handler: &Block<dyn Fn(Bool)>) {
+      (*handler).call((Bool::YES,));
+    }
+  }
 
   unsafe impl WKUIDelegate for WryWebViewUIDelegate {
     #[cfg(target_os = "macos")]

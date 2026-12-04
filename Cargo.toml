@@ -1,6 +1,6 @@
 [package]
 name = "spaces"
-version = "0.1.32"
+version = "0.1.33"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -63,10 +63,10 @@ version = "0.6"
 version = "0.6"
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
-alhazen-core = { version = "=0.7.3", default-features = false, features = ["native", "audio-output", "ffmpeg-cli", "media-foundation", "nvdec", "vaapi", "videotoolbox", "native-aac", "native-mp3"] }
 # Composing frames for an editor (src/media/compose.rs): pictures and SVG (titles, shapes) drawn on the CPU. The same
 # resvg the window already builds, with the same features, so nothing new is compiled.
 resvg = { version = "0.46.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+alhazen-core = { version = "=0.7.3", default-features = false, features = ["native", "audio-output", "ffmpeg-cli", "media-foundation", "nvdec", "vaapi", "videotoolbox", "native-aac", "native-mp3"] }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 # The window's own number and whether it is covered, for the pictures the agent looks at (src/look.rs).
@@ -79,6 +79,8 @@ block = "0.1"
 winresource = "0.1"
 
 [target.'cfg(target_os = "ios")'.dependencies]
+# The app's own icons drawn for iOS's tab bar (src/phone.rs). The resvg the window builds, with its features.
+resvg = { version = "0.46.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
 gpui_platform = { package = "gpui-fast-platform", version = "=0.1.15" }
 # The status bar's light or dark content, which follows the appearance (src/theme.rs).
 gpui_ios = { package = "gpui-fast-ios", path = "vendor/gpui-ios" }

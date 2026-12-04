@@ -20,7 +20,7 @@ Object.assign(stubs, {
 	"gpui-kit": "export const div = (...a) => globalThis.element(...a), image = div, svg = div",
 	"gpui-base": "export const h_flex = () => globalThis.element(), v_flex = h_flex, Button = { new: id => globalThis.element(id) }, Popover = Button",
 	"gpui-component": "export const ShimmerText = {}, Spinner = { new: () => globalThis.element() }",
-	"./theme.js": "export const tone = () => ({}), depth = tone, space = {}, dim = {}, frame = {}, radius = {}, shade = {}, shape = {}, type = {}",
+	"./theme.js": "export const tone = () => ({}), depth = tone, space = {}, dim = {}, frame = {}, radius = {}, sans = '', shade = {}, shape = {}, type = {}",
 	"./motion.js": "export const arrived = () => true, enter = () => el => el, motion = {}",
 	"./lib/bus.js": "export const back = () => {}, emit = (...args) => globalThis.testEmit(...args)",
 });

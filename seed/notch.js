@@ -67,6 +67,8 @@ const OPEN_DELAY = 110;
 /** On a phone: how far down the open notch must be pulled to go away (points), and how tall its grabber and title row are, by which it is pulled. */
 const DISMISS = 96;
 const GRIP = 56;
+/** On a phone: how far up the open notch must be pulled by its grabber to open the conversation in full (points). */
+const EXPAND = 72;
 /** What follows a finger is drawn where the finger is, at once. */
 const HELD = 0;
 const CLOSE_DELAY = 260;
@@ -123,6 +125,10 @@ export default class Notch extends View {
     this.leaving = false;
     /** How tall the open notch was when last seen, for pulling it up from closed. */
     this.tall = 220;
+    /** On a phone, how much taller than `tall` the open notch is drawn: pulled up by its grabber toward the conversation in full, or coming back down from it. @type {number | undefined} */
+    this.lift = undefined;
+    /** On a phone, the notch is growing to the sheet's height (or shrinking from it) on its own, after the finger let go. */
+    this.expanding = false;
     this.pan = new Pan("y");
     /** On a phone, the "+" menu of where a picture comes from (`photoMenu`). */
     this.photos = { open: false };
@@ -194,6 +200,7 @@ export default class Notch extends View {
         this.type(cx);
       }
       if (what === "type") this.type(cx);
+      if (what === "from-full") this.sinkFromFull(cx);
     });
     // The menu bar's panel opened: the keyboard goes to its field (`tray.js`).
     on(cx, "tray-type", (_value, cx) => this.tray && this.type(cx));
@@ -476,7 +483,7 @@ export default class Notch extends View {
 
   /** Opens what the notch shows in full: its conversation, or a new one of the space with the words written here. @param {Context} cx */
   openFull(cx) {
-    if (this.chat !== undefined) return void (emit("select", this.chat), this.tray && tray("open"));
+    if (this.chat !== undefined) return void (emit("select", this.chat), emit("chat-end", this.chat), this.tray && tray("open"));
     if (this.space === undefined) return;
     const text = this.words.value();
     this.words.set_value("");
@@ -876,13 +883,14 @@ export default class Notch extends View {
    */
   grip(event, shown, cx) {
     // Its place is as tall as it is open, also while a finger pulls it up from closed.
-    if (shown && event.bounds !== undefined && event.bounds.height > HANG * 2) this.tall = event.bounds.height;
+    if (shown && this.lift === undefined && event.bounds !== undefined && event.bounds.height > HANG * 2) this.tall = event.bounds.height;
     const pan = this.pan.step(event, (toward, first) => (shown ? !this.leaving && (first.local_position?.y ?? GRIP) < GRIP : toward < 0));
     if (pan === undefined) return;
     // With the keyboard up a pan down drops it at once (iOS does, after 24 points), the sheet grows by the keyboard's
     // height under the finger, and the rest of the pan goes to what is then under where it started: the notch never
     // heard it end. So it goes away at the first step down instead of following the finger.
-    if (shown && (phone()?.keyboard ?? 0) > 0) {
+    // A pan up goes on as without the keyboard: the notch grows toward the conversation in full.
+    if (shown && (phone()?.keyboard ?? 0) > 0 && pan.travel >= 0 && this.lift === undefined) {
       // Only the keyboard goes: the notch stays open over the taller sheet, as a sheet in iOS does.
       if (!("flung" in pan) && pan.travel > 0) {
         this.pan.pan = undefined;
@@ -894,16 +902,63 @@ export default class Notch extends View {
     const from = shown ? 0 : this.tall;
     const at = from + pan.travel;
     // Up past its place it resists, as a sheet as tall as what it holds.
-    const held = at >= 0 ? Math.min(at, this.tall) : -Math.sqrt(-at) * 2;
+    // Open, pulled up by its grabber, it grows under the finger toward the conversation in full; closed, a pull up
+    // past its place resists.
+    const held = at >= 0 ? Math.min(at, this.tall) : shown ? 0 : -Math.sqrt(-at) * 2;
     if (!("flung" in pan)) {
       this.held = held;
+      this.lift = shown && at < 0 ? -at : undefined;
       cx.notify();
       return;
     }
     this.held = undefined;
+    // Let go high enough (or flicked up), it grows on to the sheet's height and becomes the conversation in full, as a
+    // sheet in iOS goes to its large size; else it sinks back.
+    if (shown && (at <= -EXPAND || (pan.flung < 0 && at < -16))) {
+      if (typeof host.haptic === "function") host.haptic("light");
+      this.expanding = true;
+      this.lift = this.fullHeight() - this.tall;
+      cx.notify();
+      cx.timer.after(motion.glide.duration, (cx) => {
+        this.openFull(cx);
+        this.expanding = false;
+        this.lift = undefined;
+        cx.notify();
+      });
+      return;
+    }
+    if (this.lift !== undefined) {
+      this.expanding = true;
+      this.lift = 0;
+      cx.timer.after(motion.glide.duration, (cx) => ((this.expanding = false), (this.lift = undefined), cx.notify()));
+    }
     const stays = pan.flung !== 0 ? pan.flung < 0 : shown ? held < DISMISS : held < (this.tall * 2) / 3;
     if (stays) this.reveal(cx);
     else this.leave(cx);
+  }
+
+  /** On a phone, how tall the open notch is when it fills the sheet: from just under the status bar to the bottom. */
+  fullHeight() {
+    const edges = phone();
+    return edges === null ? this.tall : window.viewport_size().height - edges.top - edges.keyboard - 8;
+  }
+
+  /**
+   * On a phone, the conversation in full was pulled down back into the space: the notch opens at the sheet's height
+   * and shrinks to its own, so it reads as the same sheet coming down. @param {Context} cx
+   */
+  sinkFromFull(cx) {
+    this.revealed = true;
+    this.away = false;
+    this.history = false;
+    this.expanding = true;
+    this.lift = this.fullHeight() - this.tall;
+    cx.notify();
+    cx.timer.after(16, (cx) => {
+      this.lift = 0;
+      cx.notify();
+      cx.timer.after(motion.glide.duration, (cx) => ((this.expanding = false), (this.lift = undefined), cx.notify()));
+    });
   }
 
   /** Slides the open notch down out of sight, and closes it there. @param {Context} cx */
@@ -1021,7 +1076,15 @@ export default class Notch extends View {
     const tallest = edges === null ? 0 : window.viewport_size().height - edges.top - edges.keyboard - 96;
     return v_flex()
       .when(edges === null, (el) => (this.size === null && !this.tray ? el.w(WIDE) : el.w_full()))
-      .when(edges !== null, (el) => el.w_full().max_h(Math.max(240, tallest)))
+      .when(edges !== null && this.lift === undefined, (el) => el.w_full().max_h(Math.max(240, tallest)))
+      // Pulled up toward the conversation in full, or coming down from it: as tall as it is pulled, gliding once let go.
+      .when(edges !== null && this.lift !== undefined, (el) =>
+        el
+          .id("notch-panel")
+          .w_full()
+          .h(Math.max(0, Math.min(this.fullHeight(), this.tall + (this.lift ?? 0))))
+          .transition("height", this.expanding ? motion.glide : HELD),
+      )
       .px(14)
       .pt(edges === null ? space.md : space.xs)
       .pb(space.md)
@@ -1230,7 +1293,7 @@ export default class Notch extends View {
         .gap(space.sm)
         .text_size(type.ui)
         .child(Spinner.new().size("xsmall").color(colors.accent))
-        .child(ShimmerText.new(turn.pending ? "Sending…" : `Working for ${span(Date.now() - turn.at)}`).id("notch-working")),
+        .child(div().font_features("tnum").child(ShimmerText.new(turn.pending ? "Sending…" : `Working for ${span(Date.now() - turn.at)}`).id("notch-working"))),
       said?.kind === "text"
         ? div()
             .id(`notch-said-box-${said.id}`)

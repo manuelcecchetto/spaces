@@ -117,7 +117,8 @@ where
                 return;
             };
             if !*hovered {
-                overlay.update(cx, |overlay, cx| overlay.request_hide(window, cx));
+                let trigger = trigger_bounds.get();
+                overlay.update(cx, |overlay, cx| overlay.request_hide_from(trigger, window, cx));
                 return;
             }
 

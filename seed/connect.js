@@ -174,7 +174,7 @@ export default class Connect extends View {
               button({ id: `login-${login.n}-again`, label: "Open the page again", glyph: "external-link", onClick: (_event, cx) => cx.open_url(step.url ?? "") }, cx),
             ).child(
               // For a private window, signed in as someone else than the browser is.
-              button({ id: `login-${login.n}-copy`, label: this.copied === login.n ? "Copied" : "Copy link", glyph: "copy", onClick: (_event, cx) => this.copy(login.n, step.url ?? "", cx) }, cx),
+              button({ id: `login-${login.n}-copy`, label: this.copied === login.n ? "Copied" : "Copy link", holds: ["Copy link", "Copied"], glyph: "copy", onClick: (_event, cx) => this.copy(login.n, step.url ?? "", cx) }, cx),
             ),
           ),
         );
@@ -187,7 +187,7 @@ export default class Connect extends View {
           h_flex()
             .gap(space.sm)
             .child(button({ id: `login-${login.n}-open`, label: "Open the page again", glyph: "external-link", onClick: (_event, cx) => cx.open_url(step.url ?? "") }, cx))
-            .child(button({ id: `login-${login.n}-copy`, label: this.copied === login.n ? "Copied" : "Copy link", glyph: "copy", onClick: (_event, cx) => this.copy(login.n, step.url ?? "", cx) }, cx))
+            .child(button({ id: `login-${login.n}-copy`, label: this.copied === login.n ? "Copied" : "Copy link", holds: ["Copy link", "Copied"], glyph: "copy", onClick: (_event, cx) => this.copy(login.n, step.url ?? "", cx) }, cx))
             .child(cancel),
         );
     if (step.kind === "code")

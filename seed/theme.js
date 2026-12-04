@@ -187,6 +187,12 @@ export const shape = {
   bar: 8,
   track: true,
   numbers: /** @type {"sans" | "mono"} */ ("sans"),
+  /**
+   * The bar of tabs at the bottom of a phone: "native" is iOS's own Liquid Glass tab bar on iOS 26 and later, wearing
+   * the app's icons (the drawn one elsewhere); "drawn" is the app's own, which a look restyles like everything else.
+   * A restyle that wants the bar in its own style sets "drawn".
+   */
+  dock: /** @type {"drawn" | "native"} */ ("native"),
 };
 
 /** The family everything is set in: the system's own here. A font file put in `fonts/` can be named instead. */

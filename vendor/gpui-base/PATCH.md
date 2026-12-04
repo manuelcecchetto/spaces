@@ -81,3 +81,11 @@ which end it holds within half a line, not by exact y (the drag showed the wrong
 whose window runs native text interaction skips its own caret and selection paint, and answers
 `selection_bounds_for_range` (`TextElement::range_rects`) so iOS can draw the highlight. `touch_selection.rs`:
 `with_menu_open` is public. Drop with the gpui-ios patch of the same date.
+
+## A late leave does not hide the next trigger's tooltip (2026-12-04)
+
+`src/tooltip.rs` and gpui-shell's `materialize/components/tooltip.rs`: moving the pointer from one tooltip trigger
+to the next, the next one's enter can arrive before the last one's leave. The enter switched the tooltip at once
+(the grace period), and the late leave then hid it, so along a row of icon buttons no label showed at all. A leave
+now goes through `TooltipOverlay::request_hide_from(trigger_bounds)`, which hides only when the tooltip shown (or
+waiting to show) is that trigger's. Drop it if upstream keys hides by trigger.

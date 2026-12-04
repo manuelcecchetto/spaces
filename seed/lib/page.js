@@ -12,7 +12,7 @@
 // notch, popovers, menus and dialogs are drawn in the layer above, so they stay over it. A computer that is a window of
 // another one's Spaces (a desktop client, a phone) shows them too: its kernel serves them on its own 127.0.0.1 from that
 // computer (`src/pages_proxy.rs`), and `pages.root` answers with that address. A phone has no layer above a native
-// view, so there the page steps aside while what the app draws should be over it: the drawer (`drawer-shown` on the
+// view, so there the page steps aside while what the app draws should be over it: the list of a tab (`drawer-shown` on the
 // bus) and the open Ask panel (`notch-shown`); `COVERS` names them. The page is given the app's colours, fonts and
 // corners, and is told again when they change (light and dark), so it looks like the rest of the app.
 
@@ -20,7 +20,7 @@ import { View, div } from "gpui-kit";
 import { WebView, WebViewState } from "gpui-component";
 import { call } from "brain";
 import { mono, radius, sans, space, tone } from "../theme.js";
-import { MENU_BUTTON } from "../ui.js";
+import { MENU_BUTTON, dockFoot } from "../ui.js";
 import { phone } from "host";
 import { on } from "./bus.js";
 import { follow } from "./brain.js";
@@ -48,7 +48,7 @@ export function looks(cx) {
 /**
  * On a phone, how far below the top of its place a page starts: the menu button and the closed Ask button float in
  * the sheet's top corners, and a native page would stand over them, leaving no way out of the space. 0 lets the page
- * take that band too (the drawer still comes out with a pan from the screen's left edge).
+ * take that band too (a pan from the screen's left edge still goes back).
  */
 export const PHONE_TOP = MENU_BUTTON.inset + MENU_BUTTON.box + space.xs;
 
@@ -150,7 +150,8 @@ export class Page extends View {
             .left_0()
             .right_0()
             .when(aside, (el) => el.h_full().top(100_000))
-            .when(!aside, (el) => el.bottom_0().top(phone() === null ? 0 : PHONE_TOP))
+            // On a phone it stops above the bar of tabs, which a native page would cover (`dockFoot`).
+            .when(!aside, (el) => el.bottom(phone() === null ? 0 : dockFoot().lift).top(phone() === null ? 0 : PHONE_TOP))
             .child(WebView.new(state).size_full()),
         ),
       );

@@ -18,7 +18,7 @@ import { ring } from "./ring.js";
 import { radius, space, tone, type } from "./theme.js";
 import { phone } from "host";
 import { COLUMN } from "./layout.js";
-import { fieldInset, group, icon, pill, pressed, sheetFoot } from "./ui.js";
+import { dockFoot, fieldInset, group, icon, pill, pressed, sheetFoot } from "./ui.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 
@@ -282,7 +282,7 @@ export default class Home extends View {
           ),
       )
       // Above the home bar, as ChatGPT's and Gemini's field.
-      .child(div().flex_none().w_full().px(fieldInset()).pb(fieldInset()).mb(-sheetFoot().home).map(enter("home-prompt", cx)).child(this.composer));
+      .child(div().flex_none().w_full().px(fieldInset()).pb(Math.max(fieldInset(), dockFoot().lift)).mb(-sheetFoot().home).map(enter("home-prompt", cx)).child(this.composer));
   }
 
   /** A labelled line of pills. @param {string} label @param {import("gpui-kit").Element[]} pills @param {Context} cx */

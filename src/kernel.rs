@@ -125,6 +125,12 @@ fn source_stamp(directory: &Path) -> (usize, u128) {
 /// show has its own app and uploads, and a path without one is of the side in sight.
 struct Assets;
 
+/// What the window draws its icons and pictures from, for a native piece that draws one too (`phone.rs`).
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn assets() -> impl AssetSource {
+    Assets
+}
+
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         let (side, path) = sides::of_path(path);

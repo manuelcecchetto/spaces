@@ -7,7 +7,7 @@ import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Button, Popover } from "gpui-base";
 import { ShimmerText, Spinner } from "gpui-component";
 import { arrived, enter, motion } from "./motion.js";
-import { depth, dim, frame, radius, shade, shape, space, tone, type } from "./theme.js";
+import { depth, dim, frame, radius, sans, shade, shape, space, tone, type } from "./theme.js";
 import { back, emit } from "./lib/bus.js";
 import { agent, files, updates } from "./lib/brain.js";
 import { ago } from "./lib/format.js";
@@ -51,7 +51,7 @@ export const solid = (el, scrolled) => {
           cx.stop_propagation();
         };
   // What lies behind is not under the pointer at all: a scroll area there took a scroll in its capture phase before
-  // this surface heard of it (a conversation behind the phone's drawer scrolled instead of the drawer's list).
+  // this surface heard of it (a conversation behind the phone's list of a tab scrolled instead of the list).
   return el.occlude().on_mouse_down("left", stop).on_mouse_down("right", stop).on_scroll_wheel(scroll);
 };
 
@@ -67,6 +67,20 @@ export const solid = (el, scrolled) => {
  * own edge, over the home bar: `mb(-sheetFoot().home)` on what holds it. With the keyboard up, the sheet's margin.
  */
 export const fieldInset = () => Math.max(space.md, sheetFoot().round - 25);
+
+/** The bar of tabs floating over the bottom of a phone's sheet (`dock` in phone.js): how tall its pill is, and the room kept over it. */
+export const DOCK = { tall: 54, gap: 8 };
+/**
+ * Where that bar stands: `bottom`, how far its pill is above the screen's bottom edge, and `lift`, how far above that
+ * edge what must stay clear of it ends (a prompt field, the end of a page). Both 0 on a Mac, sideways with the sidebar
+ * beside the sheet, and while the keyboard is up, when the bar is away. @returns {{ bottom: number, lift: number }}
+ */
+export const dockFoot = () => {
+  const edges = phone();
+  if (edges === null || edges.keyboard > 0 || window.viewport_size().width >= 820) return { bottom: 0, lift: 0 };
+  const bottom = Math.max(space.sm, edges.bottom - 8);
+  return { bottom, lift: bottom + DOCK.tall + DOCK.gap };
+};
 
 export const sheetFoot = () => {
   const edges = phone();
@@ -210,7 +224,8 @@ export const navRow = (
         .truncate()
         .opacity(rail ? 0 : 1)
         .transition("opacity", motion.fade)
-        .child(busy ? ShimmerText.new(label).id(`${id}-busy`) : label),
+        // A newline pasted into a name would double the row.
+        .child(busy ? ShimmerText.new(String(label).replace(/\s*\n\s*/g, " ")).id(`${id}-busy`) : String(label).replace(/\s*\n\s*/g, " ")),
     )
     .when(trailing !== null || swap, (el) =>
       el.child(
@@ -473,7 +488,7 @@ export const dialog = ({ colors }, title, words) =>
  * A button with words on it, in the app's own colours. `kind` is "main" for the one filled action of a view,
  * "danger" for one that cannot be taken back, and "quiet" for everything else.
  * @param {{ id: string, label: string, glyph?: string, kind?: "main" | "danger" | "quiet", disabled?: boolean,
- *   onClick: OnClick }} button
+ *   onClick: OnClick, holds?: string[] }} button `holds` are all the words it can say, so it keeps the widest's width.
  * @param {Context} cx
  */
 export const button = (spec, cx) => dialogButton({ colors: tone(cx), shadows: depth(cx) }, spec);
@@ -483,10 +498,14 @@ export const button = (spec, cx) => dialogButton({ colors: tone(cx), shadows: de
  * colours instead (see `dialog`).
  * @param {{ colors: ReturnType<typeof tone>, shadows: ReturnType<typeof depth> }} look
  * @param {{ id: string, label: string, glyph?: string, kind?: "main" | "danger" | "quiet", disabled?: boolean,
- *   onClick: OnClick }} button
+ *   onClick: OnClick, holds?: string[] }} button `holds` are all the words it can say, so it keeps the widest's width.
  */
-export const dialogButton = ({ colors, shadows }, { id, label, glyph, kind = "quiet", disabled = false, onClick }) =>
+export const dialogButton = ({ colors, shadows }, { id, label, glyph, kind = "quiet", disabled = false, onClick, holds }) =>
   Button.new(id)
+    // A button whose words change ("Copy link", then "Copied") keeps the width of the longest, so nothing beside it moves.
+    .when(Boolean(holds), (el) =>
+      el.min_w(Math.ceil(Math.max(...[label, ...(holds ?? [])].map((words) => window.measure_text(words, { size: type.ui, family: sans, weight: 500 }).width))) + 28 + (glyph ? 20 : 0)),
+    )
     .disabled(disabled)
     .flex()
     .flex_none()
@@ -693,7 +712,7 @@ const firstLine = (error) => error.charAt(0).toUpperCase() + error.split("\n")[0
  */
 export const freshness = (id, state, cx, options) => {
   const colors = tone(cx);
-  const row = h_flex().items_center().gap(6).text_size(type.small).text_color(colors.faint);
+  const row = h_flex().items_center().gap(6).text_size(type.small).font_features("tnum").text_color(colors.faint);
   if (state === undefined) return row;
   if (state.running) return row.child(ShimmerText.new("Updating").id("fresh-running").text_size(type.small));
   const now = (/** @type {string} */ words, /** @type {string} */ tip) =>

@@ -136,6 +136,13 @@ const DECLARATIONS: &str = r#"
      */
     export function share(what: { files?: string[]; text?: string; url?: string; at?: { x: number; y: number; width: number; height: number } }): Promise<{ done: boolean; activity: string | null }>;
     /**
+     * On an iPhone with iOS 26 or later, lays the system's own Liquid Glass tab bar over the bottom of the window, with
+     * these tabs (the app's own icon, an SVG of its assets, else an SF Symbol) and the chosen one marked; a press on a tab posts `tab-bar` `{ id }` on the bus.
+     * `null` takes it away. Answers whether the system's bar is what shows: false on a desktop and before iOS 26, where
+     * the app draws its own.
+     */
+    export function tabBar(bar: { items: { id: string; label: string; icon?: string; symbol?: string; badge?: string }[]; selected?: string; hidden?: boolean } | null): boolean;
+    /**
      * On a phone, one tap of the Taptic Engine: an impact ("light", "medium", "heavy", "soft", "rigid"), a
      * notification ("success", "warning", "error") or the tick of a selection. Answers whether it was played: false
      * on a desktop. Throws for another kind.
@@ -435,6 +442,11 @@ pub fn module(side: Option<Arc<Side>>) -> HostModule {
             #[cfg(not(target_os = "ios"))]
             let _ = mask;
             Ok(HostValue::Null)
+        })
+        .function("tabBar", |arguments| {
+            let asked = to_json(arguments.value(0)?);
+            let bar = if asked.is_null() { None } else { Some(serde_json::from_value::<crate::phone::TabBar>(asked).map_err(|error| HostError::new(format!("host.tabBar takes {{ items: [{{ id, label, symbol?, badge? }}], selected?, hidden? }} or null: {error}")))?) };
+            crate::phone::tab_bar(bar).map(HostValue::Bool).map_err(HostError::new)
         })
         .function("haptic", |arguments| crate::phone::haptic(arguments.string(0)?).map(HostValue::Bool).map_err(HostError::new))
         .async_function("location", |_| {

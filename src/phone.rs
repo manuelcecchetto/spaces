@@ -26,7 +26,42 @@ pub type Shared = (bool, Option<String>);
 pub const HAPTICS: [&str; 9] = ["light", "medium", "heavy", "soft", "rigid", "success", "warning", "error", "selection"];
 
 #[cfg(target_os = "ios")]
-pub use ios::{haptic, locate, preview, share};
+pub use ios::{haptic, locate, preview, share, tab_bar};
+
+/// One tab of the system's tab bar (`host.tabBar`): what a press on it posts back, its words and its SF Symbol.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub struct Tab {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub symbol: Option<String>,
+    /// The app's own icon instead of an SF Symbol: a path the window's assets know (`icons/house.svg`, or a space's
+    /// `spaces/work/icon.svg`), drawn as a template iOS tints like its own symbols.
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub badge: Option<String>,
+}
+
+/// What a script asks of the system's tab bar: its tabs, the chosen one, and whether it is shown.
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub struct TabBar {
+    #[serde(default)]
+    pub items: Vec<Tab>,
+    #[serde(default)]
+    pub selected: Option<String>,
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+/// A desktop, and an iPhone before iOS 26, has no Liquid Glass tab bar: nothing is drawn, and it answers false so
+/// the app draws its own.
+#[cfg(not(target_os = "ios"))]
+pub fn tab_bar(_bar: Option<TabBar>) -> Result<bool, String> {
+    Ok(false)
+}
 
 /// A desktop opens a file in its own app (`local.rs`): this is never called there.
 #[cfg(not(target_os = "ios"))]
@@ -321,5 +356,156 @@ mod ios {
             }
         }
         Ok(answer)
+    }
+
+    // ---- The system's tab bar ------------------------------------------------------------------------------------
+
+    thread_local! {
+        /// The bar laid over the window, its target, and what it shows now (so an unchanged ask does nothing).
+        static BAR: RefCell<Option<(Retained<AnyObject>, Retained<Picker>, super::TabBar)>> = const { RefCell::new(None) };
+    }
+
+    struct Tabs {
+        ids: RefCell<Vec<String>>,
+    }
+
+    define_class!(
+        /// UITabBarDelegate: a tab pressed posts `tab-bar` `{ id }` on the bus.
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "SpacesTabBarDelegate"]
+        #[ivars = Tabs]
+        struct Picker;
+
+        unsafe impl NSObjectProtocol for Picker {}
+
+        impl Picker {
+            #[unsafe(method(tabBar:didSelectItem:))]
+            fn chose(&self, _bar: &AnyObject, item: &AnyObject) {
+                let tag: isize = unsafe { msg_send![item, tag] };
+                if let Some(id) = self.ivars().ids.borrow().get(tag as usize) {
+                    crate::bus::post("tab-bar".into(), serde_json::json!({ "id": id }));
+                }
+            }
+        }
+    );
+
+    /// iOS 26 or later, where a UITabBar is Liquid Glass. Earlier it is the old opaque bar, which the app's own draws better.
+    fn glass() -> bool {
+        let Ok(process) = class(c"NSProcessInfo") else { return false };
+        unsafe {
+            let info: Retained<AnyObject> = msg_send![process, processInfo];
+            let version: [isize; 3] = {
+                #[repr(C)]
+                #[derive(Clone, Copy)]
+                struct Version {
+                    major: isize,
+                    minor: isize,
+                    patch: isize,
+                }
+                unsafe impl Encode for Version {
+                    const ENCODING: Encoding = Encoding::Struct("NSOperatingSystemVersion", &[isize::ENCODING, isize::ENCODING, isize::ENCODING]);
+                }
+                let got: Version = msg_send![&*info, operatingSystemVersion];
+                [got.major, got.minor, got.patch]
+            };
+            version[0] >= 26
+        }
+    }
+
+    /// Draws an SVG of the window's assets as a picture for a tab: 25 points square at the screen's scale, black on
+    /// clear, marked as a template so the bar tints it as it tints a symbol (the chosen tab in the accent).
+    fn icon(path: &str) -> Option<Retained<AnyObject>> {
+        use gpui_kit::AssetSource;
+        const POINTS: f32 = 25.;
+        let bytes = crate::kernel::assets().load(path).ok()??;
+        // Lucide draws with `currentColor`; a template needs only the shape, so any ink will do.
+        let text = String::from_utf8_lossy(&bytes).replace("currentColor", "#000");
+        let tree = resvg::usvg::Tree::from_str(&text, &resvg::usvg::Options::default()).ok()?;
+        let scale: f64 = unsafe {
+            let screen: Retained<AnyObject> = msg_send![class(c"UIScreen").ok()?, mainScreen];
+            msg_send![&*screen, scale]
+        };
+        let side = (POINTS * scale as f32).round() as u32;
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(side, side)?;
+        let size = tree.size();
+        let fit = side as f32 / size.width().max(size.height());
+        resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(fit, fit), &mut pixmap.as_mut());
+        let png = pixmap.encode_png().ok()?;
+        unsafe {
+            let data: Retained<AnyObject> = msg_send![class(c"NSData").ok()?, dataWithBytes: png.as_ptr().cast::<std::ffi::c_void>(), length: png.len()];
+            let image: Option<Retained<AnyObject>> = msg_send![class(c"UIImage").ok()?, imageWithData: &*data, scale: scale];
+            // UIImageRenderingModeAlwaysTemplate.
+            image.and_then(|image| msg_send![&*image, imageWithRenderingMode: 2isize])
+        }
+    }
+
+    /// Lays iOS's own tab bar over the bottom of the window, or takes it away (`None`, or `hidden`). True when the
+    /// system's bar is what shows; false when there is none to show (before iOS 26), so the app draws its own.
+    pub fn tab_bar(bar: Option<super::TabBar>) -> Result<bool, String> {
+        let mtm = MainThreadMarker::new().ok_or("the tab bar is set from the main thread")?;
+        if !glass() {
+            return Ok(false);
+        }
+        let Some(bar) = bar.filter(|bar| !bar.items.is_empty()) else {
+            BAR.with(|slot| {
+                if let Some((view, _, _)) = slot.borrow_mut().take() {
+                    let _: () = unsafe { msg_send![&*view, removeFromSuperview] };
+                }
+            });
+            return Ok(true);
+        };
+        let window = top(mtm).and_then(|top| top.view()).and_then(|view| view.window()).ok_or("there is no window to lay the bar on")?;
+        BAR.with(|slot| -> Result<(), String> {
+            let mut slot = slot.borrow_mut();
+            if slot.as_ref().is_some_and(|(_, _, shown)| *shown == bar) {
+                return Ok(());
+            }
+            let (view, picker) = match slot.take() {
+                Some((view, picker, _)) => (view, picker),
+                None => unsafe {
+                    let picker = Picker::alloc(mtm).set_ivars(Tabs { ids: RefCell::new(Vec::new()) });
+                    let picker: Retained<Picker> = msg_send![super(picker), init];
+                    let view: Retained<AnyObject> = msg_send![class(c"UITabBar")?, new];
+                    let _: () = msg_send![&*view, setDelegate: &*picker];
+                    let _: () = msg_send![&*view, setTranslatesAutoresizingMaskIntoConstraints: false];
+                    let _: () = msg_send![&*window, addSubview: &*view];
+                    // Pinned to the window's sides and bottom; its height and the home bar's room are the system's.
+                    for (mine, theirs) in [(c"leadingAnchor", c"leadingAnchor"), (c"trailingAnchor", c"trailingAnchor"), (c"bottomAnchor", c"bottomAnchor")] {
+                        let a: Retained<AnyObject> = msg_send![&*view, performSelector: objc2::runtime::Sel::register(mine)];
+                        let b: Retained<AnyObject> = msg_send![&*window, performSelector: objc2::runtime::Sel::register(theirs)];
+                        let constraint: Retained<AnyObject> = msg_send![&*a, constraintEqualToAnchor: &*b];
+                        let _: () = msg_send![&*constraint, setActive: true];
+                    }
+                    (view, picker)
+                },
+            };
+            unsafe {
+                let mut items = Vec::new();
+                for (at, tab) in bar.items.iter().enumerate() {
+                    let drawn = tab.icon.as_deref().and_then(icon);
+                    let image: Option<Retained<AnyObject>> = match drawn {
+                        Some(drawn) => Some(drawn),
+                        None => msg_send![class(c"UIImage")?, systemImageNamed: &*NSString::from_str(tab.symbol.as_deref().unwrap_or("circle"))],
+                    };
+                    let item: Retained<AnyObject> = msg_send![msg_send![class(c"UITabBarItem")?, alloc], initWithTitle: &*NSString::from_str(&tab.label), image: image.as_deref(), tag: at as isize];
+                    if let Some(badge) = &tab.badge {
+                        let _: () = msg_send![&*item, setBadgeValue: &*NSString::from_str(badge)];
+                    }
+                    items.push(item);
+                }
+                let list = NSArray::from_retained_slice(&items);
+                let _: () = msg_send![&*view, setItems: &*list, animated: false];
+                let chosen = bar.selected.as_ref().and_then(|id| bar.items.iter().position(|tab| &tab.id == id));
+                let item: Option<&AnyObject> = chosen.and_then(|at| items.get(at)).map(|item| &**item);
+                let _: () = msg_send![&*view, setSelectedItem: item];
+                let _: () = msg_send![&*view, setHidden: bar.hidden];
+                let _: () = msg_send![&*window, bringSubviewToFront: &*view];
+            }
+            *picker.ivars().ids.borrow_mut() = bar.items.iter().map(|tab| tab.id.clone()).collect();
+            *slot = Some((view, picker, bar.clone()));
+            Ok(())
+        })?;
+        Ok(true)
     }
 }

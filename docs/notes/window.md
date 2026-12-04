@@ -385,3 +385,19 @@ focus, so 42 things reset (notch closed, folds, unread dots, filters, a dialog, 
   is held (10 s), and sends a mouse move after it so hover is right.
 Tried in a scratch window: dialog with typed text held until Cancel, a held scroll (row 47) kept, ticks kept, a
 press delayed the swap to its release, three unread dots kept, the hovered row stayed lit.
+
+## UI polish pass (2026-12-04, branch ui-polish)
+
+The aiforui.dev/polish workflow (break-ui, fix-layout-shift, mobile-native, review-animations, emil-design-eng),
+translated from web rules to GPUI ones: truncation is `min_w_0`/`oneLine`, stable figures are
+`font_features("tnum")`, motion is `motion.js`. Web-only rules (tap highlight, 100vh, input zoom) have no counterpart.
+- Long and odd data: `parts.js` rows, chips, bars, tables and headings keep to one line; kpis wrap their change
+  badge under the figure on a narrow card instead of cutting the figure; deltas cap at ±999%+.
+- No shift: numeric columns, timers and badges are tabular; `button`/`dialogButton` take `holds` (labels whose
+  widest sets a min width) so "Copy link" → "Copied" does not move what is beside it.
+- Touch (vendor/gpui-fast, PATCH.md): a resting finger shows `active` styles; a tap used to press and release at
+  once on lift. Tried on the Mac only; check on an iPhone.
+- Motion: `instant()` from a shortcut's handler (⌘B, ⌘[, ⌘1–9, ⌘N) makes what it brings arrive at once and the
+  chrome not glide (`quick()`); glide 280 ms, chart growth 480 ms with at most 200 ms of stagger.
+- Tooltips (vendor/gpui-base, PATCH.md): along a row of icon buttons the next trigger's enter came before the last
+  one's leave, and the late leave hid the switched tooltip, so no label showed. Hides are now keyed by trigger.

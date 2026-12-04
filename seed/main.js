@@ -30,7 +30,7 @@ import * as host from "host";
 import { backdrop, phone, ready } from "host";
 import { call } from "brain";
 import { looks } from "./lib/page.js";
-import { arrived, enter, hold, motion, moving, restage } from "./motion.js";
+import { arrived, enter, hold, instant, motion, moving, quick, restage } from "./motion.js";
 import { ringMark, ring } from "./ring.js";
 import { depth, frame, installTheme, radius, space, tone, type, wear } from "./theme.js";
 import { MENU_BUTTON, Pan, backLink, button, dialog, dialogActions, dialogButton, icon, iconButton, menu, freshness, pressed, rule, setFresh, setSheet, setWayBack, keys, shortcut, solid } from "./ui.js";
@@ -221,11 +221,26 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
     this.sideWidth = Math.max(SIDE_LEAST, Math.min(SIDE_MOST, Number(window.localStorage.getItem("sideWidth")) || SIDE));
     /** While the sidebar's edge is dragged: where the drag started and the width then. @type {{ x: number, width: number } | undefined} */
     this.sizing = undefined;
-    /** On a phone, the drawer with the sidebar is open: what was in sight when it opened. @type {string | undefined} */
-    this.drawer = undefined;
-    /** On a phone, a finger moving the drawer: how much of it is out while the finger holds it. @type {number | undefined} */
-    this.pull = undefined;
+    /** On a phone, the tab whose list is over the sheet (`listPage` in phone.js), kept through a publish, and what was in sight when it opened. */
+    const listed = kept("phone-listing", {});
+    /** @type {string | undefined} */
+    this.listing = listed.tab ?? undefined;
+    this.listingAt = listed.at;
     this.across = new Pan("x");
+    /** On a phone, a finger pulling a space's conversation in full down by its top, back into the space's notch. */
+    this.downward = new Pan("y");
+    /** How far that finger has pulled it, while it holds. @type {number | undefined} */
+    this.pulling = undefined;
+    // A press on a tab of iOS's own bar (`nativeBar` in phone.js) shows that tab's list, as the drawn bar's does.
+    on(cx, "tab-bar", (value, cx) => {
+      const id = value?.id;
+      if (typeof id !== "string") return;
+      this.refreshPull.reset();
+      // New chat is the bar's last tab there, as the drawn bar's round button: told again, the bar marks the tab in sight.
+      if (id === "new") return void ((this.barTold = undefined), (this.listing = undefined), emit("select", undefined), cx.notify());
+      this.listing = this.listing === id ? undefined : id;
+      cx.notify();
+    });
     this.refreshPull = new RefreshPull();
     /** Counts what the sheet has shown: each is drawn on a stage of its own, which comes in. */
     this.stage = 0;
@@ -400,6 +415,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       const was = this.newIn;
       this.newIn = id === undefined ? this.newFor : undefined;
       this.newFor = undefined;
+      this.listing = undefined;
       if (this.trail.length > 0 || this.section !== undefined || this.chatId !== id || this.newIn !== was)
         this.turn(this.sheetChat(), cx);
       this.chatId = id;
@@ -455,6 +471,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
     on(cx, "open", (place, cx) => {
       // A new conversation of a space not sent is left with the space it was of.
       this.newIn = undefined;
+      if (this.listing !== undefined) ((this.listing = undefined), cx.notify());
       const away = this.elsewhere;
       this.elsewhere = undefined;
       const id = typeof place === "string" ? place : place?.space;
@@ -481,7 +498,10 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
     on(cx, "keys", () => this.focus.focus());
     // Settings, at a section when one is named: `emit("settings")`, `emit("settings", "model")`, or
     // `emit("settings", "space:<id>")` for the section a space adds.
-    on(cx, "settings", (section, cx) => this.configure(section, cx));
+    on(cx, "settings", (section, cx) => {
+      if (this.listing !== undefined) ((this.listing = undefined), cx.notify());
+      this.configure(section, cx);
+    });
     // Files dropped on the window go to whoever writes to the agent where the person is: the notch of the open
     // space, which opens with them, the conversation's prompt field, or home's.
     on(cx, "drop", (files) => {
@@ -1599,7 +1619,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
 
   /** How what moves with the sidebar's edge gets there: at once under the pointer, else gliding. */
   glide() {
-    return this.sizing === undefined ? motion.glide : HELD;
+    return this.sizing === undefined && !quick() ? motion.glide : HELD;
   }
 
   /** The sidebar follows the pointer while its edge is dragged. @param {number} x @param {Context} cx */
@@ -1682,10 +1702,10 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       .on_key_down((event, cx) => event.keystroke === "escape" && this.escape(current !== undefined, cx))
       .on_mouse_move((event, cx) => (this.sizing !== undefined ? this.size(event.position.x, cx) : this.aim(event.position, cx)))
       .on_mouse_up("left", (_event, cx) => this.sized(cx))
-      .on_action("new_chat", () => emit("select", undefined))
-      .on_action("toggle_sidebar", (_event, cx) => this.toggle(cx))
+      .on_action("new_chat", () => (instant(), emit("select", undefined)))
+      .on_action("toggle_sidebar", (_event, cx) => (instant(), this.toggle(cx)))
       .on_action("open_settings", () => emit("settings", undefined))
-      .on_action("go_back", (_event, cx) => this.back(cx))
+      .on_action("go_back", (_event, cx) => (instant(), this.back(cx)))
       .on_action("export_pdf", (_event, cx) => this.exportPdf(cx))
       // ⌘R: the open space's updater runs now.
       .on_action("update_space", () => this.updateSpace())
@@ -1697,7 +1717,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       // ⌘K puts the keyboard where the agent is asked: the notch over a space, else the field of the conversation or home.
       .on_action("ask", () => emit(current !== undefined ? "notch" : "type", current !== undefined ? "type" : this.chatId === undefined && this.newIn === undefined ? "home" : "chat"))
       // ⌘1 to ⌘9: the spaces at the top of the sidebar, in its order.
-      .map((el) => NTH.reduce((el, n) => el.on_action(`space_${n}`, () => this.nth(n)), el))
+      .map((el) => NTH.reduce((el, n) => el.on_action(`space_${n}`, () => (instant(), this.nth(n))), el))
       .child(
         h_flex()
           .size_full()
@@ -1711,7 +1731,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
               .pb(GUTTER)
               // The glass over the sheet, which the window is dragged by. With the sidebar a rail, the window's
               // buttons have no room beside the lights in it, so this is as tall as their row and they stand here.
-              .child(div().id("over-sheet").flex_none().w_full().h(this.rail ? BAND : GUTTER).transition("height", motion.glide).when(!WINDOWS, (el) => el.window_control_area("drag")))
+              .child(div().id("over-sheet").flex_none().w_full().h(this.rail ? BAND : GUTTER).transition("height", this.glide()).when(!WINDOWS, (el) => el.window_control_area("drag")))
               .child(
                 // The sheet. Views draw on it and never paint a background of their own.
                 div()
@@ -2010,7 +2030,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
           ),
         );
     const edges = phone();
-    const canPull = edges !== null && edges.keyboard === 0 && step === this.top() && this.drawer === undefined &&
+    const canPull = edges !== null && edges.keyboard === 0 && step === this.top() && this.listing === undefined &&
       state !== undefined && !state.running;
     const distance = canPull ? this.refreshPull.distance : 0;
     const ready = distance >= REFRESH_PULL;

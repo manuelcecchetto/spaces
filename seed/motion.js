@@ -30,11 +30,11 @@ export const motion = {
   /** A label or a hint appearing. */
   fade: 160,
   /** The chrome changing width: the sidebar, the notch opening. */
-  glide: { duration: 320, easing: "ease-out" },
+  glide: { duration: 280, easing: "ease-out" },
   /** Something coming into sight. */
   enter: { duration: 280, easing: "ease-out" },
   /** A mark of data reaching its value the first time it is seen, and following it afterwards. */
-  grow: 620,
+  grow: 480,
   follow: 380,
   /** Something that lands with a little give: a thumb on a choice, a tick, a tile. For `.spring(...)`. */
   land: { response: 300, damping: 0.72 },
@@ -85,6 +85,17 @@ let still = false;
  */
 export const hold = (on) => void (still = on);
 
+/** When the keyboard last asked for something; what it brings is simply there. */
+let keyed = -Infinity;
+/**
+ * Call from a shortcut's handler (⌘[, ⌘1, ⌘B): what is first drawn in the next moment does not come in, rise or
+ * slide, and `quick()` tells the chrome not to glide. Something done a hundred times a day from the keyboard answers
+ * at once; a press of the pointer keeps its movement.
+ */
+export const instant = () => void (keyed = Date.now());
+/** Whether the keyboard asked for what is drawn now. */
+export const quick = () => Date.now() - keyed < 250;
+
 /** What the system last said about motion, and when it was asked: once a second is often enough. */
 const asked = { at: 0, calm: false };
 
@@ -117,7 +128,7 @@ function sight(id, cx, options) {
   const known = seen.get(id);
   if (known !== undefined && (known.scene === null || known.scene === scene))
     return { here: now - known.at >= FRAME / 2, order: known.order };
-  if (still || calm()) return seen.set(id, { scene: options?.keep ? null : scene, at: now - FRAME, order: 0 }), { here: true, order: 0 };
+  if (still || quick() || calm()) return seen.set(id, { scene: options?.keep ? null : scene, at: now - FRAME, order: 0 }), { here: true, order: 0 };
   if (now - burst.at > FRAME) Object.assign(burst, { at: now, next: 0 });
   // One that says its own turn does not take one of the cascade's.
   const order = options?.order ?? burst.next++;

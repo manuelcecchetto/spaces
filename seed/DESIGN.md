@@ -144,18 +144,23 @@ app should look different everywhere.
   each other, a row of a title and controls wraps with the title keeping room for its words, and a table that does
   not fit scrolls sideways. The margins are smaller there (12 at the sides, 12 inside a card), since
   the sheet's own edge is already a gutter in. A space's web page shows only on the Mac. On a phone the window is the same glass and sheet: the sheet takes the
-  width and starts right under the status bar, its bottom corners follow the screen's, the sidebar is a drawer opened
-  from a glass menu button floating in the sheet's top-left corner with the page's title beside it, keyboard hints
+  width and starts right under the status bar, its bottom corners follow the screen's, there is no sidebar and no drawer: a bar of tabs
+  floats over the bottom of the sheet (Chats, the first spaces at the top of the sidebar, More with the other spaces
+  and then Settings) with a round new-chat button beside it (`dock` in phone.js); a tab shows its list over the sheet,
+  and from a space an arrow in the sheet's top-left corner goes back to it. On iOS 26 and later it is iOS's own Liquid Glass
+  tab bar wearing the app's icons (`shape.dock = "native"` in theme.js, `host.tabBar`), with New chat as its last tab;
+  a look that wants the bar in its own style sets `shape.dock = "drawn"`. Keyboard hints
   are left out, the notch is a round button in the sheet's bottom-right corner and rises from the bottom of the sheet where a thumb reaches, and the sheet ends above the
   keyboard while it is up. Never the system's own look (large titles, a bar with a back chevron). The prompt field on a phone is
   as ChatGPT's and Gemini's: a pill above the home bar, one line at rest ("+" and send), opening to its model and
   meter only while the keyboard is up; text at 17, round buttons 36 to 40 across. The open notch's field is the same
-  pill, stays at the bottom while the notch slides down, and goes only once it has closed; what is above it scrolls. A finger moves what it would move by hand: a pan to the right from the screen's left edge pulls the
-  drawer out under the finger and a pan to the left pushes it back, the Ask panel is a sheet with a grabber that comes up with a
-  pan up on its tab and goes with a pan down on its grabber, a press on the space beside it leaves it open, and a
+  pill, stays at the bottom while the notch slides down, and goes only once it has closed; what is above it scrolls. A finger moves what it would move by hand: a pan to the right from the screen's left edge goes back,
+  the Ask panel is a sheet with a grabber that comes up with a
+  pan up on its tab and goes with a pan down on its grabber, grows into the conversation in full when pulled up past
+  its place, and comes back from it with a pull down on the conversation's top band, a press on the space beside it leaves it open, and a
   pan down drops the keyboard. A space's own gesture takes `on_scroll_wheel`, which a pan arrives as, or `on_touch_drag` where the finger itself
   is followed (drawing, dragging a shape);
-  only a pan from the screen's left edge opens the drawer, so the rest of the width is the space's.
+  only a pan from the screen's left edge goes back, so the rest of the width is the space's.
   At the top of a scrolling space with an updater, pull down until the sheet says "Release to update". The cue
   takes no room at rest; letting go runs the same update as the freshness line by the title.
 - There is no strip along the top: what the sheet shows names itself. While a link was followed, the way back
@@ -218,8 +223,8 @@ moves as one.
   first six of them. A message the person sends rises from the prompt field to the top of the transcript, and
   the work and the answer are written under it.
 - **Reaching a value.** A mark of data grows to its value when it is first seen and follows it afterwards
-  (`tween`, 620 ms then 380 ms): a bar, a ring, the parts of a divided bar. A figure counts up (`count`).
-- **Changing size or place.** The chrome glides (`motion.glide`, 320 ms): the sidebar, the place a new
+  (`tween`, 480 ms then 380 ms): a bar, a ring, the parts of a divided bar. A figure counts up (`count`).
+- **Changing size or place.** The chrome glides (`motion.glide`, 280 ms; at once when the keyboard asked): the sidebar, the place a new
   conversation opens for itself in the list. The notch springs to its width as it opens and closes. A label fades (`motion.fade`, 160 ms).
 - **Changed.** When the agent publishes, the sidebar rows of what it changed (its spaces, or else the
   conversation that made it) ease into a soft green with a green dot, hold for three seconds and ease back

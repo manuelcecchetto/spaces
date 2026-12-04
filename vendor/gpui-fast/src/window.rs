@@ -809,6 +809,12 @@ impl HitboxId {
         self.hit_test(window)
     }
 
+    /// Whether this hitbox would be hovered at `position`, regardless of input modality.
+    pub(crate) fn hit_test_at(self, position: Point<Pixels>, window: &Window) -> bool {
+        let hit_test = window.rendered_frame.hit_test(position);
+        hit_test.ids.iter().take(hit_test.hover_hitbox_count).any(|id| self == *id)
+    }
+
     pub(crate) fn hit_test(self, window: &Window) -> bool {
         let hit_test = &window.mouse_hit_test;
         for id in hit_test.ids.iter().take(hit_test.hover_hitbox_count) {
@@ -6424,6 +6430,7 @@ impl Window {
     /// dispatches whatever it resolves (scroll steps, synthesized taps)
     /// through the ordinary mouse-event path.
     fn dispatch_touch_event(&mut self, event: &TouchEvent, cx: &mut App) {
+        let pressed_before = self.touch_gestures.pressing_at();
         let mut event = event.clone();
         if !self.touch_prediction_enabled {
             event.predicted_position = None;
@@ -6460,6 +6467,17 @@ impl Window {
         if self.touch_gestures.has_momentum() {
             self.schedule_touch_momentum_tick();
         }
+        // A finger that lands, or leaves to pan, changes what is drawn pressed.
+        if self.touch_gestures.pressing_at() != pressed_before {
+            self.refresh();
+        }
+    }
+
+    /// Where a finger rests that can still become a tap, for pressed styles on a
+    /// touch screen: a tap's press and release arrive together at its end, so
+    /// without it nothing would look pressed while the finger is down.
+    pub(crate) fn touch_pressing_at(&self) -> Option<Point<Pixels>> {
+        self.touch_gestures.pressing_at()
     }
 
     fn dispatch_recognized_touch_gesture(&mut self, gesture: RecognizedTouchGesture, cx: &mut App) {

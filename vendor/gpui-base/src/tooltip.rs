@@ -179,6 +179,8 @@ pub struct TooltipOverlay {
     animation_epoch: usize,
     is_switching: bool,
     show_task: Option<Task<()>>,
+    /// The trigger whose tooltip `show_task` will show.
+    pending_bounds: Option<Bounds<Pixels>>,
     hide_task: Option<Task<()>>,
     renderer: TooltipRenderer,
 }
@@ -194,6 +196,7 @@ impl TooltipOverlay {
             animation_epoch: 0,
             is_switching: false,
             show_task: None,
+            pending_bounds: None,
             hide_task: None,
             renderer: Rc::new(|view, _, _, _| div().child(view).into_any_element()),
         }
@@ -239,6 +242,7 @@ impl TooltipOverlay {
         }
 
         let epoch = self.next_epoch();
+        self.pending_bounds = Some(content.trigger_bounds);
         self.show_task = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(show_delay).await;
             let _ = this.update_in(cx, |this, _, cx| {
@@ -253,8 +257,28 @@ impl TooltipOverlay {
         }));
     }
 
+    /// Hides the tooltip of the trigger at `trigger`, and only that one. Moving from one trigger to the next, the
+    /// pointer can enter the next before it is seen leaving the last: that late leave must not take away the
+    /// tooltip the next one just showed, or cancel the one it is waiting to show (Spaces patch, see PATCH.md).
+    pub fn request_hide_from(
+        &mut self,
+        trigger: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = self.content.as_ref().map(|content| content.trigger_bounds);
+        if shown.is_some_and(|shown| shown != trigger) {
+            return;
+        }
+        if shown.is_none() && self.pending_bounds.is_some_and(|pending| pending != trigger) {
+            return;
+        }
+        self.request_hide(window, cx);
+    }
+
     pub fn request_hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_task = None;
+        self.pending_bounds = None;
         if self.content.is_none() {
             return;
         }

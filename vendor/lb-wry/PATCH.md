@@ -1,6 +1,6 @@
 # lb-wry 0.53.3, patched
 
-A copy of lb-wry 0.53.3 from crates.io, used through `[patch.crates-io]` in the root `Cargo.toml`. Two changes.
+A copy of lb-wry 0.53.3 from crates.io, used through `[patch.crates-io]` in the root `Cargo.toml`. Three changes.
 
 ## A WebView2 page can be drawn into a visual of the host
 
@@ -24,3 +24,13 @@ Remove it when wry ships composition hosting and gpui-webview uses it.
 moment it asked. It answers `Prompt`: WebKit shows its own question naming the page's host, and macOS asks once for
 the app (`NSCameraUsageDescription`, `NSMicrophoneUsageDescription` in `scripts/bundle.sh`, and the entitlements in
 `scripts/entitlements/spaces.plist`). Keep it when updating wry: upstream still grants.
+
+## A page gets the pointer lock it asks for (macOS)
+
+WebKit refuses `requestPointerLock()` in an embedded page unless the UI delegate answers the private
+`_webViewDidRequestPointerLock:completionHandler:` (WKUIDelegatePrivate; `UIClient::requestPointerLock` in WebKit's
+`UIDelegate.mm` denies when the delegate lacks it), so a game in a space's web page had no mouse-look.
+`WryWebViewUIDelegate` in `src/wkwebview/class/wry_web_view_ui_delegate.rs` now answers yes. WebKit does the rest
+itself: it hides and pins the pointer, sends `movementX`/`movementY`, and lets go on Escape, on a navigation and when
+the view loses focus. The lock needs a press in the page first, as in Safari. Keep it when updating wry: upstream
+does not answer. It is a private selector, which is fine outside the Mac App Store.

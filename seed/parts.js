@@ -49,7 +49,11 @@ const labelled = (words) => (shape.label === "caps" ? words.toUpperCase() : word
 /** The family figures are set in: the look's own, or the fixed-width face so they line up. */
 const figures = () => (shape.numbers === "mono" ? mono : undefined);
 /** An element set in the figures' family. @template {import("gpui-kit").Element} E @param {E} el @returns {E} */
-const numeric = (el) => (figures() ? el.font_family(figures() ?? "") : el);
+// Figures of one width always, so a figure that counts up or updates does not change width and push what is beside it.
+const numeric = (el) => (figures() ? el.font_family(figures() ?? "") : el).font_features("tnum");
+
+/** Words for a line of one line: a newline someone pasted into a name would double the row. @param {string} words */
+const oneLine = (words) => String(words ?? "").replace(/\s*\n\s*/g, " ");
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {import("gpui-kit").Element} Element */
@@ -127,7 +131,7 @@ export const heading = (title, cx, options) => {
     .text_size(shape.label === "caps" ? type.small : type.body)
     .font_weight(shape.heading)
     .text_color(shape.ink === "fg" ? colors.fg : colors.muted)
-    .child(labelled(title));
+    .child(labelled(oneLine(title)));
   return h_flex()
     .w_full()
     .min_h(28)
@@ -172,7 +176,8 @@ export const heading = (title, cx, options) => {
  */
 export const stat = ({ value: given, unit, label, hint, color, size = type.stat, id, decimals = 0 }, cx) => {
   const colors = tone(cx);
-  const value = id !== undefined && typeof given === "number" ? number(count(id, given, cx, { decimals }), decimals) : given;
+  const value =
+    typeof given === "number" ? number(id !== undefined ? count(id, given, cx, { decimals }) : given, decimals) : given;
   return v_flex()
     .min_w_0()
     .gap(space.xs)
@@ -182,8 +187,9 @@ export const stat = ({ value: given, unit, label, hint, color, size = type.stat,
         .items_baseline()
         .gap(6)
         .when(given === null, (el) => el.items_center().h((size === type.stat ? shape.figure : size) * 1.2).child(ghost(cx, 72, (size === type.stat ? shape.figure : size) * 0.7)))
-        .when(given !== null, (el) => el.child(numeric(div().text_size(size === type.stat ? shape.figure : size).font_weight(shape.weight).line_height(1.2).text_color(color ?? colors.fg).child(String(value)))))
-        .when(Boolean(unit), (el) => el.child(div().text_size(type.ui).text_color(colors.muted).child(unit ?? ""))),
+        .min_w_0()
+        .when(given !== null, (el) => el.child(numeric(div().min_w_0().truncate().text_size(size === type.stat ? shape.figure : size).font_weight(shape.weight).line_height(1.2).text_color(color ?? colors.fg).child(String(value)))))
+        .when(Boolean(unit), (el) => el.child(div().flex_none().text_size(type.ui).text_color(colors.muted).child(unit ?? ""))),
     )
     .when(Boolean(hint), (el) => el.child(div().text_size(type.small).text_color(colors.muted).child(hint ?? "")));
 };
@@ -212,7 +218,7 @@ export const tiles = (items, cx) => {
           .child(
             item.value === null
               ? h_flex().h(type.body * 1.5).items_center().child(ghost(cx, 40, 10))
-              : div().truncate().text_size(type.body).text_color(item.color ?? colors.fg).child(String(item.value)),
+              : numeric(div().truncate().text_size(type.body).text_color(item.color ?? colors.fg)).child(typeof item.value === "number" ? number(item.value) : String(item.value)),
           )
           .child(div().truncate().text_size(type.small).text_color(colors.muted).child(item.label)),
       ),
@@ -230,6 +236,8 @@ export const chip = ({ label, color, glyph, value }, cx) => {
   const colors = tone(cx);
   return h_flex()
     .flex_none()
+    // A tag longer than its card is cut at its end, not drawn past the card.
+    .max_w_full()
     .items_center()
     .gap(6)
     .h(24)
@@ -240,8 +248,8 @@ export const chip = ({ label, color, glyph, value }, cx) => {
     .text_color(colors.fg)
     .when(Boolean(color), (el) => el.child(div().flex_none().size(7).rounded(2).bg(color ?? colors.fg)))
     .when(Boolean(glyph), (el) => el.child(icon(glyph ?? "", 12).text_color(colors.muted)))
-    .child(label)
-    .when(Boolean(value), (el) => el.child(div().text_color(colors.muted).child(value ?? "")));
+    .child(div().min_w_0().truncate().child(oneLine(label)))
+    .when(Boolean(value), (el) => el.child(div().flex_none().text_color(colors.muted).child(value ?? "")));
 };
 
 /**
@@ -262,12 +270,14 @@ export const delta = (now, before, cx, options) => {
   const change = Math.round(((now - before) / Math.abs(before)) * 100);
   if (change === 0) return badge("0%", colors.muted, colors.wash);
   const good = change > 0 !== Boolean(options?.worse);
-  return badge(`${change > 0 ? "+" : ""}${change}%`, good ? colors.ok : colors.bad, good ? colors.okSoft : colors.badSoft);
+  // Past a thousand percent the figure says nothing more and only takes room: "+999%+" (from 3 to 1,284,567).
+  const words = Math.abs(change) > 999 ? `${change > 0 ? "+" : "−"}999%+` : `${change > 0 ? "+" : ""}${number(change)}%`;
+  return badge(words, good ? colors.ok : colors.bad, good ? colors.okSoft : colors.badSoft);
 };
 
 /** @param {string} words @param {string} ink @param {string} fill */
 const badge = (words, ink, fill) =>
-  div().flex_none().px(6).py(1).rounded(radius.small).bg(fill).text_size(type.small).font_medium().text_color(ink).child(words);
+  div().flex_none().px(6).py(1).rounded(radius.small).bg(fill).text_size(type.small).font_medium().font_features("tnum").text_color(ink).child(words);
 
 /**
  * The figures a space is about, in one strip across the top: each a tile with its value, a `delta` against the
@@ -294,7 +304,8 @@ export const kpis = (cells, cx, options) => {
         return v_flex()
           .id(`${options?.id ?? "kpi"}-cell-${at}`)
           .flex_1()
-          .min_w(options?.min ?? 120)
+          // Two to a row on a phone: three at 120 leave a figure of a million no room.
+          .min_w(options?.min ?? (narrow() ? 150 : 120))
           .gap(4)
           .when(shape.card === "fill", (el) => el.px(shape.pad).py(shape.pad - 2).rounded(radius.card).bg(colors.panel))
           .when(shape.card === "outline", (el) => el.px(shape.pad).py(shape.pad - 2).rounded(radius.card).border(1).border_color(colors.line))
@@ -307,9 +318,12 @@ export const kpis = (cells, cx, options) => {
           .child(
             h_flex()
               .items_center()
-              .gap(8)
+              .flex_wrap()
+              .gap_x(8)
               .when(cell.value === null, (el) => el.h(shape.figure * 1.2).child(ghost(cx, 64, shape.figure * 0.7)))
-              .when(cell.value !== null, (el) => el.child(numeric(div().text_size(shape.figure).font_weight(shape.weight).line_height(1.2).text_color(cell.color ?? colors.fg).child(String(shown)))))
+              .min_w_0()
+              // A figure is cut only when it is wider than its cell alone: the change beside it goes under it first.
+              .when(cell.value !== null, (el) => el.child(numeric(div().min_w_0().truncate().text_size(shape.figure).font_weight(shape.weight).line_height(1.2).text_color(cell.color ?? colors.fg).child(String(shown)))))
               .when(cell.value !== null && cell.before !== undefined, (el) => el.child(delta(cell.now ?? (Number(cell.value) || 0), cell.before, cx, { worse: cell.worse }))),
           )
           .when(Boolean(cell.hint), (el) => el.child(div().truncate().text_size(type.tiny).text_color(colors.faint).child(cell.hint ?? "")));
@@ -326,7 +340,8 @@ export const kpis = (cells, cx, options) => {
  * @param {{ id: string, cells: (string | number | Element)[], quiet?: boolean, tip?: string, opens?: Place, onClick?: OnClick }[] | null} rows
  *   null while they have not come yet: the header and a few rows' places are drawn (`waiting` of them, 4).
  * @param {Context} cx
- * @param {{ id?: string, sort?: { col: number, desc: boolean }, onSort?: (col: number, cx: Context) => void, waiting?: number }} [options]
+ * @param {{ id?: string, sort?: { col: number, desc: boolean }, onSort?: (col: number, cx: Context) => void, waiting?: number, empty?: string }} [options]
+ *   `empty` is the line shown when there are no rows ("Nothing here yet.").
  *   With `onSort` a press on a column's label sorts by it (`onSort` is told which; press it again to turn the order),
  *   and `sort` says which column the rows are in the order of, which its label shows with an arrow. The table draws
  *   the rows in the order given: the space sorts them, by what `sort` says.
@@ -392,6 +407,10 @@ export const table = (cols, rows, cx, options) => {
         ),
       ),
     )
+    // A table with no rows says so under its header, rather than ending at it as if cut off.
+    .when(rows !== null && rows.length === 0, (el) =>
+      el.child(div().w_full().px(space.sm).py(space.md).text_size(type.ui).text_color(colors.muted).child(options?.empty ?? "Nothing here yet.")),
+    )
     .children(
       (rows ?? []).map((row, index) => {
         const press = row.opens !== undefined ? () => go(row.opens ?? {}) : row.onClick;
@@ -411,16 +430,16 @@ export const table = (cols, rows, cx, options) => {
             cols.map((col, at) => {
               const cell = row.cells[at];
               const el = box(col).text_size(type.ui).text_color(at === 0 && !row.quiet ? colors.fg : colors.muted);
-              if (col.align === "right" && figures()) el.font_family(figures() ?? "");
+              if (col.align === "right") numeric(el);
               return typeof cell === "string" || typeof cell === "number"
-                ? el.child(div().truncate().child(String(cell)))
+                ? el.child(div().truncate().child(oneLine(String(cell))))
                 : el.child(cell ?? div());
             }),
           );
       }),
     );
-  // Wider than the sheet, it scrolls sideways under the finger; a scroller that moves keeps the pan, so the drawer
-  // comes out only once it is back at its start.
+  // Wider than the sheet, it scrolls sideways under the finger; a scroller that moves keeps the pan, so a pan from
+  // the left edge goes back only once it is back at its start.
   return wide === undefined ? body : div().id(`${key}-across`).w_full().overflow_x_scroll().child(body);
 };
 
@@ -624,7 +643,7 @@ export const bars = (rows, cx, options) => {
     return box
       .id(`${id}-${index}-${part}`)
       .h(up ? tall(value) : 0)
-      .transition("height", { duration: motion.grow, easing: "ease-out", delay: Math.min(index * 24, 360) });
+      .transition("height", { duration: motion.grow, easing: "ease-out", delay: Math.min(index * 20, 200) });
   };
   const sum = (/** @type {typeof rows[number]} */ row) => row.parts?.reduce((total, part) => total + part.value, 0) ?? row.value ?? 0;
   const top = Math.max(1, options?.target ?? 0, ...rows.map(sum));
@@ -681,7 +700,7 @@ export const bars = (rows, cx, options) => {
             .gap(rows.length > 12 ? 4 : 8)
             .children(
               rows.map((row) =>
-                div().flex_1().text_center().text_size(type.small).text_color(row.marked ? colors.fg : colors.muted).child(row.label),
+                div().flex_1().min_w_0().truncate().text_center().text_size(type.small).text_color(row.marked ? colors.fg : colors.muted).child(oneLine(row.label)),
               ),
             ),
     );
@@ -779,9 +798,9 @@ export const item = ({ id, leading, title, meta, trailing, actions, done = false
             .opacity(done ? 0.42 : 1)
             .transition("opacity", motion.fade)
             .when(done, (el) => el.line_through())
-            .child(title),
+            .child(oneLine(title)),
         )
-        .when(Boolean(meta), (el) => el.child(div().truncate().text_size(type.tiny).text_color(colors.muted).child(meta ?? ""))),
+        .when(Boolean(meta), (el) => el.child(div().truncate().text_size(type.tiny).text_color(colors.muted).child(oneLine(meta ?? "")))),
     )
     .when((actions?.length ?? 0) > 0, (el) =>
       el.child(
@@ -792,8 +811,8 @@ export const item = ({ id, leading, title, meta, trailing, actions, done = false
           .children(actions ?? []),
       ),
     )
-    .when(trailing !== undefined, (el) => el.child(trailing ?? div()))
-    .when(opens !== undefined, (el) => el.child(icon("chevron-right", 14).text_color(colors.faint)));
+    .when(trailing !== undefined, (el) => el.child(div().flex_none().child(trailing ?? div())))
+    .when(opens !== undefined, (el) => el.child(icon("chevron-right", 14).flex_none().text_color(colors.faint)));
 };
 
 /**

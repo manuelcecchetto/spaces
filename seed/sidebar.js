@@ -58,7 +58,7 @@ export const Sidebar = (Base) =>
         .flex_none()
         .overflow_hidden()
         // The row of the traffic lights, which the window is dragged by. The window's buttons stand over it (`lead`).
-        // A phone has no traffic lights: the drawer's rows start under the status bar.
+        // A phone has no traffic lights: the sidebar beside its sheet starts under the status bar.
         .when(phone() === null, (el) => el.child(div().id("lights").flex_none().w_full().h(BAND).when(!WINDOWS, (el) => el.window_control_area("drag"))))
         .when(phone() !== null, (el) => el.child(div().flex_none().h(space.sm)))
         .child(
@@ -129,9 +129,10 @@ export const Sidebar = (Base) =>
      * space with spaces within it folds them away with the chevron its row brings out under the pointer, and shows
      * one while they are folded; the choice outlives the window. A rail shows only the spaces at the top, as icons; the
      * spaces within one fly out beside it under the pointer (`flyout`). Those stay in the column until it has narrowed.
-     * @param {boolean} narrowing @param {Context} cx
+     * `keep` picks the spaces at the top, and `from` lists those within one space instead (a phone's tab, `phone.js`).
+     * @param {boolean} narrowing @param {Context} cx @param {(id: string) => boolean} [keep] @param {string | null} [from]
      */
-    spaceRows(narrowing, cx) {
+    spaceRows(narrowing, cx, keep = () => true, from = null) {
       const rail = this.rail;
       const colors = tone(cx);
       const ids = new Set(this.spaces.map((entry) => entry.id));
@@ -155,7 +156,7 @@ export const Sidebar = (Base) =>
         const below = depth === 0 ? [] : [...lines, !last];
         if (depth < 8) kids.forEach((kid, at) => walk(kid, depth + 1, hidden || folded, below, at === kids.length - 1));
       };
-      for (const entry of under(null)) walk(entry, 0, false, [], false);
+      for (const entry of under(from).filter((entry) => keep(entry.id))) walk(entry, 0, false, [], false);
       // A folded space stands for the one open within it.
       const holds = (/** @type {string} */ id) => {
         // At most a few steps up: a stale or circular `within` must never hold the sidebar in a loop.
@@ -506,14 +507,14 @@ export const Sidebar = (Base) =>
      * The conversations, newest first, under the part of the recent past each was last active in. Those of a space
      * carry its icon, and open beside it.
      */
-    conversations(/** @type {boolean} */ inChat, /** @type {Context} */ cx) {
+    conversations(/** @type {boolean} */ inChat, /** @type {Context} */ cx, /** @type {(chat: { space?: string }) => boolean} */ mine = () => true) {
       const colors = tone(cx);
       const rows = [];
       let heading = "";
       // Once a conversation of a space is listed with its icon, the others keep an icon's room, so the names line up.
       const inset = this.chats.some((chat) => chat.space !== undefined);
       const started = family(this.runs, this.chats);
-      for (const chat of this.chats) {
+      for (const chat of this.chats.filter(mine)) {
         const runs = started.under.get(chat.id) ?? [];
         const home = chat.space === undefined ? undefined : this.spaces.find((entry) => entry.id === chat.space);
         const when = period(chat.updatedAt);

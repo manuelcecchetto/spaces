@@ -941,6 +941,17 @@ impl TouchGestureRecognizer {
         recognized
     }
 
+    /// Where a finger rests that can still become a tap: it has not moved past
+    /// the slop, is not a long press yet and did not catch a fling. Elements
+    /// under it draw their pressed style, as a native control does the moment
+    /// a finger lands (Spaces, PATCH.md).
+    pub(crate) fn pressing_at(&self) -> Option<Point<Pixels>> {
+        match &self.state {
+            TouchGestureState::Pending { touch, .. } => Some(touch.start_position),
+            _ => None,
+        }
+    }
+
     pub(crate) fn pending_long_press(&self) -> Option<(TouchId, Duration)> {
         let TouchGestureState::Pending {
             touch,

@@ -17,13 +17,13 @@ import { prose, picture as picture_ } from "./lib/pictures.js";
 import { whenMath } from "./math.js";
 import { clock, number, span } from "./lib/format.js";
 import { entering } from "./motion.js";
-import { frame, mono, radius, space, tone, type } from "./theme.js";
+import { frame, mono, radius, sans, space, tone, type } from "./theme.js";
 import { phone } from "host";
 import * as host from "host";
 import { call } from "brain";
 import { COLUMN } from "./layout.js";
 import { stepDrawing, toolOf } from "./steps.js";
-import { MENU_BUTTON, attachments, fieldInset, backLink, icon, keys, pressed, sheetFoot } from "./ui.js";
+import { MENU_BUTTON, attachments, dockFoot, fieldInset, backLink, icon, keys, pressed, sheetFoot } from "./ui.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {ReturnType<typeof tone>} Colors */
@@ -201,6 +201,13 @@ export default class Chat extends View {
     on(cx, "select", (id, cx) => {
       if (!this.bound) this.select(id, cx);
     });
+    // Opened in full from a space's notch: at its end, where the notch was reading, not where it was last left.
+    on(cx, "chat-end", (id) => {
+      if (this.bound || id !== this.id) return;
+      this.resume = null;
+      this.toEnd = true;
+      if (this.rows.length > 0) this.scroller.scroll_to_end();
+    });
     on(cx, "chat-resolved", ({ before, chat }) => {
       if (this.id !== before) return;
       this.id = chat;
@@ -296,6 +303,10 @@ export default class Chat extends View {
         if (at >= 0) this.scroller.scroll_to_item(at);
       }
       this.refetch(cx);
+      if (this.toEnd && this.rows.length > 0) {
+        this.toEnd = false;
+        this.scroller.scroll_to_end();
+      }
       if (grew) {
         // What the person just said goes to the top of the transcript, and the answer is written under it.
         // The turn is as tall as the transcript, so that is also its end: once the answer outgrows it, the
@@ -450,7 +461,8 @@ export default class Chat extends View {
           .when(floating, (el) => el.absolute().left_0().right_0().bottom_0())
           // On a phone as far from the sheet's bottom as from its sides, concentric with its corners (`fieldInset`).
           .when(phone() === null, (el) => el.pb(space.lg))
-          .when(phone() !== null, (el) => el.px(fieldInset()).pb(fieldInset()).when(!this.asking, (el) => el.mb(-sheetFoot().home)))
+          // and above the bar of tabs while it is there (`dockFoot`).
+          .when(phone() !== null, (el) => el.px(fieldInset()).pb(Math.max(fieldInset(), this.bound ? 0 : dockFoot().lift - (this.asking ? sheetFoot().home : 0))).when(!this.asking, (el) => el.mb(-sheetFoot().home)))
           .gap(space.sm)
           .when(this.armed && this.busy && !this.asking, (el) =>
             el.child(div().px(space.sm).text_size(type.small).text_color(tone(cx).muted).child("Press Esc again to stop")),
@@ -566,7 +578,7 @@ export default class Chat extends View {
         // and its own 40, and the steps of split work stand as close as in the fold.
         .when(row.part === "turn" || row.part === "head", (el) => el.pt(row.turn === 0 ? (edges !== null && !this.bound ? MENU_BUTTON.inset + MENU_BUTTON.box + space.sm : space.sm) : 72))
         // On a phone the field floats over the end, so the last row ends above it.
-        .when(last, (el) => el.pb(edges !== null && !this.bound ? 54 + fieldInset() + space.md : space.xl));
+        .when(last, (el) => el.pb(edges !== null && !this.bound ? 54 + Math.max(fieldInset(), dockFoot().lift) - sheetFoot().home + space.sm : space.xl));
       // A step of split work, as it stands in the open fold: under its line, the steps 2 apart.
       if (row.part === "step") {
         const step = turn.steps[row.step ?? 0];
@@ -745,7 +757,7 @@ export default class Chat extends View {
             turn.live && !this.linked ? div().flex_none().child("Last seen working") : turn.stopping
               ? div().flex_none().child("Stopping…")
               : turn.live
-              ? div().flex_none().child(ShimmerText.new(`Working for ${took}`).id(`working-${turn.id}`))
+              ? div().flex_none().font_features("tnum").child(ShimmerText.new(`Working for ${took}`).id(`working-${turn.id}`))
               : div().flex_none().child(`Worked for ${took}`),
           )
           .child(icon(open ? "chevron-down" : "chevron-right", 13).text_color(colors.faint))
@@ -933,6 +945,9 @@ export default class Chat extends View {
         .py(1)
         .rounded(radius.small)
         .text_size(type.tiny)
+        // As wide as "Copy output" whatever it says, so "Copied" does not pull the other button over.
+        .min_w(Math.ceil(window.measure_text("Copy output", { size: type.tiny, family: sans }).width) + 12)
+        .justify_center()
         .text_color(colors.faint)
         .cursor_pointer()
         .hover((style) => style.text_color(colors.fg).bg(colors.hover))
