@@ -1963,6 +1963,9 @@ fn hand_over_link(home: &Path) {
         if let Err(error) = std::fs::write(home.join(HANDED), &link) {
             eprintln!("could not hand the link to the open window: {error}");
         }
+        // Its window may be put away behind the icon in the notification area.
+        #[cfg(windows)]
+        crate::tray_windows::raise(home);
         std::process::exit(0);
     }
     crate::links::opened(&link, "start", |pairing| sides::ask(sides::Ask::Connect(pairing, true)));
@@ -1995,6 +1998,12 @@ pub fn run(components: FrozenComponentRegistry) {
     let own = sides::own_home();
     if crate::DESKTOP {
         hand_over_link(&own);
+    }
+    // Spaces started again while it runs behind its icon in the notification area (`tray_windows.rs`): the window
+    // already on this home comes back, and this start ends. Before, it ended with nothing shown.
+    #[cfg(windows)]
+    if crate::home_lock::held(&own) && crate::tray_windows::raise(&own) {
+        std::process::exit(0);
     }
     let handed_home = own.clone();
 
@@ -2100,6 +2109,16 @@ pub fn run(components: FrozenComponentRegistry) {
                     }
                     false
                 });
+                // Off a Mac an app ends with its last window, and the brain with it. On Windows the close button puts
+                // the window away behind the icon in the notification area instead, which brings it back and quits.
+                #[cfg(windows)]
+                window.on_window_should_close(cx, |window, _| {
+                    if !crate::tray_windows::installed() {
+                        return true;
+                    }
+                    crate::tray_windows::put_away(window);
+                    false
+                });
                 let kernel = cx.new(|cx| Kernel::new(runtime, components, side, window, cx));
                 let _ = created.set(kernel.downgrade());
                 // Script dialogs, sheets and toasts live on the runtime's root; the component library's on its own.
@@ -2143,6 +2162,29 @@ pub fn run(components: FrozenComponentRegistry) {
                             }
                         })
                     });
+                }
+            })
+            .detach();
+        }
+        // The Spaces icon in Windows' notification area, which the window is put away behind (`tray_windows.rs`).
+        #[cfg(windows)]
+        if crate::tray_windows::install(&handed_home) {
+            cx.on_app_quit(|_| {
+                crate::tray_windows::remove();
+                async {}
+            })
+            .detach();
+            cx.spawn(async move |cx| {
+                while let Ok(ask) = crate::tray_windows::ASKS.1.recv().await {
+                    match ask {
+                        crate::tray_windows::Ask::Open => {
+                            let _ = window.update(cx, |_, window, _| {
+                                crate::tray_windows::bring_back(window);
+                                window.activate_window();
+                            });
+                        }
+                        crate::tray_windows::Ask::Quit => cx.update(|cx| cx.quit()),
+                    }
                 }
             })
             .detach();

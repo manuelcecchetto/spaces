@@ -6,6 +6,11 @@ These notes are the history behind `AGENTS.md`: what was built, why, what broke 
 date. Read the entries for the files you touch before changing them. Add a dated entry here when a change teaches
 something; put only a rule that holds every time in `AGENTS.md`.
 
+- 0.1.34 (2026-12-05, desktop public, iPhone and Watch to internal TestFlight and submitted for external testers):
+  the loop (icon, loader), phone-chat-scroll, getdata-copy and the phone's tab bar per computer. Both branches merged
+  without conflicts and every check passed first time. The Watch app was rebuilt because its icon changed. External
+  testers are three calls of `scripts/asc.mjs`: PATCH the build's `betaBuildLocalizations` (what to test), POST the
+  build to each external group's `relationships/builds`, POST `betaAppReviewSubmissions`.
 - 0.1.33 (2026-12-04, desktop public, iPhone to internal TestFlight only): pointer-lock, ui-polish and
   phone-bottom-bar merged without conflicts, but two brain tests stub seed modules by name (`seed-follow.test.ts`'s
   theme.js, `phone-window-sync.test.ts`'s phone.js imports) and failed on the new names (`sans`, `dockFoot`, `DOCK`,
@@ -81,6 +86,12 @@ something; put only a rule that holds every time in `AGENTS.md`.
   Rust with MSVC, then `scripts\windows\package.ps1 -NoBuild` writes
   `target\windows\Spaces-Setup-<version>.exe`. The installer goes to R2 as `Spaces-Setup-<version>.exe`, and `_redirects` sends
   `/download/Spaces-Setup.exe` there. Installed silently (`/VERYSILENT`) and started in the desktop session it ran.
+  Sending uncommitted work there (2026-12-05): a plain `tar` on the Mac adds an AppleDouble `._name` beside every
+  file, and quickjs-jit-sys then fails with "QuickJS patch-set manifest mismatch" (it counts the files in
+  `patches/`): pack with `COPYFILE_DISABLE=1 tar`, or commit and `git archive`. Extracting over the old tree also
+  keeps files the repository dropped (`src/media.rs` beside `src/media/mod.rs`, E0761): move away what
+  `git ls-files src vendor` does not list. Scripts there run with `powershell -ExecutionPolicy Bypass -File`, and
+  `win-desktop.ps1 -Name <n> -Script <path>` runs one on the desktop.
 - Signing and notarizing (2026-11-19): `SPACES_SIGN_IDENTITY="Developer ID Application: <name> (<team id>)"
   SPACES_SIGN_KEYCHAIN=~/Library/Keychains/spaces-codesign.keychain-db sh scripts/dmg.sh` builds, signs, notarizes
   (notarytool profile `spaces-notary` in that keychain, `SPACES_NOTARY_PROFILE`) and staples; about 3 minutes at

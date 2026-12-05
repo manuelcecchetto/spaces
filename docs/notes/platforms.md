@@ -35,7 +35,23 @@ something; put only a rule that holds every time in `AGENTS.md`.
   `dev.input {"type":"tray"}` clicks the icon, `"tray": true` on any input plays it into the panel, and
   `app.look {"tray": true}` pictures the panel. Tried in a scratch window with the synthetic model: opened, typed,
   sent, answered and grew, Esc closed, reopened on the same conversation. Not yet tried: a real click on the icon and
-  a click elsewhere (screen capture is denied to the agent's shell). Windows' tray is not built.
+  a click elsewhere (screen capture is denied to the agent's shell). Windows has an icon of its own, without the panel (below).
+- Windows' icon in the notification area (2026-12-05, `src/tray_windows.rs`). Off a Mac GPUI quits when the last
+  window closes (`QuitMode::Default`), so the close button ended Spaces and its brain: updaters, a paired phone and
+  running work stopped. Now `on_window_should_close` hides the window (`ShowWindow(SW_HIDE)`, off the taskbar too) and
+  an icon stays: a left click (or the balloon's) shows and activates the window, a right click offers Open Spaces and
+  Quit Spaces, which is the only way to end it. The icon belongs to a hidden top-level window of class `SpacesTray`
+  named after the home; its procedure runs inside GPUI's message loop (same thread) and only posts to a channel the
+  kernel reads. A second start on a held home finds that window (`FindWindowW`) and posts it a message, so the Start
+  menu shortcut brings the hidden window back instead of ending silently; a start with a link does the same after
+  leaving the link. The first close shows one balloon ("Spaces is still running"), remembered in `<home>/tray.told`.
+  If `Shell_NotifyIconW` refuses the icon the window closes as before: never hidden with no way back. The icon is
+  added again on `TaskbarCreated` (Explorer restarted) and removed in `on_app_quit`. It uses the `windows` crate at
+  the version gpui-fast-windows already builds. Tried on the Windows PC, a release build on a scratch home in the
+  desktop session, driven by messages (WM_CLOSE to the window, the icon's callback message, keys to the menu's own
+  window): close keeps the process and node.exe, click and a second start show the window in front, Quit ends both.
+  Not tried: a real mouse on the icon, the balloon's look, sign-out and shutdown with the window hidden, the
+  installer replacing a hidden Spaces (`CloseApplications`), the notch panel (the Mac's `tray.js`) under this icon.
 - Linux (2026-11-28, linux-port; tried on a ROG Ally running Bazzite 43, KDE Plasma on Wayland, over Tailscale). Linux is
   "any Unix but Apple's" (`LINUX` in `src/paths.rs` and `brain/src/system.ts`): state in `$XDG_DATA_HOME/Spaces`
   (`~/.local/share`), logs in `$XDG_STATE_HOME/Spaces/logs`, files opened with `xdg-open` (detached: some openers

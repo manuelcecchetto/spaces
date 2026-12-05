@@ -42,6 +42,8 @@ mod telemetry;
 mod theme;
 #[cfg(target_os = "macos")]
 mod tray;
+#[cfg(windows)]
+mod tray_windows;
 mod watch;
 
 use gpui_shell::host::HostBrand;

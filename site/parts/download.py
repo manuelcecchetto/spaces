@@ -177,7 +177,7 @@ SOURCE = {
              '<a href="/github">GitHub</a>.',
 }
 
-# What's new: each version's notes, in a visitor's words. 0.1.7 to 0.1.33 are the notes of the signed update.json each
+# What's new: each version's notes, in a visitor's words. 0.1.7 to 0.1.34 are the notes of the signed update.json each
 # release published; 0.1.0 to 0.1.6, which had none, are the commits that prepared them. 0.1.13 was prepared but no
 # signed update or download of it is in the history, so it is left out.
 CHANGES = {
@@ -191,6 +191,10 @@ CHANGES = {
     "files": 'The files of each version since 0.1.26 are on <a href="/github/releases">GitHub</a>.',
     # (version, date, systems, notes)
     "versions": [
+        ("0.1.34", "2026-12-05", "mwl",
+         "The painted loop is the app's icon, its menu bar mark, its loader and the agent's mark. A long conversation "
+         "no longer jumps while you are scrolled up. A brain file that reads a value, changes it and writes it back "
+         "really stores it. On an iPhone with two computers paired, the tab bar follows the one in sight."),
         ("0.1.33", "2026-12-04", "mwl",
          "On a phone, a bar of tabs at the bottom replaces the drawer, iOS's own Liquid Glass bar on iOS 26 and later, "
          "and the notch pulls up into the whole conversation. Games in a space's web page get pointer lock on the Mac. "
