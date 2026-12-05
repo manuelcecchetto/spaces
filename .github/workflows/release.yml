@@ -2,12 +2,16 @@
 # the three files to a draft GitHub release. It runs for a tag `v<version>` that matches Cargo.toml, or by hand.
 # It publishes nothing: the draft is looked at, tried, and then published by a person, and the download site and the
 # signed update description (scripts/release-manifest.py) are a separate step with keys that are not kept here.
+# A push to main builds the same three without signing or attaching anything. That is what keeps a release short:
+# GitHub lets a tag read only the build caches saved by main, never those of an earlier tag, so main is where the
+# compiled crates are kept (sccache, one entry per crate, found again whenever that crate did not change).
 # Secrets: MACOS_CERTIFICATE (the Developer ID certificate and key, a base64 .p12), MACOS_CERTIFICATE_PASSWORD,
 # MACOS_SIGN_IDENTITY, NOTARY_KEY (an App Store Connect .p8), NOTARY_KEY_ID, NOTARY_ISSUER.
 name: Release
 on:
   push:
     tags: ["v*"]
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: write
@@ -16,6 +20,11 @@ concurrency:
   cancel-in-progress: false
 env:
   GH_TOKEN: ${{ github.token }}
+  # Every crate is compiled through sccache, kept in GitHub's cache. The release profile is not incremental.
+  SCCACHE_GHA_ENABLED: "true"
+  RUSTC_WRAPPER: sccache
+  # A tag only reads: what it saved no later build could read.
+  SCCACHE_GHA_RW_MODE: ${{ github.ref_type == 'tag' && 'READ_ONLY' || 'READ_WRITE' }}
 jobs:
   draft:
     runs-on: ubuntu-latest
@@ -34,6 +43,7 @@ jobs:
             exit 1
           fi
       - name: Draft release
+        if: github.ref_type == 'tag'
         run: |
           tag="v${{ steps.version.outputs.version }}"
           gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Spaces ${{ steps.version.outputs.version }}" --notes "Built by the Release workflow from $GITHUB_SHA."
@@ -47,14 +57,13 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: release
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: Tools
         run: command -v rg >/dev/null || brew install ripgrep
       - name: Brain packages
         run: npm --prefix brain ci
       - name: Signing keychain
+        if: github.ref_type == 'tag'
         env:
           MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -71,7 +80,11 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
           rm "$RUNNER_TEMP/certificate.p12"
+      - name: Build
+        if: github.ref_type != 'tag'
+        run: sh scripts/bundle.sh release
       - name: Build, sign, notarize
+        if: github.ref_type == 'tag'
         env:
           SPACES_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
           SPACES_NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
@@ -80,14 +93,18 @@ jobs:
           export SPACES_SIGN_KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
           export SPACES_NOTARY_KEY="$RUNNER_TEMP/notary.p8"
           sh scripts/dmg.sh
+      - name: Cache
+        if: always()
+        run: sccache --show-stats
       - name: Upload
+        if: github.ref_type == 'tag'
         run: |
           file="Spaces-${{ needs.draft.outputs.version }}-arm64.dmg"
           cp "target/release/Spaces-$(uname -m).dmg" "$file"
           shasum -a 256 "$file"
           gh release upload "v${{ needs.draft.outputs.version }}" "$file" --clobber
       - name: Forget the keys
-        if: always()
+        if: always() && github.ref_type == 'tag'
         run: |
           security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
           rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/certificate.p12"
@@ -101,9 +118,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: release
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: Inno Setup
         shell: pwsh
         run: |
@@ -119,7 +134,11 @@ jobs:
       - name: Build and package
         shell: pwsh
         run: .\scripts\windows\package.ps1
+      - name: Cache
+        if: always()
+        run: sccache --show-stats
       - name: Upload
+        if: github.ref_type == 'tag'
         shell: pwsh
         run: |
           $file = "target\windows\Spaces-Setup-${{ needs.draft.outputs.version }}.exe"
@@ -143,14 +162,16 @@ jobs:
             libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-dev libx11-xcb-dev libxcb1-dev \
             libasound2-dev libfontconfig1-dev libfreetype6-dev libssl-dev libdbus-1-dev libzstd-dev
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: release
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: Brain packages
         run: npm --prefix brain ci
       - name: Build and package
         run: sh scripts/linux/package.sh
+      - name: Cache
+        if: always()
+        run: sccache --show-stats
       - name: Upload
+        if: github.ref_type == 'tag'
         run: |
           file="target/linux/Spaces-${{ needs.draft.outputs.version }}-linux-x86_64.tar.gz"
           sha256sum "$file"

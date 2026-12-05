@@ -10,6 +10,12 @@ permissions:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
+env:
+  # Every crate is compiled through sccache, kept in GitHub's cache: a crate that did not change is not compiled
+  # again, the vendored ones included. sccache does not take incremental builds.
+  SCCACHE_GHA_ENABLED: "true"
+  RUSTC_WRAPPER: sccache
+  CARGO_INCREMENTAL: "0"
 jobs:
   check:
     runs-on: macos-latest
@@ -19,7 +25,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: Brain packages
         run: npm --prefix brain ci
       - name: Brain types
@@ -35,5 +41,8 @@ jobs:
           out=$(./target/debug/spaces check-views seed $(cd seed && grep -rlE '^export default class \w+ extends' --include='*.js' .))
           echo "$out"
           ! echo "$out" | grep -v '"error":null' | grep -q '"error"'
+      - name: Cache
+        if: always()
+        run: sccache --show-stats
       - name: Licences
         run: node scripts/licenses.mjs "$RUNNER_TEMP/THIRD-PARTY-LICENSES.txt"
