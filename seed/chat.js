@@ -23,7 +23,7 @@ import * as host from "host";
 import { call } from "brain";
 import { COLUMN } from "./layout.js";
 import { stepDrawing, toolOf } from "./steps.js";
-import { MENU_BUTTON, attachments, dockFoot, fieldInset, backLink, icon, keys, pressed, sheetFoot } from "./ui.js";
+import { MENU_BUTTON, attachments, dockFoot, fieldInset, backLink, icon, keys, pressed, sheetFoot, solid } from "./ui.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {ReturnType<typeof tone>} Colors */
@@ -467,7 +467,13 @@ export default class Chat extends View {
           .when(this.armed && this.busy && !this.asking, (el) =>
             el.child(div().px(space.sm).text_size(type.small).text_color(tone(cx).muted).child("Press Esc again to stop")),
           )
-          .child(this.run !== undefined && !this.bound ? this.runBar(cx) : this.asking ? this.question : this.composer),
+          // Floating, the field lies over the transcript: a press on it ends there (`solid`), or it would also open
+          // the photo or the link behind it.
+          .child(
+            (floating ? solid(div().w_full()) : div().w_full()).child(
+              this.run !== undefined && !this.bound ? this.runBar(cx) : this.asking ? this.question : this.composer,
+            ),
+          ),
       );
   }
 

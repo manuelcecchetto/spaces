@@ -297,7 +297,34 @@ something; put only a rule that holds every time in `AGENTS.md`.
   Narrow layout is `page`, `setting` and `column`'s job (a title keeps 200 pt and its actions wrap under it, a
   control wraps under 180 pt of words, a column's minimum is capped at the screen), and the agent's guidance
   (`prompts/app.md`, `DESIGN.md`, the space-design skill) has spaces checked with `look({ space, width: 386 })`.
-- A space's web page does not show on a phone: the brain serves pages on 127.0.0.1, which on the iPhone is the
+- A page of another computer comes through a URL scheme, not a local server (2026-12-05, `src/pages_proxy.rs`,
+  `gpui_shell::page_scheme`, gpui-shell PATCH.md "A page from the host"). What was wrong: since 2026-11-28 the phone
+  showed pages from a server on its own 127.0.0.1 that passed each request over the sealed link (built 2026-11-22
+  for desktop clients, where it was fine). It is started once and its port kept in a `OnceLock`; iOS closes a
+  suspended app's listening socket, so after the app had been in the background every page load was refused and the
+  WKWebView stayed white (Design and the pitch deck on the owner's phone, and "webviews are white squares" on
+  2026-11-28). Nothing reported it: a page that never loads cannot log. Now on a Mac and an iPhone the page's root is
+  `spaces-page://<brain>/<token>` and the web view hands each request to `asked`, which answers on a thread of its own
+  through the same `forward` the server used (`here` still keeps save, reveal and the file dialog on the device).
+  Nothing listens, so nothing dies. The app's `lib/page.js` asks `pages.root` with `{ schemes: true }`, and only then
+  does the kernel answer with the scheme: a paired computer whose app is older has a bridge that builds its address
+  from `URL.origin` (which a custom scheme does not have) and keeps the server, as do Windows and Linux, whose web
+  views treat custom schemes differently and were not tried. The bridge (`lib/spaces.js`) cuts its root from the
+  script's address as written, opens no socket over a scheme (one bounded follow request, as through the server) and
+  sends a Blob as its bytes: WebKit hands a scheme handler a Blob's request with no body (a kept file arrived as 0
+  bytes). A page that does not arrive now says so: `lib/page.js` runs a line in each document that finishes loading
+  (a page, or the JSON error answered in its place) and waits 10 s for it on a window of another computer, then
+  draws "This page did not arrive from the other computer" with Try again, and loads it again when the link comes
+  back. A scheme's origin is a secure context in WKWebView (`isSecureContext` true), as 127.0.0.1 was. Tried with two
+  scratch homes on one Mac (host on `SPACES_REMOTE_PORT`, a client home with its `pairing.link` in `<home> Client`):
+  the page loaded from `spaces-page://b1`, followed a value set on the host, wrote as its device, kept a file of 19
+  bytes, round-tripped 300 000 characters; with the host stopped it said "Waiting for the Mac…" and loaded by itself
+  when the host came back; a space with no page drew the "did not arrive" state. The same in the iPhone simulator
+  (a phone home with its `pairing.link`, plain `simctl launch`): the page loaded from `spaces-page://b1` with
+  `isSecureContext` true and `navigator.mediaDevices` present, and loaded again after the app had been behind Safari
+  for 45 s. Not tried on a real phone when this was written: only a device suspends the app, so the white sheet
+  itself cannot be reproduced on a Mac.
+- (Before 2026-11-28.) A space's web page does not show on a phone: the brain serves pages on 127.0.0.1, which on the iPhone is the
   phone (in the simulator it is the Mac, so it worked there and was white on the device). `lib/page.js` says the
   page is on the Mac instead. Showing it would take serving the page through the sealed link (a custom URL scheme
   in the WKWebView). wry's `set_bounds` does nothing on iOS (`vendor/gpui-webview/PATCH.md` frames it), and native

@@ -58,16 +58,18 @@ pub fn module(brain: Option<Arc<Brain>>) -> HostModule {
     HostModule::new("brain").declarations(DECLARATIONS).async_function("call", move |arguments| {
         let method = arguments.string(0)?.to_owned();
         let params = arguments.get(1).map_or(Value::Null, to_json);
+        // The app's `lib/page.js` says whether the bridge it ships with can be loaded from a scheme (`schemes`).
+        let schemes = params["schemes"].as_bool().unwrap_or(false);
         let answer = brain.as_ref().map(|brain| brain.call(&method, params));
-        // A window of another computer (a desktop client, a phone) shows that computer's pages from a server of its
-        // own, on its own 127.0.0.1 (`pages_proxy.rs`).
+        // A window of another computer (a desktop client, a phone) shows that computer's pages through its own
+        // sealed connection (`pages_proxy.rs`), at an address of its own.
         let proxied = brain.clone().filter(|brain| brain.away() && method == "pages.root");
         Ok(async move {
             match answer {
                 Some(answer) => {
                     let mut value = answer.await.map_err(HostError::new)?;
                     if let Some(brain) = proxied
-                        && let Some(root) = value["root"].as_str().and_then(|root| crate::pages_proxy::local_root(&brain, root))
+                        && let Some(root) = value["root"].as_str().and_then(|root| crate::pages_proxy::local_root(&brain, root, schemes))
                     {
                         value["root"] = serde_json::Value::String(root);
                     }

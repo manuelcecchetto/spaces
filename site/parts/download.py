@@ -177,7 +177,7 @@ SOURCE = {
              '<a href="/github">GitHub</a>.',
 }
 
-# What's new: each version's notes, in a visitor's words. 0.1.7 to 0.1.34 are the notes of the signed update.json each
+# What's new: each version's notes, in a visitor's words. 0.1.7 to 0.1.35 are the notes of the signed update.json each
 # release published; 0.1.0 to 0.1.6, which had none, are the commits that prepared them. 0.1.13 was prepared but no
 # signed update or download of it is in the history, so it is left out.
 CHANGES = {
@@ -191,6 +191,10 @@ CHANGES = {
     "files": 'The files of each version since 0.1.26 are on <a href="/github/releases">GitHub</a>.',
     # (version, date, systems, notes)
     "versions": [
+        ("0.1.35", "2026-12-05", "mwl",
+         "On Windows, closing the window no longer quits Spaces: it keeps running behind its icon in the notification "
+         "area, so updaters, a paired phone and work under way go on. A click on the icon opens the window, a "
+         "right-click quits, and starting Spaces again brings the window back."),
         ("0.1.34", "2026-12-05", "mwl",
          "The painted loop is the app's icon, its menu bar mark, its loader and the agent's mark. A long conversation "
          "no longer jumps while you are scrolled up. A brain file that reads a value, changes it and writes it back "

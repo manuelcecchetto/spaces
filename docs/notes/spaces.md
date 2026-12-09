@@ -72,7 +72,8 @@ something; put only a rule that holds every time in `AGENTS.md`.
   blank sheet until the brain restarted (2026-12-02). Sockets do not count toward the six. Tried in Playwright's
   WebKit: with the old bridge a page holding six follows stopped the next page loading; with the socket, 36 follows over
   three pages and another page loads in 6 ms. A window of another computer reaches pages through `pages_proxy.rs`,
-  which passes plain requests only: no socket opens there, and the bridge follows by requests as before.
+  which passes plain requests only (by a URL scheme on a Mac and an iPhone since 2026-12-05, `docs/notes/phone.md`): no
+  socket opens there, and the bridge follows by requests as before.
 - A press on what is drawn over a space's page (the notch, a menu) takes the keyboard back from the page
   (`press_reaches_page`, `vendor/gpui-webview/PATCH.md`). Before (2026-11-24) only a press outside the page's
   rectangle did, so after a click in the page its WKWebView kept the keyboard under the notch and ate the spaces typed

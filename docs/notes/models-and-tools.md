@@ -131,3 +131,13 @@ something; put only a rule that holds every time in `AGENTS.md`.
   (`"instructions": ["~/.pi/agent/AGENTS.md"]`, `"skills": ["~/.pi/agent/skills"]`; section `personal` in
   `brain/src/agent.ts`, read at each conversation's start). The app ships with neither key; never put a path of the
   developer's into the seed. `writeConfig` keeps keys it does not know, so Settings does not drop them.
+
+- 2026-12-09, agent TTFT: the agent's prompt was ~108k tokens (app.md alone ~44k) and every new conversation wrote
+  ~100k to the cache before its first word (4 s on Opus at 110k uncached, 1.1 s at ~1k). pi-durable's own step
+  between a tool result and the next request is ~30 ms: it was never the cause. `seed/prompts/app.md` is now a
+  ~2k-token core and the reference is `seed/guide/<topic>.md`, read on demand; `seed/brain/prompt-diet.mjs` points
+  `design`, `runtime_guide` (written to `<home>/runtime-guide.md`), the person's AGENTS.md and code mode at files,
+  and shortens space lines and skill descriptions. Measured on the owner's copy: 108.5k → 25.0k tokens (10.4k of it
+  Claude Code's own), a new chat's answer in 1.3–1.7 s. The pi-claude-code patch also starts a spare `claude` process
+  while tools run (a reply with tool calls cannot continue its process): first token after a tool 0.48–0.83 s
+  against 0.81–0.92 s (Haiku, 3 runs each, `~/Code/.worktrees/_scratch/ttft/spare.ts`).

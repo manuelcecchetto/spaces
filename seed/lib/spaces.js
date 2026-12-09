@@ -38,7 +38,9 @@
 (() => {
   const script = /** @type {HTMLScriptElement} */ (document.currentScript);
   const base = new URL(script.src);
-  const root = `${base.origin}/${base.pathname.split("/")[1]}`;
+  // A page of another computer is loaded from a scheme of the app's own (`src/pages_proxy.rs`), whose origin a URL
+  // does not say: the root is cut from the address as it is written.
+  const root = /^[a-z][a-z0-9+.-]*:\/\/[^/]+\/[^/?#]+/i.exec(script.src)?.[0] ?? `${base.origin}/${base.pathname.split("/")[1]}`;
   const space = /\/spaces\/([^/]+)\/web\//.exec(location.pathname)?.[1] ?? "";
 
   // A missing receipt is not a refusal. Never resend a mutation: its caller checks the saved data (for an append,
@@ -107,7 +109,8 @@
   // passes plain requests only), one bounded request carries the whole set of follows.
   const follows = new Map();
   let socket = null;
-  let sockets = typeof WebSocket === "function";
+  // Nor over a scheme of the app's own, which is no place a socket opens to.
+  let sockets = typeof WebSocket === "function" && /^https?:/.test(root);
   let next = 1;
   function connect() {
     if (socket !== null || !sockets) return;
@@ -183,7 +186,11 @@
     };
   }
 
-  function post(path, body, saving = false) {
+  // A scheme of the app's own is handed a Blob's request with no body at all (WebKit, seen 2026-12-05: a kept file
+  // arrived as 0 bytes), so there the bytes are sent as they are.
+  const plain = /^https?:/.test(root);
+  async function post(path, body, saving = false) {
+    if (!plain && body instanceof Blob) body = await body.arrayBuffer();
     return request(path, { method: "POST", body }, saving);
   }
 
@@ -219,7 +226,7 @@
       async save(path, data, options) {
         const body = data instanceof Blob ? data : new Blob([data]);
         const query = new URLSearchParams({ path, ...(options?.replace ? { replace: "1" } : {}) });
-        return request(`save?${query}`, { method: "POST", body }, true);
+        return post(`save?${query}`, body, true);
       },
       async keep(name, data) {
         const kept = await post(`keep?${new URLSearchParams({ name })}`, data instanceof Blob ? data : new Blob([data]), true);

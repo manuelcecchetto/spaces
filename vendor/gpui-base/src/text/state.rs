@@ -44,6 +44,9 @@ const MAX_COALESCED_UPDATES_PER_PARSE: usize = 64;
 // Preserve exact first-layout height for small documents while bounding the
 // amount of source parsed synchronously on the UI thread.
 const MAX_SYNC_FULL_REPLACE_BYTES: usize = 4 * 1024;
+// Spaces: the first text of a view is parsed at once up to this size, since until it is parsed the view has no
+// height at all (`increment_update`).
+const MAX_SYNC_FIRST_PARSE_BYTES: usize = 256 * 1024;
 // Repaint a streamed fade at about 30 fps, not at the display refresh rate.
 const STREAM_FADE_TICK: Duration = Duration::from_millis(33);
 
@@ -538,7 +541,13 @@ impl TextViewState {
             self.selection_adapter.clear_copy_projections(cx);
             self.parsed_content.document.clear_selection();
         }
-        let parse_synchronously = !append && text.len() <= MAX_SYNC_FULL_REPLACE_BYTES;
+        // Spaces: a view's first text has nothing on screen to stand in for it while a background parse runs: the
+        // view is laid out with no height, and a virtual list that brings a row of long text back into sight measures
+        // the row far too short, then sees it grow. A conversation scrolled into a turn of long thinking jumped to
+        // another place, or took the short row for the list's end and followed it (2026-12-05).
+        let first = self.revision == 1;
+        let limit = if first { MAX_SYNC_FIRST_PARSE_BYTES } else { MAX_SYNC_FULL_REPLACE_BYTES };
+        let parse_synchronously = !append && text.len() <= limit;
         let update_options = UpdateOptions {
             revision: self.revision,
             append,
@@ -1764,15 +1773,28 @@ mod tests {
         });
     }
 
+    /// Spaces: a view's first text is there at once, also when it is longer than a replacement parsed at once may be.
+    #[gpui::test]
+    fn the_first_text_of_a_view_is_parsed_at_once(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let markdown = "a paragraph of thinking\n\n".repeat(MAX_SYNC_FULL_REPLACE_BYTES / 5);
+        assert!(markdown.len() > MAX_SYNC_FULL_REPLACE_BYTES && markdown.len() <= MAX_SYNC_FIRST_PARSE_BYTES);
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&markdown, cx)));
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.source().as_str(), markdown.as_str());
+            assert!(!state.parsed_content.document.blocks.is_empty());
+        });
+    }
+
     #[gpui::test]
     fn large_markdown_and_html_full_replacements_wait_for_background_executor(
         cx: &mut TestAppContext,
     ) {
         cx.update(crate::init);
-        let markdown = "# x\n\n".repeat(MAX_SYNC_FULL_REPLACE_BYTES / 5 + 1);
-        let html = format!("<p>{}</p>", "x".repeat(MAX_SYNC_FULL_REPLACE_BYTES + 1));
-        assert!(markdown.len() > MAX_SYNC_FULL_REPLACE_BYTES);
-        assert!(html.len() > MAX_SYNC_FULL_REPLACE_BYTES);
+        let markdown = "# x\n\n".repeat(MAX_SYNC_FIRST_PARSE_BYTES / 5 + 1);
+        let html = format!("<p>{}</p>", "x".repeat(MAX_SYNC_FIRST_PARSE_BYTES + 1));
+        assert!(markdown.len() > MAX_SYNC_FIRST_PARSE_BYTES);
+        assert!(html.len() > MAX_SYNC_FIRST_PARSE_BYTES);
 
         let (markdown_state, html_state) = cx.update(|cx| {
             (

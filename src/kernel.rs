@@ -2054,6 +2054,7 @@ pub fn run(components: FrozenComponentRegistry) {
         sides::show(&side);
         crate::log::step("sides found");
         crate::local::follow(cx);
+        crate::pages_proxy::serve_scheme();
 
         let runtime = match ShellRuntime::new_with_components(cx, components.clone()) {
             Ok(runtime) => runtime,

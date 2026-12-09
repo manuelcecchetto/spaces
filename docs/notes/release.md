@@ -6,6 +6,35 @@ These notes are the history behind `AGENTS.md`: what was built, why, what broke 
 date. Read the entries for the files you touch before changing them. Add a dated entry here when a change teaches
 something; put only a rule that holds every time in `AGENTS.md`.
 
+- Build time (2026-12-05, faster-builds): a release took 20 to 33 minutes because every one compiled all 745 crates.
+  The log of 0.1.34 says "No cache found" on the three machines: GitHub lets a tag read only the caches its own ref
+  or main saved, and the release cache (Swatinem/rust-cache, one archive of `target/`) was only ever saved by tags, a
+  gigabyte each that nothing read. CI on main did find its archive and still compiled for ten minutes, since that
+  action leaves the vendored crates out and everything built on them (gpui-component, gpui-kit) follows. Both
+  workflows now compile through sccache kept in GitHub's cache (`mozilla-actions/sccache-action`, `RUSTC_WRAPPER`):
+  one entry per crate, found again whenever that crate and what it depends on did not change, vendored or not.
+  `release.yml` also runs on a push to main, building the three platforms without signing or uploading, because that
+  is the only place a tag can read from; a tag reads and does not write (`SCCACHE_GHA_RW_MODE`). So release N takes
+  what main compiled at release N-1, and the first release after this change is as slow as before. What a cache
+  cannot take away: the crates the release changed (on Windows `spaces` and `gpui-shell` alone were 11 of the 28
+  minutes, on the Mac 2.5), linking, and about 4 minutes of DMG and notarizing. Each job prints `sccache
+  --show-stats` before its upload: read the hits there before believing a build was warm.
+  Measured on the public repository the same day, the workflow files pushed alone on top of 0.1.35 and the run started
+  three times on the same commit. Nothing cached: Mac 19 min, Windows 21, Linux 16, CI 28. Second run: 7, 9.5, 6 and
+  10. Third: Mac 6 min 48 s (5 min 09 s of cargo), Windows 10 min 53 s, Linux 4 min 02 s, CI 2 min 56 s, with 27 to
+  47 misses of 730 to 930. It takes more than one build to fill: GitHub refused 160 to 240 writes per platform on the
+  first run ("Cache write errors" in the stats, too many at once) and none on the third, so after a change that
+  recompiles everything (a new Rust, a gpui bump) the first one or two builds are slow again. The same commit is the
+  best case; a release also compiles what it changed. A signed Mac release adds about 4 minutes of DMG and
+  notarizing. A tag reading the cache without writing was not tried: the first real release shows it. The seven old
+  `v0-rust-*` archives (9.7 GB) were deleted; the sccache entries are 3.4 GB in 3,100 pieces, and GitHub drops what
+  nobody read for seven days.
+- 0.1.35 (2026-12-05, desktop only, as the owner asked: the Windows tray icon, Rust only, nothing for the phone):
+  the `open-source` merge conflicted in this file again (main added lines beside the scrubbed ones): keep main's new
+  lines and the branch's scrubbed line. All three GitHub jobs passed first time. The first `wrangler pages deploy`
+  uploaded the files and ended without "Deployment complete" (its output cut by `tail`), and the site still served
+  the old version: read the deploy's whole output and the live `update.json` before calling it out; a second deploy
+  finished.
 - 0.1.34 (2026-12-05, desktop public, iPhone and Watch to internal TestFlight and submitted for external testers):
   the loop (icon, loader), phone-chat-scroll, getdata-copy and the phone's tab bar per computer. Both branches merged
   without conflicts and every check passed first time. The Watch app was rebuilt because its icon changed. External

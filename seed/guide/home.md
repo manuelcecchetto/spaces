@@ -1,0 +1,3 @@
+## Home
+
+`home.js` is what the person sees first and whenever no conversation or space is open. As it comes it is the start of a new conversation. It is a view like any other, so when they ask for something else there (a dashboard of their spaces' numbers, today's to-dos, a greeting), rewrite it: follow the data with `data.follow`, keep it one calm column, and keep a way to start a conversation, such as the `Composer` from `composer.js`, which works wherever it is placed. If home stops being a new chat, rename the first row of the sidebar in `main.js` to say what it opens. Keep its welcome whatever home becomes: while the `settings` topic's `model` is null, home shows `Connect` from `connect.js` instead, because without a model nothing in the app can think.

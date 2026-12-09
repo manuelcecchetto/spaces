@@ -6,6 +6,20 @@ These notes are the history behind `AGENTS.md`: what was built, why, what broke 
 date. Read the entries for the files you touch before changing them. Add a dated entry here when a change teaches
 something; put only a rule that holds every time in `AGENTS.md`.
 
+- A worktree's first build (2026-12-05, faster-builds): each worktree has its own `target/`, so its first `cargo
+  build` compiled everything, 7.5 minutes on this Mac, and the folders add up to hundreds of GB. Worktrees under
+  `~/Code/.worktrees` now compile through sccache (`.cargo/config.toml` and `rustc-wrapper.sh` in that folder, on the
+  owner's Mac, not in the repository; the main checkout is left as it was). Three things each cost a full run to
+  find. sccache keys a crate by the folder it is compiled in, so a second worktree missed 197 crates, the vendored
+  ones and all above them: `SCCACHE_BASEDIRS` set to the worktree's root takes it out of the key. The root must be
+  found from `OUT_DIR` as well as `CARGO_MANIFEST_DIR`: a registry crate lives in `~/.cargo`, and only its build
+  script's output names the worktree, which made 170 more miss between two worktrees while each rebuilt itself fully
+  from cache. And path crates build incrementally, which sccache refuses unless `SCCACHE_ALLOW_INCREMENTAL=cache`.
+  Measured, debug profile, `cargo clean` first: 7 min 31 s with nothing cached, 2 to 4 minutes in another worktree
+  with 666 of 685 crates taken from the cache. What is left is what sccache never caches (the 154 build scripts,
+  proc-macros and the binary) and the few crates that bake their own folder in. Read `sccache --show-stats` for the
+  hits; `SCCACHE_LOG=debug SCCACHE_ERROR_LOG=<file>` on the server prints each crate's key, and comparing two
+  worktrees' keys is how the misses were found.
 - The launch sweep (2026-11-28): fourteen read-only agents listed 91 bugs a stranger would hit, and eight more fixed
   them by part, each on a branch merged here. What was wrong, what changed where and how each was tried is in
   `sweep-notes/<part>.md` (kernel, window, field, chat, settings, words, parts, updaters): read the one for the files

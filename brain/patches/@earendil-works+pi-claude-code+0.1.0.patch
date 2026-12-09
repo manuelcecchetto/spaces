@@ -1,5 +1,5 @@
 diff --git a/node_modules/@earendil-works/pi-claude-code/src/claude-cli.ts b/node_modules/@earendil-works/pi-claude-code/src/claude-cli.ts
-index b883a3f..d22b89b 100644
+index b883a3f..c63e9cd 100644
 --- a/node_modules/@earendil-works/pi-claude-code/src/claude-cli.ts
 +++ b/node_modules/@earendil-works/pi-claude-code/src/claude-cli.ts
 @@ -885,10 +885,37 @@ export function rewriteInitialRequest(
@@ -40,6 +40,82 @@ index b883a3f..d22b89b 100644
  const CLAUDE_PROCESS_MAX_AGE_MS = 5 * 60 * 1_000;
  const MAX_CACHED_CLAUDE_PROCESSES = 2;
  
+@@ -1289,6 +1316,47 @@ interface AcquiredProcess {
+ }
+ 
+ const processCache = new Map<string, ClaudeProcess>();
++/**
++ * Spare processes started ahead of need, by launch fingerprint. A reply that calls tools cannot continue its process
++ * (see `commit`), so the next request of the conversation would spawn Claude Code again (~0.3–0.6 s before the request
++ * leaves). Spawning a spare while the tools run hides that: the next request replays the history into it.
++ */
++const spares = new Map<string, Promise<ClaudeProcess | undefined>>();
++const MAX_SPARES = 2;
++
++function startSpare(input: RunClaudeInput, plan: ClaudeLaunchPlan): void {
++  if (spares.has(plan.fingerprint) || spares.size >= MAX_SPARES) return;
++  const { signal: _signal, onEvent: _onEvent, ...rest } = input;
++  const spare = ClaudeProcess.create(rest as RunClaudeInput, plan).then(
++    (worker) => {
++      worker.armExpiryTimer(() => {
++        void spares.get(plan.fingerprint)?.then((one) => {
++          if (one !== worker) return;
++          spares.delete(plan.fingerprint);
++          void worker.close();
++        });
++      });
++      return worker;
++    },
++    () => {
++      spares.delete(plan.fingerprint);
++      return undefined;
++    },
++  );
++  spares.set(plan.fingerprint, spare);
++}
++
++async function takeSpare(plan: ClaudeLaunchPlan): Promise<ClaudeProcess | undefined> {
++  const spare = spares.get(plan.fingerprint);
++  if (!spare) return undefined;
++  spares.delete(plan.fingerprint);
++  const worker = await spare;
++  if (!worker) return undefined;
++  worker.clearExpiryTimer();
++  if (worker.isAlive() && !worker.isExpired()) return worker;
++  await worker.close();
++  return undefined;
++}
+ let managerTail: Promise<void> = Promise.resolve();
+ 
+ async function withManagerLock<T>(operation: () => Promise<T> | T): Promise<T> {
+@@ -1356,7 +1424,7 @@ async function acquireProcess(input: RunClaudeInput, plan: ClaudeLaunchPlan): Pr
+       }
+     }
+ 
+-    const worker = await ClaudeProcess.create(input, plan);
++    const worker = (await takeSpare(plan)) ?? (await ClaudeProcess.create(input, plan));
+     worker.busy = true;
+     const retained = retain && processCache.size < MAX_CACHED_CLAUDE_PROCESSES;
+     if (retained) processCache.set(sessionId!, worker);
+@@ -1374,6 +1442,9 @@ export async function closeClaudeProcesses(sessionId?: string): Promise<void> {
+     }
+     const all = [...processCache.values()];
+     processCache.clear();
++    const waiting = [...spares.values()];
++    spares.clear();
++    for (const spare of waiting) void spare.then((worker) => worker?.close());
+     return all;
+   });
+   await Promise.allSettled(workers.map((worker) => worker.close()));
+@@ -1407,6 +1478,8 @@ export async function runClaudeRequest(input: RunClaudeInput): Promise<RunClaude
+       });
+     } else {
+       await discardProcess(acquired);
++      // The reply called tools: start the process for the request that will carry their results.
++      if (output.message.content.some((block) => block.type === "tool_use")) startSpare(input, plan);
+     }
+     return output;
+   } catch (error) {
 diff --git a/node_modules/@earendil-works/pi-claude-code/src/provider.ts b/node_modules/@earendil-works/pi-claude-code/src/provider.ts
 index e15020d..fc2b13c 100644
 --- a/node_modules/@earendil-works/pi-claude-code/src/provider.ts

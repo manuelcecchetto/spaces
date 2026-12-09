@@ -222,4 +222,21 @@ something; put only a rule that holds every time in `AGENTS.md`.
   held by `src/list_scroll_test.rs` (a short row among tall ones, and a whole transcript scrolled up and down by steps
   and flings while re-measured, each frame moving by the finger). The synthetic model's rows are too even to show it in
   a scratch window: test scrolling with rows of very different heights.
+- Scrolling jumped at the edge of a turn of long thinking (2026-12-05, chat-scroll-jump; a screen recording on
+  Windows, a local model thinking in blocks of 10 to 20 KB): scrolling up out of the working turn landed deep in the
+  turn before, and scrolling down into it snapped to its end and followed it. Not Windows: any text over 4 KB was
+  parsed in the background the first time its view was made, so a row coming back into sight was measured without it
+  and grew a frame later. Fixed in the text view (`vendor/gpui-base/PATCH.md`, the first text is parsed at once).
+  Reproduced in a scratch window with `SPACES_DEV_THINK=100 SPACES_DEV_MODEL_SPEED=60`: a finished "synthetic 3 500"
+  with its work open, then "synthetic 2 500" running; `dev.input` scrolls of 2,500 points down through the finished
+  turn jumped from its paragraph 90 to the live turn's 44 (the tail) before, and pass its end, the next message and
+  paragraph 0 after; with the fix reversed (main's build) it jumps again. The list itself still follows the tail when
+  a row at its end is measured too short for a frame: anything else that gets its height late (a picture, MathJax)
+  can still do it.
 
+
+- 2026-12-05, a press on the phone's prompt field also pressed what was behind it. On a phone the field floats over
+  the transcript (`floating` in `seed/chat.js`), and its holder was not `solid`, so GPUI handed a tap on the field to
+  the transcript too: a photo scrolled under it opened. The holder of the field (composer, question or run bar) is
+  now `solid` while floating. Checked with check-views only: a Mac scratch window never floats the field, so the
+  proof is a phone.

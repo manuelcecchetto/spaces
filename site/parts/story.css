@@ -25,6 +25,8 @@ code { font: 500 .88em ui-monospace, "SF Mono", Menlo, monospace; color: #ffffff
     linear-gradient(var(--hair), var(--hair)) calc(var(--pad) + (100% - 2 * var(--pad)) * 2 / 3) 0 / 1px 100% no-repeat,
     linear-gradient(var(--hair), var(--hair)) calc(100% - var(--pad)) 0 / 1px 100% no-repeat; }
 .st > header, .st > main, .st > footer { position: relative; z-index: 1; }
+/* The header's menu opens over the page under it. */
+.st > header { z-index: 2; }
 .st-defs { position: absolute; }
 .st-line { position: absolute; left: 0; top: 0; z-index: 0; pointer-events: none; overflow: visible; }
 .st-line path { fill: none; stroke: #fff; stroke-linecap: round; stroke-linejoin: round; }

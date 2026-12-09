@@ -313,3 +313,16 @@ and a host image source.
 `root.rs` `read_only_selection_menu`: the window's read-only selection opens the platform's edit menu (`editable:
 false`) and its magnifier while a handle is dragged, handling Copy and Select All; the root re-renders on touch
 selection changes. `edit_menu.rs` marks a field's menu `editable: true`. Drop with the gpui-ios patch of the same date.
+
+
+## A page from the host (2026-12-05)
+
+`src/page_scheme.rs`: a host names a URL scheme and a handler (`page_scheme::serve`) before the first page is made;
+`Page::new` in `src/components/shell/media/webview.rs` gives every page that scheme
+(`with_asynchronous_custom_protocol`), and `may_load`, `require_url` and the message check let such an address
+through beside granted `http` and `https` ones. The handler is called on the window's thread and answers from any
+thread; the page is told on the window's thread, where the web view's task lives, and a request dropped unanswered
+gets 502. Spaces shows another computer's pages this way (`src/pages_proxy.rs`): a page loaded from a server on the
+device's own 127.0.0.1 was white on an iPhone once iOS had suspended the app, since the listener did not survive it.
+Only tried on macOS's and iOS's WKWebView; WebView2 and WebKitGTK rewrite or restrict custom schemes, and Spaces
+does not use the scheme there. Drop it when gpui-shell lets a host answer a page's requests.

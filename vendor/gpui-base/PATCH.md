@@ -1,6 +1,6 @@
 # gpui-base 0.9.1, patched
 
-A copy of gpui-base 0.9.1 from crates.io, used through `[patch.crates-io]` in the root `Cargo.toml`. Six changes.
+A copy of gpui-base 0.9.1 from crates.io, used through `[patch.crates-io]` in the root `Cargo.toml`.
 
 ## The text field reports its length
 
@@ -89,3 +89,16 @@ to the next, the next one's enter can arrive before the last one's leave. The en
 (the grace period), and the late leave then hid it, so along a row of icon buttons no label showed at all. A leave
 now goes through `TooltipOverlay::request_hide_from(trigger_bounds)`, which hides only when the tooltip shown (or
 waiting to show) is that trigger's. Drop it if upstream keys hides by trigger.
+
+## A view's first text is parsed at once (2026-12-05)
+
+`increment_update` in `src/text/state.rs` parsed a full text at once only up to 4 KB (`MAX_SYNC_FULL_REPLACE_BYTES`);
+longer text went to the background parser, and until that answered the view had no blocks and no height. A view's
+state lives only while it is drawn, so a row of a virtual list that scrolled out and back made a new one: a turn of the
+conversation with one long block of thinking (a local model writes 10 to 20 KB at a time) was measured a few hundred
+points tall, then grew by thousands a frame later. Scrolling down into such a turn, the list took the short row for
+its end and followed the tail; scrolling up out of one landed thousands of points away. The first text of a state
+(`revision == 1`) is now parsed at once up to 256 KB (`MAX_SYNC_FIRST_PARSE_BYTES`); a replacement keeps the 4 KB
+limit, since the old document stands in for it. Tests `the_first_text_of_a_view_is_parsed_at_once` and the changed
+`large_markdown_and_html_full_replacements_wait_for_background_executor` run only from a checkout of gpui-base.
+Report it upstream; remove it when a `TextView` keeps a height while its first parse runs.

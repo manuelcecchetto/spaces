@@ -160,6 +160,8 @@ struct Page {
     /// What the native page was last told, so a render only reaches it on a change.
     applied: Rc<Cell<Option<PageTheme>>>,
     _events: Rc<Task<()>>,
+    /// Spaces: answers the page's requests for the host's own schemes (`page_scheme.rs`).
+    _answers: Rc<Task<()>>,
 }
 
 impl Page {
@@ -207,7 +209,7 @@ impl Page {
                     // The URI is the sending document's, so a page reached
                     // past the navigation check still cannot answer.
                     let sender = request.uri().to_string();
-                    if !capabilities.may_get(&sender) {
+                    if !capabilities.may_get(&sender) && !gpui_shell::page_scheme::serves(&sender) {
                         tracing::warn!(
                             "dropped a WebView message from `{sender}`; it is not granted"
                         );
@@ -224,9 +226,56 @@ impl Page {
                     send(PageEvent::Message(message));
                 }
             });
+        // Spaces: the host's own schemes. The handler answers from any thread; the page is told on this one, where
+        // the native task lives.
+        let (answer, answers) = async_channel::unbounded::<(
+            async_channel::Receiver<gpui_shell::page_scheme::Response>,
+            wry::RequestAsyncResponder,
+        )>();
+        let mut builder = builder;
+        for (scheme, handler) in gpui_shell::page_scheme::schemes() {
+            let answer = answer.clone();
+            builder = builder.with_asynchronous_custom_protocol(scheme, move |_, request, responder| {
+                let (parts, body) = request.into_parts();
+                let asked = gpui_shell::page_scheme::Request {
+                    method: parts.method.as_str().to_owned(),
+                    url: parts.uri.to_string(),
+                    headers: parts
+                        .headers
+                        .iter()
+                        .filter_map(|(name, value)| Some((name.as_str().to_ascii_lowercase(), value.to_str().ok()?.to_owned())))
+                        .collect(),
+                    body,
+                };
+                let (reply, replied) = async_channel::bounded(1);
+                if answer.try_send((replied, responder)).is_ok() {
+                    handler(asked, Box::new(move |response| drop(reply.try_send(response))));
+                }
+            });
+        }
+        drop(answer);
         #[cfg(debug_assertions)]
         let builder = builder.with_devtools(true);
         let view = WebView::build(builder, window, cx)?;
+        let answers = window.spawn(cx, async move |cx| {
+            while let Ok((replied, responder)) = answers.recv().await {
+                cx.spawn(async move |_| {
+                    let response = replied.recv().await.unwrap_or(gpui_shell::page_scheme::Response {
+                        status: 502,
+                        headers: Vec::new(),
+                        body: Vec::new(),
+                    });
+                    let mut built = wry::http::Response::builder().status(response.status);
+                    for (name, value) in &response.headers {
+                        built = built.header(name.as_str(), value.as_str());
+                    }
+                    if let Ok(built) = built.body(response.body) {
+                        responder.respond(built);
+                    }
+                })
+                .detach();
+            }
+        });
         let view = cx.new(|_| view);
 
         let listeners = Rc::new(RefCell::new(Listeners::default()));
@@ -262,6 +311,7 @@ impl Page {
             theme: Rc::default(),
             applied: Rc::default(),
             _events: Rc::new(events),
+            _answers: Rc::new(answers),
         };
         this.apply_theme(cx)?;
         Ok(this)
@@ -285,7 +335,8 @@ impl Page {
 /// while they set up, and it carries nothing from outside the page. Any other
 /// document needs the grant `fetch` would need to `GET` it.
 fn may_load(capabilities: &Capabilities, url: &str) -> bool {
-    url.starts_with("about:") || capabilities.may_get(url)
+    // Spaces: an address the host answers itself reaches nothing but the host (`page_scheme.rs`).
+    url.starts_with("about:") || gpui_shell::page_scheme::serves(url) || capabilities.may_get(url)
 }
 
 fn is_web_url(url: &str) -> bool {
@@ -309,7 +360,7 @@ fn creation_error(error: &anyhow::Error) -> String {
 
 fn require_url(capabilities: &Capabilities, url: &str, context: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
-        url.starts_with("about:") || is_web_url(url),
+        url.starts_with("about:") || is_web_url(url) || gpui_shell::page_scheme::serves(url),
         "{context} expects an http or https URL, got `{url}`"
     );
     anyhow::ensure!(

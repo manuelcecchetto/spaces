@@ -97,6 +97,8 @@ mod script_callback;
 pub(crate) mod scroll;
 /// Spaces: scroll positions and fields carried over to a copy of the app loaded anew (`keep.rs`).
 pub mod keep;
+/// Spaces: URL schemes the host answers itself for pages in a `WebView` (`page_scheme.rs`).
+pub mod page_scheme;
 pub mod snapshot;
 pub(crate) mod spec;
 pub(crate) mod storage;
