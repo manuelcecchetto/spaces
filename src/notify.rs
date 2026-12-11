@@ -87,10 +87,8 @@ fn run(side: Arc<crate::sides::Side>, device: bool, window: &mut Window, cx: &mu
     let first = !STARTED.swap(true, std::sync::atomic::Ordering::Relaxed);
     let posting = bundled() && (!here || STATUS.set(status.clone()).is_ok() || STATUS.get().is_some());
     if posting {
-        if first {
-            // SAFETY: the main thread, once.
-            unsafe { set_up() };
-        }
+        // SAFETY: the main thread; once, here or earlier from `early`.
+        unsafe { set_up() };
         if here {
             check();
         }
@@ -115,9 +113,25 @@ fn run(side: Arc<crate::sides::Side>, device: bool, window: &mut Window, cx: &mu
         .spawn(cx, async move |cx| {
             while let Ok((space, chat, action, reply, tag, from)) = CLICKED.1.recv().await {
                 // The Spaces that sent it; one forgotten since is nobody's.
-                let (from, device) = from.split_once('/').map_or((from.as_str(), None), |(s,d)| (s, Some(d)));
-                let Some(side) = crate::sides::get(from) else { continue };
-                if !side.here && (device.is_none() || device != side.device.as_deref()) { continue; }
+                // A push opened by the phone's extension names no side: it is of the paired Mac (one is all a phone has).
+                // It may have started the app, before the window's scripts listen: its space goes as a link, which
+                // waits for the window to be ready (`links.rs`).
+                let side = if from.is_empty() {
+                    let Some(side) = crate::sides::all().into_iter().find(|side| !side.here) else { continue };
+                    if action.is_empty() || action == DEFAULT_ACTION {
+                        let valid = !space.is_empty() && space.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '/');
+                        if valid {
+                            crate::links::receive(format!("spaces://space/{space}"), "system");
+                        }
+                        continue;
+                    }
+                    side
+                } else {
+                    let (from, device) = from.split_once('/').map_or((from.as_str(), None), |(s,d)| (s, Some(d)));
+                    let Some(side) = crate::sides::get(from) else { continue };
+                    if !side.here && (device.is_none() || device != side.device.as_deref()) { continue; }
+                    side
+                };
                 // A button or a reply of the notification: told to this window's views (`notification` on the bus)
                 // and to the brain (`notifications/answered`), for an addition to act on. Nothing opens by itself.
                 if !action.is_empty() && action != DEFAULT_ACTION {
@@ -220,12 +234,26 @@ unsafe fn string(object: *mut Object) -> String {
 
 /// The notification center's delegate, which shows notifications while the app is in front and hears their clicks.
 unsafe fn set_up() {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let class = delegate_class();
     unsafe {
         let center: *mut Object = msg_send![class!(UNUserNotificationCenter), currentNotificationCenter];
         let delegate: *mut Object = msg_send![class, new];
         // The center does not retain its delegate; this one lives as long as the app.
         let _: () = msg_send![center, setDelegate: delegate];
+    }
+}
+
+/// The center's delegate set at start, before any window: a press on a push that launched the app is handed to it
+/// then, so it must be there early (`push.rs`).
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn early() {
+    if bundled() {
+        // SAFETY: the main thread, at start.
+        unsafe { set_up() };
     }
 }
 

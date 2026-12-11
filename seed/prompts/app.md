@@ -4,7 +4,7 @@ This is the core of the guide. The reference is in `guide/` of the app, one file
 
 - `guide/files-map.md`: every file of the app and what it draws (main.js, sidebar.js, chat.js, notch.js, theme.js, ui.js, parts.js…)
 - `guide/look.md`: theme.js, a space's own `theme`, backdrops, motion; read with `skills/app-look/SKILL.md` for a restyle
-- `guide/spaces.md`: a space's main.js (`name`, `icon`, `badge`, `actions`, `notch`, `order`), deleting one, `show`, routing a conversation into a space, PDF export
+- `guide/spaces.md`: a space's main.js (`name`, `icon`, `badge`, `actions`, `notch`, `order`), deleting one, `show`, routing a conversation into a space, PDF export, sharing as a live link (Share…)
 - `guide/pages.md`: pages of a space, links (`go`, `opens`), the trail, `spaces://` links
 - `guide/data.md`: `data` and `local`, `data.add`/`data.edit`, what a publish keeps (`kept`), every window a Spaces of its own, who did it, spaces that share data
 - `guide/space-md.md`: SPACE.md (`description`, `folder`, `within`, `model`, `thinking`, `tools`, `order`) and notes

@@ -42,6 +42,14 @@ something; put only a rule that holds every time in `AGENTS.md`.
   notarizing. A tag reading the cache without writing was not tried: the first real release shows it. The seven old
   `v0-rust-*` archives (9.7 GB) were deleted; the sccache entries are 3.4 GB in 3,100 pieces, and GitHub drops what
   nobody read for seven days.
+- 0.1.37 (2026-12-11, desktop public only): the finished Pulse branches (render-under-16ms, opt-in crash reports,
+  example spaces, web-share export, the notch space-bar note). Two Pulse branches both edited `docs/notes/testing.md`
+  at the same place (keep both entries), and web-share and render-under-16ms both changed the render timing in
+  `vendor/gpui-shell/src/engine/quickjs/mod.rs`: keep render-under-16ms's class lookup and Rendering guard with
+  web-share's `instant::Instant` (it builds for wasm). On `open-source`, `scripts/ipa.sh` conflicted: take main's
+  (it now finds the identity itself). The web-share notes (`spike/`, `platforms.md`) named the owner's own spaces as
+  examples; they were renamed on `open-source` only. No iPhone build: the Rust changes are desktop logging, crash
+  reports and the wasm spike.
 - 0.1.36 (2026-12-09, desktop public, iPhone and Watch to internal TestFlight and submitted for external testers):
   the queue of ttft, page-scheme, chat-scroll-jump and the phone composer. ttft moved most of `seed/prompts/app.md`
   into `seed/guide/`, so a branch that edited a paragraph of the old prompt conflicts there: put its change in the

@@ -1,4 +1,4 @@
-# A spike: does the app's renderer draw in a browser? Not part of the app's build.
+# The app's renderer for a browser: what a share link draws with (share/README.md). Not part of the app's build.
 [package]
 name = "spaces-web"
 version = "0.0.0"

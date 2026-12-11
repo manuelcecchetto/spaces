@@ -1,7 +1,7 @@
 """Exports one published space as a read-only web page anyone can open: share.py <space> [--page P --id ID --title T]
        [--out DIR] [--home HOME]
 
-What it writes to DIR (default spike/out/<space>) is static: serve it with any file server. It holds
+What it writes to DIR (default share/out/<space>) is static: serve it with any file server. It holds
   - the browser build of the app's renderer (`web/dist/spaces_web*`, made once by build.sh and the same for every space);
   - share.json: the scripts the space needs (its folder, and every file they import, followed from the entry), the
     Lucide icons they name, the space's data as it is now, and the little the brain says that they read;

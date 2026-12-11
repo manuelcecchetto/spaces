@@ -4,7 +4,8 @@
 #
 # Needs: the iOS release binary (cargo build --release --target aarch64-apple-ios --bin spaces, with the private
 # toolchain AGENTS.md names), Xcode, and in ~/.spaces-signing (SPACES_SIGNING): appstore.mobileprovision, asc.json and
-# its AuthKey_<id>.p8 (App Store Connect API key), keychain-password for SPACES_SIGN_KEYCHAIN.
+# its AuthKey_<id>.p8 (App Store Connect API key), keychain-password for SPACES_SIGN_KEYCHAIN, and
+# notify-appstore.mobileprovision (the notification extension, app.usespaces.phone.notify).
 # The version is Cargo.toml's; the build number is the time (BUILD=<n> to choose one), since every upload needs a
 # higher one. Usage: sh scripts/ipa.sh
 set -e
@@ -58,10 +59,21 @@ $P -c "Add :CFBundleSupportedPlatforms:0 string iPhoneOS" -c "Add :UIDeviceFamil
 plutil -convert binary1 "$I"
 plutil -lint "$I" >/dev/null
 
-# Signed with the profile's own entitlements (beta-reports-active lets TestFlight take it).
+# Signed with the profile's own entitlements (beta-reports-active lets TestFlight take it), the keychain groups
+# narrowed to the app's own and the one it shares with its notification extension (the push sealing key, src/push.rs).
+SHARED=SZZ5WBV4PY.app.usespaces.shared
 security cms -D -i "$APP/embedded.mobileprovision" > "$WORK/profile.plist"
 $P -x -c "Print :Entitlements" "$WORK/profile.plist" > "$WORK/entitlements.plist"
+$P -c "Delete :keychain-access-groups" -c "Add :keychain-access-groups array" -c "Add :keychain-access-groups:0 string SZZ5WBV4PY.app.usespaces.phone" \
+  -c "Add :keychain-access-groups:1 string $SHARED" "$WORK/entitlements.plist"
 security unlock-keychain -p "$(cat "$SIGNING/keychain-password")" "$KEYCHAIN"
+# The notification extension (ios/notify), which opens pushes sealed by the Mac, with its own App Store profile.
+NX=$(VERSION=$VERSION BUILD=$BUILD "$ROOT/ios/notify/build.sh" "$APP")
+cp "$SIGNING/notify-appstore.mobileprovision" "$NX/embedded.mobileprovision"
+security cms -D -i "$NX/embedded.mobileprovision" > "$WORK/notify-profile.plist"
+$P -x -c "Print :Entitlements" "$WORK/notify-profile.plist" > "$WORK/notify-entitlements.plist"
+$P -c "Delete :keychain-access-groups" -c "Add :keychain-access-groups array" -c "Add :keychain-access-groups:0 string $SHARED" "$WORK/notify-entitlements.plist"
+codesign --force --timestamp --keychain "$KEYCHAIN" --sign "$IDENTITY" --entitlements "$WORK/notify-entitlements.plist" "$NX"
 codesign --force --timestamp --keychain "$KEYCHAIN" --sign "$IDENTITY" --entitlements "$WORK/entitlements.plist" "$APP"
 codesign --verify --strict --deep "$APP"
 

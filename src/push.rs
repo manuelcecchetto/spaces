@@ -1,0 +1,144 @@
+//! Pushes for this iPhone while its app is closed: the phone side of the Spaces push gateway (`push/` and
+//! `seed/brain/push.mjs`).
+//!
+//! At each start the app asks iOS for its APNs device token. With it, and with a sealing key it makes once and keeps in
+//! the keychain group it shares with its notification extension (`ios/notify/`), it calls `push.register { token,
+//! sandbox, key }` on each paired Mac. That Mac registers the token at the gateway and from then on seals every
+//! notification aimed at this phone with the key, while the phone is not connected. Apple wakes the extension, which
+//! opens the sealed words and shows them; Apple and the gateway carry only "Spaces · Something new" and bytes.
+//!
+//! The token arrives through the app delegate (`application:didRegisterForRemoteNotificationsWithDeviceToken:`), which
+//! gpui-ios's delegate class does not have: it is added to that class at run time, before the request.
+
+#[cfg(target_os = "ios")]
+pub use ios::start;
+
+#[cfg(not(target_os = "ios"))]
+#[allow(dead_code)]
+pub fn start() {}
+
+/// The keychain group the app and its extension share, and the item the key is kept under. The extension reads the
+/// same (`ios/notify/main.m`).
+pub const GROUP: &str = "SZZ5WBV4PY.app.usespaces.shared";
+pub const SERVICE: &str = "app.usespaces.push";
+pub const ACCOUNT: &str = "seal";
+
+#[cfg(target_os = "ios")]
+mod ios {
+    use std::ffi::c_void;
+    use std::sync::OnceLock;
+
+    use base64::Engine as _;
+    use objc::{
+        class, msg_send,
+        runtime::{Class, Object, Sel},
+        sel, sel_impl,
+    };
+    use security_framework::passwords::{PasswordOptions, generic_password, set_generic_password_options};
+    use serde_json::json;
+
+    /// The token, as hex, once iOS gave it.
+    static TOKEN: OnceLock<String> = OnceLock::new();
+
+    #[link(name = "UIKit", kind = "framework")]
+    unsafe extern "C" {}
+
+    unsafe extern "C" {
+        fn class_addMethod(class: *const Class, name: Sel, imp: *const c_void, types: *const std::ffi::c_char) -> bool;
+    }
+
+    /// Adds the token's callbacks to the app delegate and asks iOS for a token. Call once the app runs.
+    pub fn start() {
+        crate::notify::early();
+        let Some(delegate) = Class::get("GPUIIosAppDelegate") else {
+            tracing::warn!("push: no app delegate class");
+            return;
+        };
+        // SAFETY: the signatures are those of UIApplicationDelegate: (self, _cmd, UIApplication*, NSData* | NSError*).
+        unsafe {
+            class_addMethod(
+                delegate,
+                sel!(application:didRegisterForRemoteNotificationsWithDeviceToken:),
+                registered as extern "C" fn(&Object, Sel, *mut Object, *mut Object) as *const c_void,
+                c"v@:@@".as_ptr(),
+            );
+            class_addMethod(
+                delegate,
+                sel!(application:didFailToRegisterForRemoteNotificationsWithError:),
+                failed as extern "C" fn(&Object, Sel, *mut Object, *mut Object) as *const c_void,
+                c"v@:@@".as_ptr(),
+            );
+            let app: *mut Object = msg_send![class!(UIApplication), sharedApplication];
+            let _: () = msg_send![app, registerForRemoteNotifications];
+        }
+    }
+
+    extern "C" fn registered(_: &Object, _: Sel, _app: *mut Object, token: *mut Object) {
+        // SAFETY: an NSData the system hands for this call.
+        let bytes = unsafe {
+            let length: usize = msg_send![token, length];
+            let data: *const u8 = msg_send![token, bytes];
+            if data.is_null() { Vec::new() } else { std::slice::from_raw_parts(data, length).to_vec() }
+        };
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        tracing::info!("push: a token from Apple ({} bytes)", bytes.len());
+        if TOKEN.set(hex).is_ok() {
+            std::thread::spawn(register_everywhere);
+        }
+    }
+
+    extern "C" fn failed(_: &Object, _: Sel, _app: *mut Object, error: *mut Object) {
+        // SAFETY: an NSError the system hands for this call.
+        let text = unsafe {
+            let description: *mut Object = msg_send![error, localizedDescription];
+            let utf8: *const std::ffi::c_char = msg_send![description, UTF8String];
+            if utf8.is_null() { String::new() } else { std::ffi::CStr::from_ptr(utf8).to_string_lossy().into_owned() }
+        };
+        tracing::warn!("push: no token from Apple: {text}");
+    }
+
+    /// The sealing key, made once and kept where the extension reads it.
+    fn key() -> Option<String> {
+        let options = || {
+            let mut options = PasswordOptions::new_generic_password(super::SERVICE, super::ACCOUNT);
+            options.set_access_group(super::GROUP);
+            options
+        };
+        if let Ok(bytes) = generic_password(options()) {
+            if bytes.len() == 32 {
+                return Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes));
+            }
+        }
+        let mut bytes = [0u8; 32];
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes).ok()?;
+        if let Err(error) = set_generic_password_options(&bytes, options()) {
+            tracing::warn!("push: could not keep the key: {error}");
+            return None;
+        }
+        Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+    }
+
+    /// Tells each paired Mac where to push, now and after each new pairing comes up (a few tries while it connects).
+    fn register_everywhere() {
+        let (Some(token), Some(key)) = (TOKEN.get().cloned(), key()) else { return };
+        // A debug build is signed for development: Apple's sandbox gives and takes its tokens.
+        let sandbox = cfg!(debug_assertions);
+        for attempt in 0..20 {
+            let mut left = 0;
+            for side in crate::sides::all().into_iter().filter(|side| !side.here) {
+                match pollster::block_on(side.brain.call("push.register", json!({ "token": token, "sandbox": sandbox, "key": key }))) {
+                    Ok(_) => tracing::info!("push: registered with {}", side.id),
+                    Err(error) => {
+                        left += 1;
+                        tracing::warn!("push: {} did not take the token: {error}", side.id);
+                    }
+                }
+            }
+            if left == 0 && attempt > 0 {
+                return;
+            }
+            // Once more a little later even when all took it: a pairing still connecting at start is not listed yet.
+            std::thread::sleep(std::time::Duration::from_secs(15));
+        }
+    }
+}

@@ -9495,7 +9495,7 @@ dependencies = [
 
 [[package]]
 name = "spaces"
-version = "0.1.37"
+version = "0.1.38"
 dependencies = [
  "alhazen-core",
  "anyhow",
@@ -9525,6 +9525,7 @@ dependencies = [
  "resvg 0.46.0",
  "ring",
  "rust-embed",
+ "security-framework",
  "serde",
  "serde_json",
  "tracing",

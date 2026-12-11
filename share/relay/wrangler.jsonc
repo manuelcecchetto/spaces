@@ -1,0 +1,29 @@
+// The share relay. Spaces runs one for everyone at share.usespaces.app (`npx wrangler deploy --env usespaces`: open, on
+// that domain); anyone may deploy a private one of their own (`npx wrangler deploy`, then `npx wrangler secret put
+// OWNER_TOKEN`) and set its address and token in Settings. Every shared link is a room inside it (a Durable Object). It serves the
+// page and the renderer too, so a link is one address. It holds only what it cannot read: everything a room keeps
+// is encrypted with a key that is in the link alone. See README.md.
+{
+  "name": "spaces-share",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/s/*", "/r/*", "/health"]
+  },
+  "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }, { "name": "LIMITS", "class_name": "Limit" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }, { "tag": "v2", "new_sqlite_classes": ["Limit"] }],
+  "observability": { "enabled": true },
+  // The relay Spaces runs: anyone may make links, each owned by its own key; at share.usespaces.app.
+  "env": {
+    "usespaces": {
+      "name": "spaces-share",
+      "vars": { "OPEN": "1" },
+      // Links made at the workers.dev address before keep working.
+      "workers_dev": true,
+      "routes": [{ "pattern": "share.usespaces.app", "custom_domain": true }],
+      "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }, { "name": "LIMITS", "class_name": "Limit" }] }
+    }
+  }
+}

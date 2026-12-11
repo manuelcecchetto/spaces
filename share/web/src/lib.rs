@@ -112,8 +112,46 @@ async fn watch(topic: String, seen: u64) -> Value {
     }
 }
 
-/// The brain a shared space talks to: it answers `watch` from the packed data, and again whenever `push` changes a
-/// topic. Nothing else is answered: a share has no agent, commands or files. The relay takes this place.
+/// Calls the page answers (`window.spacesCall(n, method, params)`), each waiting for `answer(n, value)`. A JS
+/// promise cannot cross into a host function's future (it is not `Send`), so the answer comes back on a channel.
+#[derive(Default)]
+struct Calls {
+    n: u64,
+    waiting: HashMap<u64, async_channel::Sender<Value>>,
+}
+
+static CALLS: Mutex<Option<Calls>> = Mutex::new(None);
+
+/// The page answered call `n` with `value` (JSON).
+#[wasm_bindgen]
+pub fn answer(n: f64, value: &str) {
+    let value = serde_json::from_str(value).unwrap_or(Value::Null);
+    let waiter = CALLS.lock().unwrap().as_mut().and_then(|calls| calls.waiting.remove(&(n as u64)));
+    if let Some(waiter) = waiter {
+        drop(waiter.try_send(value));
+    }
+}
+
+/// Hands a call to the page's script; null when the page has no `spacesCall`.
+async fn page_call(method: &str, params: &Value) -> Value {
+    let global = js_sys::global();
+    let Some(callback) = js_sys::Reflect::get(&global, &"spacesCall".into()).ok().and_then(|it| it.dyn_into::<js_sys::Function>().ok()) else {
+        return Value::Null;
+    };
+    let (n, woken) = {
+        let mut calls = CALLS.lock().unwrap();
+        let calls = calls.get_or_insert_with(Calls::default);
+        calls.n += 1;
+        let (waiter, woken) = async_channel::bounded(1);
+        calls.waiting.insert(calls.n, waiter);
+        (calls.n, woken)
+    };
+    drop(callback.call3(&global, &JsValue::from_f64(n as f64), &method.into(), &params.to_string().into()));
+    woken.recv().await.unwrap_or(Value::Null)
+}
+
+/// The brain a shared space talks to: it answers `watch` from the share's data, again whenever `push` changes a
+/// topic, and hands everything else (writes, who is here) to the page's script, which talks to the relay.
 fn brain(share: Value) -> HostModule {
     HostModule::new("brain").async_function("call", move |arguments| {
         let method = arguments.string(0)?.to_owned();
@@ -135,8 +173,7 @@ fn brain(share: Value) -> HostModule {
                     mark(params["what"].as_str().unwrap_or("drawn"));
                     Value::Null
                 }
-                "remote.me" => serde_json::json!({ "id": "share", "name": "Shared link" }),
-                _ => Value::Null,
+                _ => page_call(&method, &params).await,
             }))
         })
     })

@@ -1,0 +1,14 @@
+// The push gateway: ONE for everyone, run by Spaces (not by each person), because only it may hold the iPhone app's
+// APNs key. A phone registers its APNs device token once and gets a handle; a Mac sends a notification sealed with a
+// key only the phone has, by handle. The gateway sees a handle, a token and bytes it cannot read. See README.md.
+{
+  "name": "spaces-push",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "kv_namespaces": [{ "binding": "HANDLES", "id": "2f3aaceefdc741abb612e1dd1618fedd" }],
+  "durable_objects": { "bindings": [{ "name": "LIMITS", "class_name": "Limit" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Limit"] }],
+  "vars": { "APNS_URL": "https://api.push.apple.com", "APNS_TOPIC": "app.usespaces.phone" },
+  "observability": { "enabled": true },
+  "routes": [{ "pattern": "push.usespaces.app", "custom_domain": true }]
+}

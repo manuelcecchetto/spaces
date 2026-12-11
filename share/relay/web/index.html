@@ -1,0 +1,71 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>Spaces</title>
+<style>
+  :root { --bg: #141414; --fg: #f2f2f2; --muted: #9a9a9a; --panel: rgba(30, 30, 30, .92); --edge: rgba(255, 255, 255, .1); --accent: #5b8cff; color-scheme: dark; }
+  @media (prefers-color-scheme: light) { :root { --bg: #fff; --fg: #1a1a1a; --muted: #6b6b6b; --panel: rgba(255, 255, 255, .94); --edge: rgba(0, 0, 0, .1); color-scheme: light; } }
+  html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; font: 13px/1.3 -apple-system, "Inter", system-ui, sans-serif; color: var(--fg); }
+  /* A strip at the bottom is the bar's own: the space (the canvas, sized by the body) ends above it, so the bar never
+     covers its last rows. The bar is 46px tall and sits 12px up, above the phone's home indicator. */
+  body { box-sizing: border-box; padding-bottom: calc(70px + env(safe-area-inset-bottom)); }
+  body.bare { padding-bottom: 0; }
+  /* A space that is a web page of its own: the page in a frame, the whole window above the bar's strip. */
+  body.framed canvas { display: none; }
+  #page { position: fixed; left: 0; top: 0; width: 100%; height: calc(100% - 70px - env(safe-area-inset-bottom)); border: 0; background: var(--bg); }
+  #ui { position: fixed; inset: 0; pointer-events: none; z-index: 10; }
+  #ui > * { pointer-events: auto; }
+  #cursors, #pins { position: fixed; inset: 0; pointer-events: none !important; }
+  #pins .pin { pointer-events: auto; }
+  body.commenting, body.commenting * { cursor: crosshair !important; }
+  #bar { position: fixed; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); display: flex; align-items: center; gap: 6px; padding: 6px 6px 6px 12px;
+    border-radius: 999px; background: var(--panel); border: 1px solid var(--edge); box-shadow: 0 6px 24px rgba(0, 0, 0, .25); backdrop-filter: blur(12px); max-width: calc(100vw - 24px); }
+  #bar:empty { display: none; }
+  button { display: inline-flex; align-items: center; gap: 5px; }
+  .ic { width: 14px; height: 14px; flex: none; background: currentColor; -webkit-mask: var(--ic) center / contain no-repeat; mask: var(--ic) center / contain no-repeat; }
+  /* A phone: the bar spans the width and gives up words before it would be cut. */
+  @media (max-width: 520px) {
+    #bar { left: 10px; right: 10px; max-width: none; gap: 4px; padding-left: 10px; }
+    #bar .mode, #bar .word { display: none; }
+    #bar .me { margin-left: auto; }
+    #bar .me span { max-width: 96px; }
+    button { padding: 5px 9px; }
+  }
+  .live { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+  .live.on { background: #2bb673; box-shadow: 0 0 0 3px rgba(43, 182, 115, .25); }
+  .mode { color: var(--muted); margin-right: 4px; white-space: nowrap; }
+  .face { width: 24px; height: 24px; border-radius: 50%; border: 2px solid; object-fit: cover; margin-left: -8px; background: var(--bg); flex: none; }
+  .mode + .face { margin-left: 0; }
+  button { font: inherit; color: var(--fg); background: transparent; border: 1px solid var(--edge); border-radius: 999px; padding: 5px 10px; cursor: pointer; white-space: nowrap; }
+  button:hover { background: var(--edge); }
+  button.lit, button.main { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .me { display: flex; align-items: center; gap: 6px; padding: 2px 10px 2px 2px; border: none; }
+  .me .face { margin: 0; }
+  .me span { max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
+  .cursor { position: fixed; left: 0; top: 0; will-change: transform; }
+  .cursor span { position: absolute; left: 14px; top: 14px; display: flex; align-items: center; gap: 4px; padding: 2px 8px 2px 2px; border-radius: 999px; background: var(--c); color: #fff; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .cursor img { width: 18px; height: 18px; border-radius: 50%; }
+  .pin { position: fixed; width: 30px; height: 30px; padding: 0; border-radius: 50% 50% 50% 4px; border: 2px solid; transform: translate(0, -100%); overflow: hidden; background: var(--bg); box-shadow: 0 3px 10px rgba(0, 0, 0, .3); }
+  .pin img { width: 100%; height: 100%; }
+  .veil { position: fixed; inset: 0; background: rgba(0, 0, 0, .35); display: flex; align-items: center; justify-content: center; }
+  .dialog { background: var(--panel); border: 1px solid var(--edge); border-radius: 16px; padding: 16px; width: min(340px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: 12px; box-shadow: 0 12px 40px rgba(0, 0, 0, .35); }
+  .dialog input, .dialog textarea { font: inherit; color: var(--fg); background: transparent; border: 1px solid var(--edge); border-radius: 10px; padding: 8px 10px; resize: none; }
+  .dialog .row { display: flex; gap: 8px; align-items: center; }
+  .dialog .row span { flex: 1; }
+  .pick { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; }
+  .pick button { padding: 0; border-radius: 50%; border: 2px solid transparent; overflow: hidden; aspect-ratio: 1; }
+  .pick button.lit { border-color: var(--accent); background: transparent; }
+  .pick img { width: 100%; height: 100%; display: block; }
+  .said { display: flex; align-items: center; gap: 8px; }
+  .said img { width: 28px; height: 28px; border-radius: 50%; }
+  .said span { color: var(--muted); margin-left: auto; }
+  .words { margin: 0; white-space: pre-wrap; }
+  #toast { position: fixed; left: 50%; top: 16px; transform: translate(-50%, -80px); transition: transform .25s; display: flex; gap: 10px; align-items: center; padding: 8px 8px 8px 14px; border-radius: 999px; background: var(--panel); border: 1px solid var(--edge); box-shadow: 0 6px 24px rgba(0, 0, 0, .25); max-width: calc(100vw - 32px); }
+  #toast.on { transform: translate(-50%, 0); }
+  .gone { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--muted); }
+  .gone img { width: 96px; height: 96px; border-radius: 24px; }
+</style>
+<div id="ui"><div id="pins"></div><div id="cursors"></div><div id="bar"></div></div>
+<script type="module" src="/client.js"></script>

@@ -110,3 +110,23 @@ something; put only a rule that holds every time in `AGENTS.md`.
   emits compact imports Chrome refuses ("Invalid import kind 127"). In headless Chrome, emulate a retina scale with
   `--force-device-scale-factor`: `Emulation.setDeviceMetricsOverride` makes gpui-web lay out at device pixels, twice
   too large. Size: 26.5 MB of wasm, 8 MB sent with brotli; drawn in 0.4 to 0.6 s locally, 2 to 3.7 s at 50 Mbit/s.
+- 2026-12-10, live shares (branch `live-shares`, `share/relay/README.md`, `push/README.md`): Share… in a space's menu
+  makes a live link in one of four modes (Watch, Collect, Review, Co-edit) through the person's own share relay, a
+  Cloudflare Worker with a Durable Object room per link. The key lives only in the link's `#fragment` (HKDF → AES-GCM
+  for values, HMAC for topic names), so the relay forwards bytes it cannot read; the Mac (`seed/brain/shares.mjs`)
+  checks every visitor change against the mode and keeps it as `share:<id>`. The renderer asks the page for any
+  brain method it does not answer itself (`window.spacesCall`, `page_call` in `share/web/src/lib.rs`), which is how
+  writes, `watch` and presence reach the relay. Visitors get a mood-and-animal name and one of 16 avatars
+  (`seed/assets/people/`), kept in their browser. Tried with two headless Chromes against `wrangler dev` and a scratch
+  home: each mode does what it says, revoke empties the room (410), every share reconnects after a restart. What it
+  cost: Cloudflare serves at most 25 MiB a file, so the renderer goes gzipped and the page unpacks it
+  (`DecompressionStream`). A browser lends the renderer no system fonts, so the relay serves Inter. `deleteAll()` in
+  a SQLite Durable Object drops its tables, so they are made again before the room says it was taken back. Two starts
+  at once opened two sockets per share and the older one's close marked it "off", so a share is claimed before the
+  first await. A view made with `cx.new` for a dialog, in a press or in `init`, is released before the dialog draws,
+  so Share… is a dialog function over plain state redrawn with `window.refresh()`. The push gateway (`push/`) is the
+  one Worker Spaces runs for everyone, because only it may hold the iPhone app's APNs key. `seed/brain/push.mjs` sends
+  a phone's notifications through it, sealed with the phone's own key, while the phone is not connected. It was tried
+  against a stand-in for Apple: ES256 token verified, wrong sender refused, a gone phone forgotten, the sealed body
+  opened with the phone's key. Not tried: deployed Cloudflare, Safari and phones, and the iPhone side of pushes (needs
+  the APNs key and a notification extension).

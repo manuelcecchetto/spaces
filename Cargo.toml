@@ -1,6 +1,6 @@
 [package]
 name = "spaces"
-version = "0.1.37"
+version = "0.1.38"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -83,6 +83,8 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gd
 winresource = "0.1"
 
 [target.'cfg(target_os = "ios")'.dependencies]
+# The key a phone's pushes are sealed with, kept in the keychain group its notification extension shares (src/push.rs).
+security-framework = "3"
 # The app's own icons drawn for iOS's tab bar (src/phone.rs). The resvg the window builds, with its features.
 resvg = { version = "0.46.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
 gpui_platform = { package = "gpui-fast-platform", version = "=0.1.15" }

@@ -7,4 +7,7 @@ jsconfig.json
 run.pid
 site/dist
 __pycache__
-.wrangler
+
+# Local secrets of the share relay and the push gateway
+.dev.vars
+.wrangler/

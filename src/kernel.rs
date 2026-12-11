@@ -2053,6 +2053,9 @@ pub fn run(components: FrozenComponentRegistry) {
         log::install();
         sides::show(&side);
         crate::log::step("sides found");
+        // Pushes while the app is closed: a token from Apple, given to each paired Mac (`push.rs`).
+        #[cfg(target_os = "ios")]
+        crate::push::start();
         crate::local::follow(cx);
         crate::pages_proxy::serve_scheme();
 

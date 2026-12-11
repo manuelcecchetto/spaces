@@ -28,6 +28,7 @@ mod paths;
 mod phone;
 mod photos;
 mod place;
+mod push;
 mod pointer;
 #[cfg(test)]
 mod bindings_test;

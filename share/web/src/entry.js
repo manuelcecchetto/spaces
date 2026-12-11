@@ -5,8 +5,13 @@ import { View, div } from "gpui-kit";
 import { v_flex } from "gpui-base";
 import { call } from "brain";
 import { on } from "./lib/bus.js";
-import { paper, tone, type, wear, windowFill } from "./theme.js";
-import { setWayBack } from "./ui.js";
+// Only what every copy of the app has: a person's agent may have reshaped theme.js and ui.js, so the rest is asked for.
+import * as theme from "./theme.js";
+import * as ui from "./ui.js";
+const { tone, type, wear } = theme;
+const paper = (cx) => (theme.paper ? theme.paper(cx) : cx.theme().is_dark ? "#000000" : "#ffffff");
+const windowFill = (cx) => (theme.windowFill ? theme.windowFill(cx) : tone(cx).pane);
+const setWayBack = (title) => ui.setWayBack?.(title);
 
 export default class Shared extends View {
   init(_props, cx) {

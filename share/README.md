@@ -1,6 +1,13 @@
 # Web share: a published space as a page anyone can open (2026-12-10)
 
-One command exports a space of the published app as a static, read-only web page. The page draws the space with
+**Live shares** (the same day, later) build on this: a space shared from its menu (Share…) as a live link that
+anyone can open and use, in four modes (Watch, Collect, Review, Co-edit), through the person's own share relay.
+That is `relay/` (the Worker and the visitor's page, [relay/README.md](relay/README.md)), `seed/brain/shares.mjs`
+(the Mac's side) and `seed/share.js` (the dialog). Notifications for a phone that is away go through the one push
+gateway Spaces runs, `push/` at the repository's root ([push/README.md](../push/README.md)).
+
+What follows is the static export this started as. One command exports a space of the published app as a static,
+read-only web page. The page draws the space with
 the app's own renderer and script runtime compiled to WebAssembly, so it looks as the app draws it, with the data as
 it was when it was exported. It is not part of any build, and nothing is deployed. It grew from the spike of
 2026-12-08 (branch `web-share`; see `docs/notes/platforms.md`).
@@ -66,16 +73,14 @@ Elsewhere almost all of it is download: the renderer, plus Groceries' 10 MB of p
 
 ## What does not work, or was not tried
 
-- **It is a snapshot.** The data is what the brain held at export. `window.spacesPush(topic, value)` redraws with a
-  new value, but nothing pushes yet: a live link needs the relay.
-- **Read-only, without saying so.** A press that writes (tick an item, the Auto refresh toggle) changes nothing
-  and gives no sign. `data.set/add/edit` answer null.
+- **It is a snapshot** (the static export only; a live share is live). The data is what the brain held at export.
+- **Read-only, without saying so** (the static export only; a live share keeps what visitors do, by its mode).
 - **Pictures from the web** (`image("https://…")`) are not loaded in a browser yet. The three spaces tried use
   pictures their updaters saved to `uploads/`, which do come along.
-- **Typing into a field.** A text field and the keyboard were not tried.
+- **Typing into a field.** Works in a live share (an errand typed in one browser reached the other and the Mac).
 - **Other browsers.** Only Chrome with WebGPU was tried: not Safari, Firefox, the WebGL fallback or a phone.
-- **Private data goes along.** A share holds everything the space shows. Usage's holds the account emails. Nothing
-  warns before exporting.
+- **Private data goes along.** A share holds everything the space shows. Share… lists what looks private (emails,
+  keys, home paths, phone numbers) before a link is made; the static export does not.
 - **Size.** 8 MB of renderer for any share is the floor without trimming it: every component, syntect and the
   JIT runtime are in. Groceries' photos would be about 2 MB as WebP.
 - **Toolchain.** The build needs rustup's wasm32 std (Homebrew's Rust has none) and `RUSTC_BOOTSTRAP=1`, as the

@@ -11,6 +11,7 @@ import { Dissolve } from "gpui-component";
 import { RAIL } from "./layout.js";
 import { rowActions } from "./lib/rows.js";
 import Settings, { spaceSection } from "./settings.js";
+import { openShare } from "./share.js";
 import { app, chats, commands } from "./lib/brain.js";
 import { away, emit, on } from "./lib/bus.js";
 import { phone } from "host";
@@ -313,9 +314,16 @@ export const RowMenus = (Base) =>
         ...(typeof this.placed[entry.id]?.folder === "string" && !away()
           ? [menuItem({ id: `space-folder-${entry.id}`, glyph: "folder-open", label: "Show folder", onClick: then((cx) => this.attempt(() => app.revealSpace(entry.id), "The folder was not shown", { colors: tone(cx), shadows: depth(cx) })) }, cx)]
           : []),
+        // A link anyone can open (share.js): made on this Mac, which keeps it live, so not offered from another device.
+        ...(!away() ? [menuItem({ id: `space-share-${entry.id}`, glyph: "share-2", label: "Share…", onClick: then((cx) => this.share(entry, cx)) }, cx)] : []),
         // The PDF is kept and opened on the device the person is at; a phone has no Downloads to put it in.
         ...(phone() === null ? [menuItem({ id: `space-export-${entry.id}`, glyph: "file-down", label: "Export as PDF", onClick: then((cx) => this.exportPdf(cx, entry.id)) }, cx)] : []),
       ];
+    }
+
+    /** Opens Share… for a space (`share.js`). @param {Space} entry @param {Context} cx */
+    share(entry, cx) {
+      openShare({ space: entry.id, name: entry.name }, { colors: tone(cx), shadows: depth(cx) });
     }
 
     /**
