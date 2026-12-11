@@ -409,3 +409,16 @@ translated from web rules to GPUI ones: truncation is `min_w_0`/`oneLine`, stabl
   chrome not glide (`quick()`); glide 280 ms, chart growth 480 ms with at most 200 ms of stagger.
 - Tooltips (vendor/gpui-base, PATCH.md): along a row of icon buttons the next trigger's enter came before the last
   one's leave, and the late leave hid the switched tooltip, so no label showed. Hides are now keyed by trigger.
+
+## Renders under 16 ms (2026-12-11, branch pulse-spaces-render-under-16ms)
+
+The person's `app_errors` was full of "a script render call has run for over 100 ms", naming no view. The runtime
+now names it (`docs/notes/testing.md`). Measured on a copy of the owner's home and data (91 spaces): the only render
+over 100 ms was a space of the owner's own (code review, 137 ms: 3,000 runs filtered and counted again at each
+render), and the window's own was 27 ms, all of it the sidebar's rows of an area with 50 spaces. `spaceRows`
+(`seed/sidebar.js`) filtered every space for each row and for each space within it, and built each row's
+right-click menu (its items, the hold-to-delete row) at every render though at most one is open. It now finds each
+space's children once per render, and builds a row's menu only while it is open; a closed one is forgotten by
+`arrived` as `menu` would, so it still comes in when it opens. The window's slowest render: 27 → 9 ms. Rule for
+spaces: work out what a render shows from thousands of records once per change of the data or the filters (a
+`derive()` keyed on the list's identity and the filters), never at each render.

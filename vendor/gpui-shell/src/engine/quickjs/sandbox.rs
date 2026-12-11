@@ -55,8 +55,9 @@ use crate::engine::quickjs::js_error;
 use std::{
     cell::Cell,
     sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
+use instant::Instant;
 
 use rquickjs::{
     Ctx, Function, IntoJs, Object, Promise, Result as JsResult, Value,
@@ -936,8 +937,12 @@ fn deadline(budgets: Budgets) -> impl FnMut() -> bool + 'static {
         // leaves no other trace of having been slow.
         if !warned && elapsed > warn_after(phase) {
             warned = true;
+            // Spaces: the view whose render it is, so the warning says where to look (`render_log.rs`).
+            let view = crate::render_log::rendering()
+                .filter(|_| phase == Some(ScopePhase::Render))
+                .map_or(String::new(), |class| format!(" of {class}"));
             tracing::warn!(
-                "a script {} call has run for over {}; it will be stopped at {}",
+                "a script {} call{view} has run for over {}; it will be stopped at {}",
                 phase.map_or("module", ScopePhase::as_str),
                 spoken(warn_after(phase)),
                 spoken(budget),

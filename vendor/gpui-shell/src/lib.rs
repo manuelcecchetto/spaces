@@ -80,7 +80,16 @@ pub mod dock;
 pub(crate) mod engine;
 pub(crate) mod entities;
 pub(crate) mod error;
+pub(crate) mod files;
+#[cfg(not(target_family = "wasm"))]
 pub mod host;
+
+/// The URL type requests are parsed with: reqwest's where there is a native client, the `url` crate's (the same
+/// type underneath) in a browser, where there is none.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use reqwest::Url as WebUrl;
+#[cfg(target_family = "wasm")]
+pub(crate) use url::Url as WebUrl;
 pub mod host_modules;
 pub(crate) mod materialize;
 pub mod metrics;

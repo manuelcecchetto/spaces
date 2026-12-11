@@ -406,6 +406,12 @@ impl Brain {
                     give_up("another brain serves this home");
                     return;
                 }
+                // An end the window did not ask for is a crash: kept for a report (`crash.rs`).
+                match &status {
+                    Some(Ok(status)) if !status.success() => crate::crash::brain_stopped(&status.to_string()),
+                    Some(Err(error)) => crate::crash::brain_stopped(&error.to_string()),
+                    _ => {}
+                }
                 let now = std::time::Instant::now();
                 starts.retain(|at| now.duration_since(*at) < RESTART_WINDOW);
                 if starts.len() >= RESTARTS {
@@ -646,6 +652,9 @@ fn start(home: &Path) -> anyhow::Result<(Child, std::process::ChildStdin, std::p
         .env("SPACES_HOST_EXE", std::env::current_exe()?)
         .env("SPACES_HOME", home)
         .env("SPACES_VERSION", env!("CARGO_PKG_VERSION"));
+    if let Some(dir) = crate::crash::dir() {
+        command.env("SPACES_CRASH_DIR", dir);
+    }
     let mut stderr = Stdio::inherit();
     // Opened from Finder or the Dock, the app has launchd's bare environment, not the person's: the brain reads
     // their login shell's, so the agent finds their tools and the providers their keys (`brain/src/shell.ts`).

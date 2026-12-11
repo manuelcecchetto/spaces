@@ -14,11 +14,13 @@ use rquickjs::{Ctx, Result, loader::BuiltinResolver, loader::ModuleLoader};
 mod connect;
 mod console;
 mod encoding;
+#[cfg(not(target_family = "wasm"))]
 mod fetch;
 mod fs;
 mod net;
 mod os;
 mod process;
+#[cfg(not(target_family = "wasm"))]
 mod websocket;
 
 #[cfg(test)]
@@ -54,7 +56,7 @@ pub(super) fn resolver() -> BuiltinResolver {
 }
 
 pub(super) fn loader() -> ModuleLoader {
-    ModuleLoader::default()
+    let loader = ModuleLoader::default()
         .with_module("buffer", quickjs_jit_stdlib::buffer::BufferModule)
         .with_module("console", console::ConsoleModule)
         .with_module("crypto", quickjs_jit_stdlib::crypto::CryptoModule)
@@ -64,8 +66,10 @@ pub(super) fn loader() -> ModuleLoader {
         .with_module("path", quickjs_jit_stdlib::path::PathModule)
         .with_module("process", process::ProcessModule)
         .with_module("url", quickjs_jit_stdlib::url::UrlModule)
-        .with_module("websocket", websocket::WebSocketModule)
-        .with_module("zlib", quickjs_jit_stdlib::zlib::ZlibModule)
+        .with_module("zlib", quickjs_jit_stdlib::zlib::ZlibModule);
+    #[cfg(not(target_family = "wasm"))]
+    let loader = loader.with_module("websocket", websocket::WebSocketModule);
+    loader
 }
 
 pub(super) fn install(ctx: &Ctx<'_>) -> Result<()> {
@@ -75,6 +79,7 @@ pub(super) fn install(ctx: &Ctx<'_>) -> Result<()> {
     console::install(ctx)?;
     encoding::install(ctx)?;
     super::sandbox::install_process(ctx)?;
+    #[cfg(not(target_family = "wasm"))]
     fetch::install(ctx)?;
     Ok(())
 }

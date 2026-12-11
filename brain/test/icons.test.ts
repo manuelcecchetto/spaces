@@ -44,10 +44,10 @@ test("a comment's example, a web page and an unchanged file are not checked", ()
 });
 
 test("a space's main.js without name or icon is refused; a page or another file is not", () => {
-	const directory = app({ "spaces/spesa/main.js": "export default class Spesa {}\n", "spaces/spesa/pages/item.js": "export default class Item {}\n", "spaces/spesa/store.js": "export const x = 1;\n" });
-	const problems = iconProblems(directory, ["spaces/spesa/main.js", "spaces/spesa/pages/item.js", "spaces/spesa/store.js"]);
+	const directory = app({ "spaces/groceries/main.js": "export default class Groceries {}\n", "spaces/groceries/pages/item.js": "export default class Item {}\n", "spaces/groceries/store.js": "export const x = 1;\n" });
+	const problems = iconProblems(directory, ["spaces/groceries/main.js", "spaces/groceries/pages/item.js", "spaces/groceries/store.js"]);
 	assert.equal(problems.length, 1);
-	assert.match(problems[0] ?? "", /spaces\/spesa\/main\.js: export `name` and `icon`/);
+	assert.match(problems[0] ?? "", /spaces\/groceries\/main\.js: export `name` and `icon`/);
 });
 
 test("the names are the kernel's: icons.txt is the gpui-kit-assets crate's set", { skip: !existsSync(join(homedir(), ".cargo/registry/src")) }, () => {

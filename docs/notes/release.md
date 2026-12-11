@@ -6,6 +6,19 @@ These notes are the history behind `AGENTS.md`: what was built, why, what broke 
 date. Read the entries for the files you touch before changing them. Add a dated entry here when a change teaches
 something; put only a rule that holds every time in `AGENTS.md`.
 
+- Crash reports (2026-12-10, pulse): opt-in, off until the person says yes; before a release turns on a real
+  endpoint in `send` (`brain/src/crash-reports.ts`, a stub writing `reports/outbox.jsonl` now), the endpoint, its
+  privacy note on the site and the request (no account, no machine id) need the owner's yes. Notes in `testing.md`.
+- Personal data in the download (2026-12-10, pulse): `scripts/check-personal-data.sh` fails on a home folder, the
+  owner's or a colleague's name, CASUS, an email, a token, a Tailscale or LAN address, a data key of the owner's own
+  spaces, or a value of this Mac (host name, its addresses, paired devices' ids and keys from `remote.json`) in what a
+  build ships (seed, brain, src, scripts, ios, watch, the workflow); `scripts/check-personal-data.sh <Spaces.app>`
+  checks a built bundle, binaries too for this Mac's own values. Run it before every release. The 0.1.36 download was
+  clean of this Mac's values; its only names were the fake pairing name "Mathias" in `brain/test/remote.test.ts`
+  (the public lineage had replaced the others by hand at each `commit-tree`) and the signer's name in the Developer ID
+  signatures, which Apple's signing requires. main now carries the scrubbed words itself, and `scripts/ipa.sh` finds
+  the Apple Distribution identity in the signing keychain instead of naming it. The team id in the watch's keychain
+  group stays: the build needs it and it is public in every signed app.
 - Build time (2026-12-05, faster-builds): a release took 20 to 33 minutes because every one compiled all 745 crates.
   The log of 0.1.34 says "No cache found" on the three machines: GitHub lets a tag read only the caches its own ref
   or main saved, and the release cache (Swatinem/rust-cache, one archive of `target/`) was only ever saved by tags, a
@@ -29,6 +42,14 @@ something; put only a rule that holds every time in `AGENTS.md`.
   notarizing. A tag reading the cache without writing was not tried: the first real release shows it. The seven old
   `v0-rust-*` archives (9.7 GB) were deleted; the sccache entries are 3.4 GB in 3,100 pieces, and GitHub drops what
   nobody read for seven days.
+- 0.1.36 (2026-12-09, desktop public, iPhone and Watch to internal TestFlight and submitted for external testers):
+  the queue of ttft, page-scheme, chat-scroll-jump and the phone composer. ttft moved most of `seed/prompts/app.md`
+  into `seed/guide/`, so a branch that edited a paragraph of the old prompt conflicts there: put its change in the
+  guide file that now holds that paragraph (page-scheme's line went to `web-page.md`), and on `open-source` redo the
+  prompt's scrubs in the guide (`brain-additions.md`'s "work space"). `patch-package` failed on the main checkout's
+  old `node_modules` after ttft changed the pi-claude-code patch: `npm ci` in `brain/` first. GitHub cancelled the
+  Mac job again for want of an arm64 runner; `gh run rerun --failed` built it. The live site is a draft build: build
+  without `--live` and check it equals the live pages before deploying the version change.
 - 0.1.35 (2026-12-05, desktop only, as the owner asked: the Windows tray icon, Rust only, nothing for the phone):
   the `open-source` merge conflicted in this file again (main added lines beside the scrubbed ones): keep main's new
   lines and the branch's scrubbed line. All three GitHub jobs passed first time. The first `wrangler pages deploy`

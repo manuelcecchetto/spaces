@@ -26,6 +26,12 @@ pub(crate) struct MaterializedDependency {
 }
 
 impl GitDependencyStore {
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn for_user() -> Result<Self> {
+        Ok(Self::new(PathBuf::from("/.dependencies")))
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn for_user() -> Result<Self> {
         Self::for_user_with_environment(|variable| std::env::var_os(variable))
     }
@@ -408,6 +414,16 @@ fn symlink_directory(target: &Path, link: &Path) -> std::io::Result<()> {
 #[cfg(windows)]
 fn symlink_directory(target: &Path, link: &Path) -> std::io::Result<()> {
     std::os::windows::fs::symlink_dir(target, link)
+}
+
+#[cfg(target_family = "wasm")]
+fn symlink_directory(_: &Path, _: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no links in a browser"))
+}
+
+#[cfg(target_family = "wasm")]
+fn remove_directory_link(_: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no links in a browser"))
 }
 
 /// Removes a symlink to a directory, which the two platforms spell differently.

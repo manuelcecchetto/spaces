@@ -93,7 +93,6 @@ Scripts and the runtime ([runtime.md](docs/notes/runtime.md)):
 - A `cx` kept past a dialog's handler is dead; a promise woken by another view runs in that view's turn.
 - A style for hover, press or focus never changes display (`hidden`, `flex`): publish refuses it, it crashed once.
 - Two pressable elements with the same id take each other's clicks; ids in lists carry the item's id.
-- A render failure in a nested view is drawn but not logged anywhere.
 - No locale data: use `number()` and `dayName()` from `seed/lib/format.js`, not `toLocaleString()`.
 - Scripts are not told of a resize and may not `set_props` another view while rendering (`arrange()` in `main.js`).
 - An icon name the build lacks draws nothing; publish refuses it (`brain/src/icons.txt`).

@@ -1,0 +1,7 @@
+# Spike shim: cap-std's surface as gpui-shell uses it, over files kept in memory, for a browser.
+[package]
+name = "cap-std"
+version = "4.0.3"
+edition = "2021"
+publish = false
+[workspace]

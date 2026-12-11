@@ -730,7 +730,7 @@ pub(crate) fn spawn_streaming(
                 error: Some(reason.unwrap_or(error)),
             },
         };
-        let _ = sender.send_blocking(event);
+        let _ = send_now(&sender, event);
     });
 
     Ok(SpawnedProcess {
@@ -777,7 +777,7 @@ fn stream_reader(
         let mut decoder = Utf8Decoder::default();
         let mut splitter = lines.then(LineSplitter::default);
         let mut chunk = vec![0_u8; 64 * 1024];
-        let deliver = |text: String| sender.send_blocking(event(text)).is_ok();
+        let deliver = |text: String| send_now(&sender, event(text)).is_ok();
 
         loop {
             let count = match stream.read(&mut chunk) {
@@ -1379,4 +1379,15 @@ mod tests {
             std::fs::canonicalize(&directory).unwrap()
         );
     }
+}
+
+/// Hands an event over from a reader thread. A browser has no such threads (and starts no programs), and its
+/// channel has no blocking send.
+#[cfg(not(target_family = "wasm"))]
+fn send_now<T>(sender: &async_channel::Sender<T>, event: T) -> Result<(), ()> {
+    sender.send_blocking(event).map_err(|_| ())
+}
+#[cfg(target_family = "wasm")]
+fn send_now<T>(sender: &async_channel::Sender<T>, event: T) -> Result<(), ()> {
+    sender.try_send(event).map_err(|_| ())
 }

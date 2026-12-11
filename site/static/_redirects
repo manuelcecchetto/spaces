@@ -1,7 +1,7 @@
 # The download is too large for Pages: it is a file of the GitHub release of its version (github.com/manuelcecchetto/spaces).
-/download/Spaces.dmg https://github.com/manuelcecchetto/spaces/releases/download/v0.1.35/Spaces-0.1.35-arm64.dmg 302
-/download/Spaces-Setup.exe https://github.com/manuelcecchetto/spaces/releases/download/v0.1.35/Spaces-Setup-0.1.35.exe 302
-/download/Spaces-linux-x86_64.tar.gz https://github.com/manuelcecchetto/spaces/releases/download/v0.1.35/Spaces-0.1.35-linux-x86_64.tar.gz 302
+/download/Spaces.dmg https://github.com/manuelcecchetto/spaces/releases/download/v0.1.36/Spaces-0.1.36-arm64.dmg 302
+/download/Spaces-Setup.exe https://github.com/manuelcecchetto/spaces/releases/download/v0.1.36/Spaces-Setup-0.1.36.exe 302
+/download/Spaces-linux-x86_64.tar.gz https://github.com/manuelcecchetto/spaces/releases/download/v0.1.36/Spaces-0.1.36-linux-x86_64.tar.gz 302
 /testflight https://testflight.apple.com/join/6hcm8bTD 302
 /github https://github.com/manuelcecchetto/spaces 302
 /github/releases https://github.com/manuelcecchetto/spaces/releases 302

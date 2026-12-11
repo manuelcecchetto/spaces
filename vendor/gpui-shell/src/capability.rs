@@ -19,7 +19,7 @@ use cap_std::{ambient_authority, fs::Dir};
 /// A component that hands a script's URL to the system opener checks it here,
 /// when the script names it, so the script gets the error.
 pub fn is_openable_url(url: &str) -> bool {
-    reqwest::Url::parse(url).is_ok_and(|parsed| {
+    crate::WebUrl::parse(url).is_ok_and(|parsed| {
         matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
     })
 }
@@ -381,7 +381,7 @@ impl Capabilities {
     /// The URL is parsed the way `fetch` parses it, so a resource that is not
     /// a `fetch` gets the same answer for the same address.
     pub fn may_get(&self, url: &str) -> bool {
-        reqwest::Url::parse(url).is_ok_and(|url| {
+        crate::WebUrl::parse(url).is_ok_and(|url| {
             matches!(url.scheme(), "http" | "https")
                 && url.host_str().is_some_and(|host| {
                     self.may_request(url.scheme(), host, url.port(), "GET", url.path())
@@ -694,7 +694,7 @@ fn deepest_resolvable(path: &Path) -> Option<(PathBuf, Vec<std::ffi::OsString>)>
     let mut current = path.to_path_buf();
 
     let resolved = loop {
-        if let Ok(real) = current.canonicalize() {
+        if let Ok(real) = crate::files::canonicalize(&current) {
             break real;
         }
         let name = current.file_name()?.to_os_string();

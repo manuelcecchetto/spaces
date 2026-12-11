@@ -194,6 +194,9 @@ pub fn play(event: &Value, window: &mut Window, cx: &mut App) {
                 window.dispatch_platform_event(PlatformInput::BackGesture(BackGestureEvent { phase, start_position: position, progress }), cx);
             }
         }
+        // A forced crash of the window, to try crash reports (`crash.rs`): a scratch window only, since dev input is.
+        // Its message names the home on purpose: the report made of it must not.
+        "panic" => panic!("dev.input asked for a panic (home {})", crate::sides::own_home().display()),
         other => tracing::warn!("dev.input: unknown type {other:?}"),
     }
     window.refresh();

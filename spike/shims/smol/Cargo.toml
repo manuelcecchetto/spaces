@@ -1,0 +1,8 @@
+[package]
+name = "smol"
+version = "2.0.2"
+edition = "2021"
+publish = false
+[workspace]
+[dependencies]
+futures-lite = "2"

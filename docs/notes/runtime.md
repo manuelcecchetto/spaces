@@ -68,8 +68,9 @@ something; put only a rule that holds every time in `AGENTS.md`.
   patched, 65 to 140 ms per click over eight publishes and 0.3 % CPU when idle.
 - `.line_height(22)` is 22 times the font size. Write `"22px"` or a multiplier.
 - A "gpui-component" element accepts only some style methods; an unknown one throws when the view renders.
-- A render failure in a nested view is drawn in the window but not logged, so neither the kernel nor the agent's
-  `app_errors` sees it. The publish gate checks every `export default class … extends View` module for this reason.
+- A render failure in a nested view is drawn in the window, and since 2026-12-10 logged as `render failed: …` once per
+  failed build (`vendor/gpui-shell/PATCH.md`), so `app_errors` and crash reports see it. The publish gate still checks
+  every `export default class … extends View` module, since a view the gate does not render is never built.
 - `gpui_kit::assets::Assets` embeds only the icons the component library uses; `AllAssets` is most of Lucide but not
   all of it (no `history`, no `messages-square`). An icon name it lacks draws nothing and reports nothing, and the
   publish gate does not catch it: check the name in `~/.cargo/registry/src/*/gpui-kit-assets-*/assets/icons/`.

@@ -1,0 +1,4 @@
+# QuickJS limits its stack to 1 MB below where it starts; wasm's own stack is 1 MB by default, so the limit wraps
+# and every call is "too deep". Eight leave room for both.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=-zstack-size=8388608"]

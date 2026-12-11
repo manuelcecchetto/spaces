@@ -45,7 +45,7 @@ test("recovery, the publish swap and the waiting screens stay in the kernel", ()
 
 test("a link from outside opens a named space by default, and nothing else", async () => {
 	const { route } = await import("../../seed/lib/links.js");
-	const spaces = ["diet", "spesa"];
+	const spaces = ["diet", "groceries"];
 	assert.deepEqual(route("spaces://space/diet", spaces), { open: "diet" });
 	assert.deepEqual(route("SPACES://space/Diet/?from=raycast", spaces), { open: "diet" });
 	for (const nothing of ["spaces://space/missing", "spaces://add?item=milk", "spaces://space/../diet", "spaces://space/diet/page", "https://space/diet", "", undefined])

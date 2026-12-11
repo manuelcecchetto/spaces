@@ -1,0 +1,11 @@
+target/
+tools/
+chrome-profile/
+share-chrome-*/
+*.png
+*.log
+*.pid
+web/dist/spaces_web*
+# A share holds the owner's data and pictures: never committed.
+out/
+shots/

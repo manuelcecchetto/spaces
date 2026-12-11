@@ -78,3 +78,35 @@ something; put only a rule that holds every time in `AGENTS.md`.
   release workflow's Windows and Linux jobs need it installed too (`choco install nasm`, `apt-get install nasm`). Audio
   on Linux is ALSA through cpal (`libasound2-dev`, already in the list). Decoding there is VA-API or NVDEC when the
   machine has them, else the pure-Rust decoders and the person's ffmpeg.
+- 2026-12-08, a browser (spike, branch `web-share`, `spike/`; not part of any build): one space of a published app
+  (Usage, its script unchanged) drew in Chrome over WebGPU with the app's own renderer, script runtime and QuickJS
+  as `wasm32-unknown-unknown`; a click changed its figures and a value pushed from the page redrew it. What it took:
+  - the rustup toolchain with the wasm32 target (Homebrew's has no wasm std) and `RUSTC_BOOTSTRAP=1` (`wasm_thread`,
+    a dependency of gpui-fast-web, uses a nightly feature);
+  - gpui-shell without `reqwest`, `tungstenite` and its `host` module on wasm (so no `fetch`, no WebSocket, no web
+    images there), `instant::Instant` where it used std's (which panics in a browser), and its remaining `std::fs`
+    reads (module loading, the manifest, localStorage) through `src/files.rs`, which on wasm reads a map of files in
+    memory. That map is the spike's stand-in for cap-std (`spike/shims/cap-std`); `fs2`, `wait-timeout` and `smol`
+    are stand-ins too, patched in by the spike's own Cargo.toml;
+  - QuickJS with the wasip1 bindings copied over the wasm32-unknown-unknown ones (the shipped ones lack the JIT ABI
+    types gpui-shell names), one import supplied from Rust (`__rquickjs_host_now_us`), and the wasm stack raised to
+    8 MB (`-zstack-size`): with the default 1 MB QuickJS's own 1 MB limit wraps and every call is
+    "Maximum call stack size exceeded";
+  - fonts added by hand (a page has no system fonts; "Inter" added to gpui-fast's last-resort list on wasm, or it
+    panics on `.SystemUIFont`), and only the icons the scripts name packed in;
+  - stand-ins for the kernel's modules: `brain` (`watch` answered from packed data, again on a pushed change),
+    `bus`, `host` (`theme` applied to the component theme, the rest inert).
+  Size: 58 MB raw, 11 MB brotli, with 5 MB of scripts, fonts and data inside and nothing shrunk (no wasm-opt, every
+  component and syntect in). Not tried: Safari, Firefox, WebGL fallback, light mode, a phone's browser, text fields
+  and the keyboard, a space's own web page. Trap while picturing it: port 9333 is the browser-harness QA Chrome of
+  other work; a script that attaches to "the first page" there drives someone else's tab (`spike/shot.mjs` uses 9477).
+- 2026-12-10, the browser spike as a share of any space (branch `pulse-spaces-web-share-link`, `spike/README.md`):
+  one build for every space, which fetches `share.json` (scripts followed by their imports, icons, the space's own
+  data keys) and its pictures and fonts at run time; `share.py <space>` exports it, `compare.py` sets it beside the
+  app's `look`. Usage, Groceries, Football and a match page drew the same as the app (2 to 4.5% of pixels apart,
+  all glyph anti-aliasing), links to pages and back work, and light mode follows the browser. What it took beyond
+  the spike: QuickJS's wasm shim answered `localtime_r` with offset 0, so every time was UTC; it now asks the page
+  (`__rquickjs_host_tz_offset_min`). `wasm-opt -Oz` needs `--detect-features`, not `--all-features`: the latter
+  emits compact imports Chrome refuses ("Invalid import kind 127"). In headless Chrome, emulate a retina scale with
+  `--force-device-scale-factor`: `Emulation.setDeviceMetricsOverride` makes gpui-web lay out at device pixels, twice
+  too large. Size: 26.5 MB of wasm, 8 MB sent with brotli; drawn in 0.4 to 0.6 s locally, 2 to 3.7 s at 50 Mbit/s.

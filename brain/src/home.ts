@@ -89,6 +89,11 @@ export type Config = {
 	 * `followUpMode` ("all" | "one-at-a-time"). Absent fields keep the engine's defaults.
 	 */
 	readonly engine?: Readonly<Record<string, unknown>>;
+	/**
+	 * Whether crash reports, made with nothing of the person in them, are sent (`crash-reports.ts`): absent until the
+	 * person is asked, which the window does once, when the first report waits.
+	 */
+	readonly crashReports?: boolean;
 };
 
 /** One more login to a provider (`Config.accounts`). */

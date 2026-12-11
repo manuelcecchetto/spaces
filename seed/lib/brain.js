@@ -673,7 +673,7 @@ export const settings = {
   /**
    * Writes config.json; it applies at once.
    * @param {{ model?: string, thinkingLevel?: string, notifications?: boolean, agentNotifications?: boolean, quietSpaces?: string[],
-   *   appearance?: "system" | "light" | "dark", webSearch?: boolean, computerUse?: boolean, onboarded?: boolean,
+   *   appearance?: "system" | "light" | "dark", webSearch?: boolean, computerUse?: boolean, onboarded?: boolean, crashReports?: boolean,
    *   instructions?: string[], skills?: string[], server?: { name: string, enabled: boolean } }} change
    */
   set: (change) => call("settings.set", change),

@@ -33,11 +33,17 @@ int clock_gettime(clockid_t clock, struct timespec *ts) {
     return 0;
 }
 
-// sandboxed scripts run in UTC: no tz database, offset 0. quickjs only reads
-// tm_gmtoff on this path.
+// Spaces: the host's time zone, as the offset east of UTC in minutes at a
+// moment (seconds since the epoch). A browser knows it (`Date`); with it a
+// script's `getHours()` is the reader's, as it is in the app.
+__attribute__((import_module("env"), import_name("__rquickjs_host_tz_offset_min")))
+extern double __rquickjs_host_tz_offset_min(double seconds);
+
+// no tz database here: quickjs only reads tm_gmtoff on this path, and that is
+// the host's offset at that moment.
 struct tm *localtime_r(const time_t *restrict t, struct tm *restrict tm) {
-    (void)t;
     memset(tm, 0, sizeof(*tm));
+    tm->tm_gmtoff = (long)__rquickjs_host_tz_offset_min((double)*t) * 60;
     return tm;
 }
 

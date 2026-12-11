@@ -177,7 +177,7 @@ SOURCE = {
              '<a href="/github">GitHub</a>.',
 }
 
-# What's new: each version's notes, in a visitor's words. 0.1.7 to 0.1.35 are the notes of the signed update.json each
+# What's new: each version's notes, in a visitor's words. 0.1.7 to 0.1.36 are the notes of the signed update.json each
 # release published; 0.1.0 to 0.1.6, which had none, are the commits that prepared them. 0.1.13 was prepared but no
 # signed update or download of it is in the history, so it is left out.
 CHANGES = {
@@ -191,6 +191,10 @@ CHANGES = {
     "files": 'The files of each version since 0.1.26 are on <a href="/github/releases">GitHub</a>.',
     # (version, date, systems, notes)
     "versions": [
+        ("0.1.36", "2026-12-09", "mwl",
+         "The agent starts answering sooner. A space's web page on an iPhone no longer goes white after the app was "
+         "in the background. A conversation no longer jumps at the edge of a long thinking step, and on a phone a "
+         "press on the prompt field no longer opens what lies behind it."),
         ("0.1.35", "2026-12-05", "mwl",
          "On Windows, closing the window no longer quits Spaces: it keeps running behind its icon in the notification "
          "area, so updaters, a paired phone and work under way go on. A click on the icon opens the window, a "

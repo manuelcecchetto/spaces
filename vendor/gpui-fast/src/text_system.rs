@@ -248,18 +248,10 @@ pub(crate) enum CachedFont {
     Missing(Arc<anyhow::Error>),
 }
 
-impl TextSystem {
-    /// Create a new TextSystem with the given platform text system.
-    pub fn new(platform_text_system: Arc<dyn PlatformTextSystem>) -> Self {
-        let (sender, receiver) = async_channel::bounded(MAX_REPORTED_MISSING_GLYPHS);
-        let missing_glyph_generation = Arc::<AtomicUsize>::default();
-        TextSystem {
-            platform_text_system,
-            font_metrics: RwLock::default(),
-            raster_bounds: RwLock::default(),
-            font_ids_by_font: RwLock::default(),
-            wrapper_pool: Mutex::default(),
-            fallback_font_stack: smallvec![
+/// The fonts tried when the one asked for is not there. A browser has no system fonts, so there the last resort
+/// is one the page loaded itself.
+fn last_resorts() -> SmallVec<[Font; 2]> {
+    let mut stack: SmallVec<[Font; 2]> = smallvec![
                 // TODO: Remove this when Linux have implemented setting fallbacks.
                 font(".ZedMono"),
                 font(".ZedSans"),
@@ -271,7 +263,25 @@ impl TextSystem {
                 font("Noto Sans"),    // KDE
                 font("DejaVu Sans"),
                 font("Arial"), // macOS, Windows
-            ],
+            ];
+    if cfg!(target_family = "wasm") {
+        stack.insert(0, font("Inter"));
+    }
+    stack
+}
+
+impl TextSystem {
+    /// Create a new TextSystem with the given platform text system.
+    pub fn new(platform_text_system: Arc<dyn PlatformTextSystem>) -> Self {
+        let (sender, receiver) = async_channel::bounded(MAX_REPORTED_MISSING_GLYPHS);
+        let missing_glyph_generation = Arc::<AtomicUsize>::default();
+        TextSystem {
+            platform_text_system,
+            font_metrics: RwLock::default(),
+            raster_bounds: RwLock::default(),
+            font_ids_by_font: RwLock::default(),
+            wrapper_pool: Mutex::default(),
+            fallback_font_stack: last_resorts(),
             font_generation: Arc::default(),
             missing_glyph_reporter: Arc::new(MissingGlyphReporter {
                 generation: missing_glyph_generation.clone(),

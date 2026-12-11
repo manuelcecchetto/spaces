@@ -3,7 +3,7 @@
 # Distribution certificate and its App Store profile. With UPLOAD=1 it also sends it to App Store Connect.
 #
 # Needs: the iOS release binary (cargo build --release --target aarch64-apple-ios --bin spaces, with the private
-# toolchain AGENTS.md names), Xcode, SPACES_IOS_IDENTITY (the Apple Distribution identity), and in ~/.spaces-signing (SPACES_SIGNING): appstore.mobileprovision, asc.json and
+# toolchain AGENTS.md names), Xcode, and in ~/.spaces-signing (SPACES_SIGNING): appstore.mobileprovision, asc.json and
 # its AuthKey_<id>.p8 (App Store Connect API key), keychain-password for SPACES_SIGN_KEYCHAIN.
 # The version is Cargo.toml's; the build number is the time (BUILD=<n> to choose one), since every upload needs a
 # higher one. Usage: sh scripts/ipa.sh
@@ -11,7 +11,10 @@ set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SIGNING=${SPACES_SIGNING:-$HOME/.spaces-signing}
 KEYCHAIN=${SPACES_SIGN_KEYCHAIN:-$HOME/Library/Keychains/spaces-codesign.keychain-db}
-IDENTITY=${SPACES_IOS_IDENTITY:?name the Apple Distribution identity to sign with}
+# The first Apple Distribution identity in the signing keychain, unless SPACES_IOS_IDENTITY names one: no person's
+# name is written here.
+IDENTITY=${SPACES_IOS_IDENTITY:-$(security find-identity -v -p codesigning "$KEYCHAIN" 2>/dev/null | sed -n 's/.*"\(Apple Distribution: .*\)"$/\1/p' | head -n 1)}
+[ -n "$IDENTITY" ] || { echo "no Apple Distribution identity in $KEYCHAIN: set SPACES_IOS_IDENTITY" >&2; exit 1; }
 BINARY=${SPACES_IOS_BINARY:-$ROOT/target/aarch64-apple-ios/release/spaces}
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
 OUT=$ROOT/target/ios; WORK=$OUT/work; APP=$WORK/Payload/Spaces.app

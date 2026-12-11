@@ -21,8 +21,9 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
-    time::{Duration, Instant},
+    time::Duration,
 };
+use instant::Instant;
 
 use gpui::{
     App, ElementId, Entity, EntityId, FocusHandle, Focusable as _, Pixels, Point,

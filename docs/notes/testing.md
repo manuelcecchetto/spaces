@@ -64,8 +64,8 @@ something; put only a rule that holds every time in `AGENTS.md`.
   core while an updater ran because each spinner step rebuilt `main.js`; 6 to 8 % once the spinner was a view of
   its own.
 - A panic on the window's thread ends the program with no system crash report (GPUI draws from system callbacks).
-  `src/crash.rs` writes it to `~/Library/Logs/Spaces/crash-<unix time>.log` with a backtrace and opens the
-  installed app again if it had run 20 s. Look there first when the person says the window closed. A display set in
+  `src/crash.rs` writes it to `~/Library/Logs/Spaces/crash-<unix time>.log` (a scratch home: `<home>/logs/`) with a
+  backtrace and opens the installed app again if it had run 20 s. Look there first when the person says the window closed. A display set in
   a hover, press or focus style crashed it once (`vendor/gpui-fast/PATCH.md`); the brain refuses it at publish
   (`brain/src/hazards.ts`).
 - Start a scratch window so its pid is the window's own: `nohup sh -c 'cd "$H" && exec env SPACES_DEV_INPUT=1
@@ -95,3 +95,39 @@ something; put only a rule that holds every time in `AGENTS.md`.
   stripped, so sample a debug build on a copy of the home (`app/` without `update.js`, values copied with
   `data.get`/`data.set`, never `brain.sqlite`, whose durable runs would resume) to read the stacks. Evidence: 2026-11-17, a
   copied `brain.sqlite` resumed the person's running turn in the copy, which failed only because the copy had no login.
+- Which view renders slowly (2026-12-11, render-under-16ms). The window logs "a script render of <Class> took N ms"
+  for any render over 100 ms, and the warning while one runs names the class too (`vendor/gpui-shell/PATCH.md`,
+  "Render counts on request"); `SPACES_RENDER_LOG=<file>` gives every class's renders, total and slowest per 10 s.
+  To measure the person's real spaces without touching their home: clone their `app/` into a scratch home, drop
+  every `update.js` and `brain/*.mjs` in one commit, start it, copy their data over the brains' sockets
+  (`data.keys`, then `data.get` from theirs and `data.set` into the scratch one: 1,107 keys, 20 MB in seconds),
+  open spaces with `ui.emit '{"name":"open","value":"<id>"}'` and a long chat with `SPACES_DEV_MODEL=1` and
+  `chat.send '{"text":"synthetic 120 3000","model":"spaces-dev/synthetic"}'`, then `ui.emit` `visit`. Publish a
+  change into it with `publish` from `brain/src/app.ts` (window stopped), or swap one file in `live/` for an A/B run.
+  A right click from `dev.input` sent right after a space opens can miss: the sidebar is still settling; wait a
+  second. Found that way: a code-review space of the owner's re-filtered 3,000 runs 40 times a render (137 ms), and the
+  sidebar built every space row's right-click menu at each render (24 ms with 50 rows); see `docs/notes/window.md`.
+- Opt-in crash reports (2026-12-10, pulse): three kinds of crash log now land in the crash folder, the installed app's
+  logs or `<SPACES_HOME>/logs` for a scratch home: a panic (`crash-<t>.log`, `src/crash.rs`), a brain that ended
+  without being asked (`crash-<t>-brain.log`, written by the window from its exit status, or by the brain itself for an
+  uncaught error), and a view that failed to render (`crash-<t>-render.log`: gpui-shell now logs `render failed: …`,
+  `vendor/gpui-shell/PATCH.md`, and the brain keeps ten a day). `brain/src/crash-reports.ts` makes each into
+  `reports/<log>.json` with nothing of the person (paths under the home, user and host names, addresses, emails,
+  tokens, space ids and data keys, quoted text); config.json's `crashReports` is absent until the window asks once, when
+  the first report waits, and Settings › General toggles it (off unless yes). Sending is a stub: `reports/outbox.jsonl`.
+  Force one in a scratch window with `scratch.sh input <home> '{"type":"panic"}'` (its message names the home on
+  purpose). Check reports with `scripts/check-personal-data.sh --reports <dir>`; the same check over the raw logs
+  fails, which is the negative control. Tried: a panic, a SIGKILLed brain and a space whose render throws each gave a
+  report, the check passed on all of them and on the three real panic logs of a working Mac, "Don't send" and the
+  toggle were clicked in a scratch window.
+
+## The space bar in the notch was a misread picture (2026-12-10)
+
+The launch checklist's "space bar lost in the notch" (QA sweep, 2026-11-20: "a b c" arrives as "abc" over a space that
+scrolls) did not reproduce on 0.1.36. In a scratch window with made-up spaces, "a b c" typed into the notch over Reading,
+Groceries and Spending (after ⌘K, as one `text` input and as separate `key` "space" strokes, and after scrolling the
+space before and between the words) gave "a b c" and "a b c d e" in every crop of the picture; the home field gave
+"x y z". The text that `scratch.sh look` lists beside a picture read each of them as "abc", "mno", "xyz": the OCR drops
+a single space in short words at the notch's size. That reading is what the sweep took for the bug. No key binding takes
+"space" outside a Popover or Select context, and the notch's field sits in neither. Before calling a typing bug, crop
+and enlarge the field in the picture (Pillow) instead of trusting the listed text.

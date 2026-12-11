@@ -1,7 +1,7 @@
 //! Spaces: how often each view's script renders and how long it takes, written to the file `SPACES_RENDER_LOG`
 //! names, a line every ten seconds (see `PATCH.md`). Without the variable nothing is counted.
 //!
-//! A line is `{"t": <ms since 1970>, "secs": 10, "views": {"<class>": [renders, ms]}, "draws": [n, ms]}`: `views`
+//! A line is `{"t": <ms since 1970>, "secs": 10, "views": {"<class>": [renders, ms, slowest ms]}, "draws": [n, ms]}`: `views`
 //! by the class of the view (its constructor's name), `draws` every view drawn again from its last description
 //! without the script (materialize), which is what each frame of an animation costs.
 
@@ -26,7 +26,7 @@ pub(crate) static DRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 struct Log {
     path: std::path::PathBuf,
     since: Instant,
-    views: HashMap<String, (u64, Duration)>,
+    views: HashMap<String, (u64, Duration, Duration)>,
     draws: (u64, Duration),
 }
 
@@ -44,18 +44,60 @@ pub(crate) fn enabled() -> bool {
     log().is_some()
 }
 
+thread_local! {
+    /// The classes of the views whose script `render` is running now, innermost last.
+    static RENDERING: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Marks a view's render as running until it is dropped, so the slow-render warning can name it.
+pub(crate) struct Rendering;
+
+impl Rendering {
+    pub(crate) fn enter(class: &str) -> Self {
+        RENDERING.with_borrow_mut(|stack| stack.push(class.to_owned()));
+        Rendering
+    }
+}
+
+impl Drop for Rendering {
+    fn drop(&mut self) {
+        RENDERING.with_borrow_mut(|stack| {
+            stack.pop();
+        });
+    }
+}
+
+/// The class of the view whose render is running now, if one is.
+pub(crate) fn rendering() -> Option<String> {
+    RENDERING.with_borrow(|stack| stack.last().cloned())
+}
+
+/// A render this long is said in the log as it ends, with its time: the warning while it runs says only "over".
+const SLOW: Duration = Duration::from_millis(100);
+
 /// One render of a view of class `class` that took `took`.
 pub(crate) fn render(class: &str, took: Duration) {
     RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if took > SLOW {
+        tracing::warn!(target: "gpui_shell::render", "a script render of {class} took {} ms", took.as_millis());
+    }
     let Some(log) = log() else { return };
     let Ok(mut log) = log.lock() else { return };
     let entry = log.views.entry(class.to_owned()).or_default();
     entry.0 += 1;
     entry.1 += took;
+    entry.2 = entry.2.max(took);
     // A render is always followed by a draw, which writes the line.
 }
 
+/// A browser has no log file and its GPUI no layout counters.
+#[cfg(target_family = "wasm")]
+pub(crate) fn draw(_: Duration, _: &mut gpui::Window) {
+    DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// One view drawn again from its description, which took `took`.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn draw(took: Duration, window: &mut gpui::Window) {
     DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let Some(log) = log() else { return };
@@ -92,7 +134,7 @@ fn flush(log: &mut Log, frames: Option<serde_json::Value>) {
     }
     let ms = |d: Duration| (d.as_secs_f64() * 10_000.).round() / 10.;
     let views: serde_json::Map<String, serde_json::Value> =
-        log.views.drain().map(|(class, (n, took))| (class, serde_json::json!([n, ms(took)]))).collect();
+        log.views.drain().map(|(class, (n, took, max))| (class, serde_json::json!([n, ms(took), ms(max)]))).collect();
     let line = serde_json::json!({
         "t": SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis() as u64),
         "secs": (secs.as_secs_f64() * 10.).round() / 10.,

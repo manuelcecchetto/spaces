@@ -157,7 +157,7 @@ test("pairing an iPhone keeps a computer's link copied before it, and replaces o
 
 test("a request knows which device sent it, and a device names and profiles itself alone", async () => {
 	// A pairing never used is replaced by the next, so each connects before the next is paired.
-	const pairing = (await invoke("remote.pair", { name: "Mathias" })) as Pairing;
+	const pairing = (await invoke("remote.pair", { name: "Anna" })) as Pairing;
 	const { ask, socket } = await session(pairing);
 	await ask("remote.me");
 	const other = (await invoke("remote.pair", { name: "Other" })) as Pairing;
@@ -167,13 +167,13 @@ test("a request knows which device sent it, and a device names and profiles itse
 	assert.equal(await invoke("test.caller", {}), "host", "this Mac's own requests are the host's");
 	assert.deepEqual(((await ask("remote.me")) as { id: string }).id, pairing.id);
 	assert.equal(await ask("remote.profile", { profile: { photo: "uploads/me.jpg" } }), null);
-	assert.equal(await ask("remote.name", { name: "Mathias's iPhone" }), null);
+	assert.equal(await ask("remote.name", { name: "Anna's iPhone" }), null);
 	// Another device cannot change it; this Mac can.
 	assert.match(String(await theirs.ask("remote.name", { id: pairing.id, name: "x" })), /only its own/);
 	await invoke("remote.name", { id: other.id, name: "Renamed here" });
 	const listed = (await invoke("remote.devices", {})) as { id: string; name: string; profile: Record<string, unknown> }[];
 	const mine = listed.find((one) => one.id === pairing.id)!;
-	assert.equal(mine.name, "Mathias's iPhone");
+	assert.equal(mine.name, "Anna's iPhone");
 	assert.deepEqual(mine.profile, { photo: "uploads/me.jpg" });
 	assert.equal(listed.find((one) => one.id === other.id)?.name, "Renamed here");
 	assert.match(String(await ask("remote.profile", { profile: { photo: "x".repeat(20_000) } })), /at most/);

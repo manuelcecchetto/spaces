@@ -1,5 +1,6 @@
 // Settings › General, the first section: light or dark and the zoom, whether Spaces may show notifications (what
-// macOS allows, the agent's own), Spaces' own version and its update (`update` topic, brain/src/update.ts), and a new
+// macOS allows, the agent's own), whether it sends crash reports (off until the person says yes: brain/src/crash-reports.ts),
+// Spaces' own version and its update (`update` topic, brain/src/update.ts), and a new
 // version of the app that is waiting. Where the data is kept, Undo and Start over are Data & history (data.js). Its
 // id stays "app"; "notifications" opens it too (settings.js, MOVED).
 
@@ -48,12 +49,15 @@ export default class AppSettings extends View {
     this.note = null;
     /** Redraws this view later with its own cx: a press in a dialog has the dialog's (as main.js's `later`). */
     this.later = (/** @type {(cx: Context) => void} */ work) => cx.timer.after(0, work);
+    /** Whether crash reports are sent: off unless the person said yes. */
+    this.crashReports = false;
     follow(cx, "settings", (value) => {
       this.version = value?.version ?? null;
       this.appearance = value?.appearance ?? "system";
       this.notify = value?.notifications !== false;
       this.agent = value?.agentNotifications !== false;
       this.notifier = typeof value?.notifier === "string" ? value.notifier : null;
+      this.crashReports = value?.crashReports === true;
     });
     /** Spaces' own update, as the brain says: `{ current, state, version?, progress?, error?, checkedAt? }`. */
     this.update = { state: "off" };
@@ -231,6 +235,14 @@ export default class AppSettings extends View {
           "About",
           [
             this.versionRow(cx),
+            setting(
+              {
+                title: "Send crash reports",
+                words: "When Spaces stops unexpectedly, send where it failed. Never your files, names, spaces or data.",
+                control: toggle("app-crash-reports", this.crashReports, (on) => settings.set({ crashReports: on }), cx),
+              },
+              cx,
+            ),
             setting(
               {
                 title: "Introduction",

@@ -14,6 +14,7 @@
 // The code runs in the brain's process with its rights, as the agent's shell commands do; it is published, checked
 // and undone like the rest of the app.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { brainCrashed } from "./crash-reports.ts";
 import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -1227,6 +1228,7 @@ export function startAdditions(
 	process.on("uncaughtException", (error) => {
 		if (blame(error)) return;
 		console.error(error);
+		brainCrashed(error);
 		process.exit(1);
 	});
 }

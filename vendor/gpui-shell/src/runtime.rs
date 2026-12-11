@@ -135,21 +135,20 @@ fn path_digest(root: &Path) -> u64 {
 /// author what was expected and, when it can tell, where the application
 /// actually is.
 pub fn resolve_app_root(path: &Path, entry: &str) -> Result<PathBuf> {
-    let candidate = if path.is_file() {
+    let candidate = if crate::files::is_file(path) {
         path.parent().map(Path::to_path_buf).unwrap_or_default()
     } else {
         path.to_path_buf()
     };
 
-    if !candidate.exists() {
+    if !crate::files::exists(&candidate) {
         return Err(anyhow!("`{}` does not exist", path.display()));
     }
 
-    let root = candidate
-        .canonicalize()
+    let root = crate::files::canonicalize(&candidate)
         .map_err(|error| anyhow!("cannot read `{}`: {error}", candidate.display()))?;
 
-    if root.join(entry).is_file() {
+    if crate::files::is_file(&root.join(entry)) {
         return Ok(root);
     }
 

@@ -297,7 +297,7 @@ impl PluginManifest {
     /// in one pass and "missing field `id`" is not actionable without it.
     pub fn read(directory: &Path) -> Result<Self, ManifestError> {
         let path = directory.join(MANIFEST_FILE);
-        let source = std::fs::read_to_string(&path).map_err(|error| ManifestError {
+        let source = crate::files::read(&path).and_then(|bytes| String::from_utf8(bytes).map_err(std::io::Error::other)).map_err(|error| ManifestError {
             path: Some(path.clone()),
             problem: ManifestProblem::Unreadable(error.to_string()),
         })?;

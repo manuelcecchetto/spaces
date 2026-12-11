@@ -1,0 +1,40 @@
+# A spike: does the app's renderer draw in a browser? Not part of the app's build.
+[package]
+name = "spaces-web"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[workspace]
+
+[dependencies]
+gpui = { package = "gpui-fast", version = "=0.1.15" }
+gpui_platform = { package = "gpui-fast-platform", version = "=0.1.15" }
+wasm-bindgen = "0.2"
+getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+gpui-shell = { version = "=0.9.1", default-features = false, features = ["quickjs", "gpui-fast", "components"] }
+gpui-component = { version = "=0.9.1", features = ["gpui-fast"] }
+serde_json = "1"
+js-sys = "0.3"
+anyhow = "1"
+async-channel = "2"
+cap-std = "*"
+
+[patch.crates-io]
+cap-std = { path = "../shims/cap-std" }
+fs2 = { path = "../shims/fs2" }
+wait-timeout = { path = "../shims/wait-timeout" }
+smol = { path = "../shims/smol" }
+quickjs-jit-stdlib = { path = "../quickjs-jit-stdlib" }
+gpui-shell = { path = "../../vendor/gpui-shell" }
+gpui-base = { path = "../../vendor/gpui-base" }
+gpui-fps = { path = "../../vendor/gpui-fps" }
+quickjs-jit-sys = { path = "../../vendor/quickjs-jit-sys" }
+gpui-fast = { path = "../../vendor/gpui-fast" }
+gpui-fast-platform = { path = "../../vendor/gpui-fast-platform" }
+
+[profile.release]
+opt-level = "s"

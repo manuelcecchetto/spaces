@@ -238,6 +238,12 @@ impl Asset for WebImage {
     }
 }
 
+#[cfg(target_family = "wasm")]
+fn fetch_web_image(_: &Capabilities, _: &str) -> Result<Vec<u8>, ImageCacheError> {
+    Err(ImageCacheError::Asset("web pictures are not loaded in a browser yet".into()))
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn fetch_web_image(capabilities: &Capabilities, address: &str) -> Result<Vec<u8>, ImageCacheError> {
     use std::io::Read as _;
     let failed = |message: String| ImageCacheError::Asset(message.into());
@@ -290,11 +296,11 @@ fn denied_image() -> ImageCacheError {
     )
 }
 
-fn image_url(capabilities: &Capabilities, value: &str) -> Result<reqwest::Url, ImageCacheError> {
+fn image_url(capabilities: &Capabilities, value: &str) -> Result<crate::WebUrl, ImageCacheError> {
     if !is_openable_url(value) {
         return Err(denied_image());
     }
-    let url = reqwest::Url::parse(value).map_err(|_| denied_image())?;
+    let url = crate::WebUrl::parse(value).map_err(|_| denied_image())?;
     // Do not turn document-supplied userinfo into implicit HTTP credentials.
     if !url.username().is_empty() || url.password().is_some() {
         return Err(denied_image());
@@ -314,7 +320,7 @@ fn image_url(capabilities: &Capabilities, value: &str) -> Result<reqwest::Url, I
 async fn request_image(
     client: Arc<dyn HttpClient>,
     capabilities: Capabilities,
-    mut url: reqwest::Url,
+    mut url: crate::WebUrl,
 ) -> Result<Vec<u8>, ImageCacheError> {
     for redirects in 0..=MAX_REDIRECTS {
         url = image_url(&capabilities, url.as_str())?;

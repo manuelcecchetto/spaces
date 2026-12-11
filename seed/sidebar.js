@@ -140,7 +140,17 @@ export const Sidebar = (Base) =>
         const within = this.placed[id]?.within ?? null;
         return within !== null && ids.has(within) ? within : null;
       };
-      const under = (/** @type {string | null} */ id) => this.spaces.filter((entry) => parent(entry.id) === id);
+      // Each space's children, found once: filtering every space for each row and each space within it was most of
+      // the sidebar's time with ninety spaces (16 ms of each window render; docs/notes/window.md, 2026-12-11).
+      /** @type {Map<string | null, Space[]>} */
+      const children = new Map();
+      for (const entry of this.spaces) {
+        const up = parent(entry.id);
+        const kids = children.get(up);
+        if (kids) kids.push(entry);
+        else children.set(up, [entry]);
+      }
+      const under = (/** @type {string | null} */ id) => children.get(id) ?? [];
       /**
        * `lines` says, for each level above the row's parent, whether that level's line goes on past the row; `last`,
        * whether the row is its parent's last (`guides`).
@@ -224,6 +234,8 @@ export const Sidebar = (Base) =>
         );
         // A right click on the row opens its menu: deleting the space, held to be sure.
         const within = inside.map((kid) => kid.name);
+        // Closed, its menu is not built (below): forgotten as `menu` would have it, so it comes in again when it opens.
+        if (this.spaceMenu !== entry.id) arrived(`space-${entry.id}-menu`, cx, { shown: false });
         const withMenu = Popover.new(`space-menu-${entry.id}`)
           .mouse_button("right")
           .anchor(menuDown ? "top_left" : "bottom_left")
@@ -234,7 +246,8 @@ export const Sidebar = (Base) =>
             cx.notify();
           })
           .trigger(row)
-          .content(
+          // Built only while open: every row's menu built at each render was most of the rest.
+          .when(this.spaceMenu === entry.id, (el) => el.content(
             menu(cx, { id: `space-${entry.id}`, open: this.spaceMenu === entry.id, above: !menuDown })
               .w(MENU)
               .when(!menuDown, (el) => el.mb(space.xs))
@@ -252,7 +265,7 @@ export const Sidebar = (Base) =>
                         : []),
                     ],
               ),
-          );
+          ));
         const placed = h_flex()
           .id(`placed-${entry.id}`)
           .w_full()

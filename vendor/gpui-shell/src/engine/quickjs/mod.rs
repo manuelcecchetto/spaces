@@ -1496,6 +1496,7 @@ pub struct ShellRuntime {
     /// into unrelated runtimes. Production builds do not carry this field and
     /// continue to construct the normal system-configured client in `fetch`.
     #[cfg(test)]
+    #[cfg(not(target_family = "wasm"))]
     test_http_client: RefCell<Option<reqwest::blocking::Client>>,
     /// The QuickJS context currently executing, while one is.
     ///
@@ -1815,6 +1816,7 @@ impl ShellRuntime {
             terminal_job_error: RefCell::new(None),
             metrics: Metrics::default(),
             #[cfg(test)]
+            #[cfg(not(target_family = "wasm"))]
             test_http_client: RefCell::new(None),
             context,
             app_modules,
@@ -2310,7 +2312,7 @@ impl ShellRuntime {
             );
         }
 
-        let dependencies = if root.join(crate::plugin::MANIFEST_FILE).is_file() {
+        let dependencies = if crate::files::is_file(&root.join(crate::plugin::MANIFEST_FILE)) {
             let manifest = crate::plugin::PluginManifest::read(&root)?;
             let dependencies = self.dependency_store.materialize_all(&manifest)?;
             // Beside the declarations, and for the same reason: the process
@@ -5471,24 +5473,19 @@ impl ShellRuntime {
             let render: Function = instance
                 .get("render")
                 .map_err(|_| js_error::error(ctx, "view class has no render(cx) method"))?;
-            // Spaces: counted by class when `SPACES_RENDER_LOG` is set (`render_log.rs`).
-            let class = crate::render_log::enabled().then(|| {
-                instance
-                    .get::<_, Object>("constructor")
-                    .and_then(|constructor| constructor.get::<_, String>("name"))
-                    .unwrap_or_default()
-            });
-            let started = std::time::Instant::now();
+            // Spaces: the view's class names it in the slow-render warning, and counts it when `SPACES_RENDER_LOG`
+            // is set (`render_log.rs`).
+            let class: String = instance
+                .get::<_, Object>("constructor")
+                .and_then(|constructor| constructor.get::<_, String>("name"))
+                .unwrap_or_default();
+            let _rendering = crate::render_log::Rendering::enter(&class);
+            let started = instant::Instant::now();
             let produced: Value = render.call((
                 This(instance),
                 context_object(ctx, ContextBinding::Call(generation))?,
             ))?;
-            match class {
-                Some(class) => crate::render_log::render(&class, started.elapsed()),
-                None => {
-                    crate::render_log::RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
-            }
+            crate::render_log::render(&class, started.elapsed());
             element_id(ctx, &produced)
         })
     }
@@ -5897,8 +5894,8 @@ impl AppModules {
         };
 
         for candidate in [joined.clone(), joined.with_extension("js")] {
-            if candidate.is_file() {
-                return candidate.canonicalize().ok().map(|path| (path, boundary));
+            if crate::files::is_file(&candidate) {
+                return crate::files::canonicalize(&candidate).ok().map(|path| (path, boundary));
             }
         }
         None
@@ -6044,6 +6041,13 @@ fn file_url(path: &Path) -> String {
     url
 }
 
+#[cfg(target_family = "wasm")]
+fn read_module_source(path: &Path) -> Result<String> {
+    let bytes = crate::files::read(path).with_context(|| format!("reading module {}", path.display()))?;
+    String::from_utf8(bytes).with_context(|| format!("reading module {}", path.display()))
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn read_module_source(path: &Path) -> Result<String> {
     use std::io::Read as _;
 

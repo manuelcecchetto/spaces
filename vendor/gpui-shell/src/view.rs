@@ -293,7 +293,12 @@ impl ScriptView {
                 self.error = None;
                 self.refused = None;
             }
-            Err(error) => self.error = Some(error.to_string()),
+            Err(error) => {
+                // Logged once per failed build (Spaces' patch): it was drawn in the view and nowhere else, so neither
+                // the agent nor a crash report heard of it.
+                tracing::error!("render failed: {error}");
+                self.error = Some(error.to_string());
+            }
         }
     }
 
@@ -369,7 +374,7 @@ impl Render for ScriptView {
             (None, Some(message)) => Some((ViewFailure::Render, message)),
             (None, None) => None,
         };
-        let drawn = std::time::Instant::now();
+        let drawn = instant::Instant::now();
         let element = match (failure, self.current.as_ref()) {
             (None, Some(snapshot)) => materialize(&self.runtime, snapshot, window, cx),
             // A build that failed left the last good snapshot in place, so the

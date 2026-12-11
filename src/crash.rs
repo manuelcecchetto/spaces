@@ -1,5 +1,10 @@
-//! What happens when the window's program panics: the panic is written to `~/Library/Logs/Spaces/crash-*.log`
-//! with its backtrace, and the installed app opens again where it was, as if it had blinked.
+//! What happens when the window's program panics: the panic is written to `crash-<unix time>.log` in the crash folder
+//! (`dir`: `~/Library/Logs/Spaces`, or `<SPACES_HOME>/logs` for a scratch home) with its backtrace, and the installed
+//! app opens again where it was, as if it had blinked. A brain that ends on its own (a crash, a signal, a heap that ran
+//! out) leaves `crash-<unix time>-brain.log` there too (`brain_stopped`), unless it wrote one itself just before.
+//!
+//! These logs stay on the computer as they are, paths and all. The brain turns each into a report with nothing
+//! personal in it, and sends those only when the person said yes (`brain/src/crash-reports.ts`).
 //!
 //! A panic on the window's thread ends the program: GPUI draws from callbacks of the system, which a panic cannot
 //! unwind through. Without this the window was simply gone, with no report from the system and no trace of why
@@ -19,8 +24,36 @@ const SETTLED: std::time::Duration = std::time::Duration::from_secs(20);
 
 static STARTED: OnceLock<Instant> = OnceLock::new();
 
-fn logs() -> Option<PathBuf> {
-    crate::paths::logs()
+/// Where crash logs are written and read: a scratch home's own `logs` folder, else the installed app's logs. The brain
+/// is told it (`SPACES_CRASH_DIR`, `brain.rs`), so a scratch window never writes into the person's logs.
+pub fn dir() -> Option<PathBuf> {
+    match std::env::var_os("SPACES_HOME") {
+        Some(home) => Some(PathBuf::from(home).join("logs")),
+        None => crate::paths::logs(),
+    }
+}
+
+/// How recently the brain must have written its own crash log for its end not to get a second one.
+const BRAIN_WROTE: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Writes `crash-<t>-brain.log` for a brain that ended by itself with `status`, unless the brain wrote one for this
+/// end already (it does for an error it can still catch: `brain/src/crash-reports.ts`). One that ran out of memory
+/// or was killed cannot, and this is all there is of it.
+pub fn brain_stopped(status: &str) {
+    let Some(dir) = dir() else { return };
+    let recent = std::fs::read_dir(&dir).into_iter().flatten().flatten().any(|entry| {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        name.starts_with("crash-")
+            && name.ends_with("-brain.log")
+            && entry.metadata().and_then(|meta| meta.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age < BRAIN_WROTE)
+    });
+    if recent {
+        return;
+    }
+    let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_secs());
+    let report = format!("Spaces {} brain stopped at {at} (unix)\nthe brain stopped ({status})\n", env!("CARGO_PKG_VERSION"));
+    let _ = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join(format!("crash-{at}-brain.log")), report));
 }
 
 /// Installs the hook. Call once, first thing in `main`.
@@ -37,7 +70,7 @@ pub fn install() {
             env!("CARGO_PKG_VERSION"),
             std::backtrace::Backtrace::force_capture(),
         );
-        let written = logs().and_then(|dir| {
+        let written = dir().and_then(|dir| {
             std::fs::create_dir_all(&dir).ok()?;
             let path = dir.join(format!("crash-{at}.log"));
             std::fs::File::create(&path).ok()?.write_all(report.as_bytes()).ok()?;

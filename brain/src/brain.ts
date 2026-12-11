@@ -46,6 +46,7 @@ import { emitUi, setActive } from "./ui.ts";
 import { EXA_KEY } from "./web.ts";
 import { extraOf, notificationAnswered, notify, pause, readUpdaters, runUpdate, seen, startUpdates } from "./updates.ts";
 import { checkNow, install, startUpdate } from "./update.ts";
+import { renderFailed, settleCrashReports } from "./crash-reports.ts";
 
 const context = BACKGROUND_CONTEXT;
 /** The exit code that tells the window the storage failed and a new brain should start (`src/brain.rs`). */
@@ -228,6 +229,8 @@ async function settings(): Promise<Json> {
 		// Editor's), or null before the app said.
 		notifier: notifier.status,
 		appearance: readConfig().appearance ?? "system",
+		// Whether crash reports are sent: null until the person was asked (`crash-reports.ts`).
+		crashReports: readConfig().crashReports ?? null,
 		// False only in a home nobody has used yet: the window then opens with the introduction.
 		onboarded: readConfig().onboarded ?? used,
 		// Where the app keeps everything, and the version of Spaces, for Settings to show.
@@ -508,7 +511,10 @@ handle("host.loaded", (params) => {
 	return null;
 });
 handle("host.errors", (params) => {
-	reportErrors(Array.isArray(params.lines) ? params.lines.filter((line) => typeof line === "string") : []);
+	const lines = Array.isArray(params.lines) ? params.lines.filter((line) => typeof line === "string") : [];
+	reportErrors(lines);
+	// A view that failed to render is kept for a crash report (`crash-reports.ts`).
+	for (const line of lines) if (line.startsWith("render failed:")) renderFailed(line);
 	return null;
 });
 handle("host.looked", (params) => {
@@ -791,7 +797,7 @@ handle("settings.set", async (params) => {
 	if (level !== undefined) change.thinkingLevel = level;
 	const appearance = (["system", "light", "dark"] as const).find((one) => one === params.appearance);
 	if (appearance !== undefined) change.appearance = appearance;
-	for (const key of ["notifications", "agentNotifications", "webSearch", "computerUse", "codeMode", "onboarded"] as const) if (typeof params[key] === "boolean") change[key] = params[key];
+	for (const key of ["notifications", "agentNotifications", "webSearch", "computerUse", "codeMode", "onboarded", "crashReports"] as const) if (typeof params[key] === "boolean") change[key] = params[key];
 	if (Array.isArray(params.quietSpaces)) change.quietSpaces = params.quietSpaces.filter((id): id is string => typeof id === "string");
 	for (const key of ["instructions", "skills"] as const) {
 		const list = params[key];
@@ -810,7 +816,7 @@ handle("settings.set", async (params) => {
 	writeConfig(change);
 	applyConfig();
 	return null;
-}, "Changes config.json and applies it at once: { model?, thinkingLevel?, appearance?: \"system\" | \"light\" | \"dark\", notifications?, agentNotifications?, webSearch?, computerUse?, codeMode?, onboarded?, quietSpaces?: [space], instructions?: [path], skills?: [path], server?: { name, enabled } }; what it does not name is left as it is.");
+}, "Changes config.json and applies it at once: { model?, thinkingLevel?, appearance?: \"system\" | \"light\" | \"dark\", notifications?, agentNotifications?, webSearch?, computerUse?, codeMode?, onboarded?, crashReports?, quietSpaces?: [space], instructions?: [path], skills?: [path], server?: { name, enabled } }; what it does not name is left as it is.");
 // The person's own files and folders, chosen where they are: nothing is copied.
 handle("settings.choose", async (params) => (await choose({ multiple: true, directories: params.directories === true, prompt: "Choose" })).map(tilde) as Json, "The system's dialog on this computer for the person's own files or folders, left where they are: { directories? } gives their paths, from ~/.");
 handle("settings.editConfig", () => {
@@ -827,6 +833,7 @@ handle("computer.grant", () => {
 /** Applies config.json as it is now: the web tools, code mode, the MCP servers, and what Settings shows. */
 function applyConfig(): void {
 	refreshApp();
+	settleCrashReports();
 	applyCodeMode(registry);
 	mcp.reload();
 	settingsChanged();
@@ -1074,6 +1081,8 @@ await loadAdditions(await head());
 whenLive((commit) => void loadAdditions(commit));
 
 startRemote();
+// The crash logs of earlier runs: reported, or waiting for the person's answer (`crash-reports.ts`).
+settleCrashReports();
 const stopListening = listen(SOCKET);
 // Everything is in: the requests that waited for it are answered now.
 settled();

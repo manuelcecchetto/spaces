@@ -189,6 +189,15 @@ impl Storage {
     /// Reads the file. A missing one is an empty store — a first run is not an
     /// error. A malformed one is an error, because silently discarding a user's
     /// settings is worse than refusing to start.
+    #[cfg(target_family = "wasm")]
+    pub fn load(&self) -> Result<serde_json::Map<String, Json>, String> {
+        match cap_std::memory::read(&self.path) {
+            Some(bytes) => serde_json::from_slice(&bytes).map_err(|error| format!("`{}` is not a valid store file: {error}", self.path.display())),
+            None => Ok(serde_json::Map::new()),
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     pub fn load(&self) -> Result<serde_json::Map<String, Json>, String> {
         match std::fs::File::open(&self.path) {
             Ok(mut file) => {
@@ -402,6 +411,13 @@ fn store_too_large(path: &Path, size: u64) -> String {
 ///
 /// A free function rather than a method: it runs on the background executor,
 /// where the store itself — which never leaves the main thread — cannot go.
+#[cfg(target_family = "wasm")]
+pub fn persist(path: &Path, body: Vec<u8>) -> Result<(), String> {
+    cap_std::memory::insert(path, body);
+    Ok(())
+}
+
+#[cfg(not(target_family = "wasm"))]
 pub fn persist(path: &Path, body: Vec<u8>) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)

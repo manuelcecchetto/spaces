@@ -19,8 +19,9 @@ use std::{
     cell::RefCell,
     collections::HashSet,
     sync::OnceLock,
-    time::{Duration, Instant},
+    time::Duration,
 };
+use instant::Instant;
 
 use gpui_component::{ActiveTheme as _, Colorize as _, IconName, shimmer::ShimmerSpread};
 use gpui_shell::gpui::{

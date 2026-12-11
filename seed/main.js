@@ -20,7 +20,7 @@ import Home from "./home.js";
 import Question from "./question.js";
 import { knowSpaces } from "./answer.js";
 import Settings, { SECTIONS, sectionOf, spaceSection } from "./settings.js";
-import { answered, app, chats, data, follow, kept, local, noting, updates, writtenHere } from "./lib/brain.js";
+import { answered, app, chats, data, follow, kept, local, noting, settings, updates, writtenHere } from "./lib/brain.js";
 import { away, computers, emit, linked, on } from "./lib/bus.js";
 import { route } from "./lib/links.js";
 import { ago } from "./lib/format.js";
@@ -377,6 +377,13 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       const seen = new Map();
       for (const model of value?.models ?? []) if (!seen.has(model.provider)) seen.set(model.provider, model.providerName ?? model.provider);
       this.accounts = [...seen].map(([id, name]) => ({ id, name }));
+    });
+    // A crash report waits and the person was never asked whether reports may be sent: asked once, here.
+    this.crashAsked = false;
+    follow(cx, "crash-reports", (value) => {
+      if (this.crashAsked || value?.consent !== null || !(value?.waiting > 0) || away()) return;
+      this.crashAsked = true;
+      this.askCrashReports(cx);
     });
     chats.followLink(cx);
     // A computer was paired or forgotten: the switcher's list is read again.
@@ -1848,6 +1855,30 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       this.exporting = undefined;
       cx.notify();
     });
+  }
+
+  /**
+   * Asks once whether crash reports may be sent: what they hold, and that the answer can be changed in Settings ›
+   * General. Either answer is kept in config.json (`crashReports`), so this is never asked again. @param {Context} cx
+   */
+  askCrashReports(cx) {
+    const look = { colors: tone(cx), shadows: depth(cx) };
+    const answer = (yes) => {
+      void settings.set({ crashReports: yes });
+      window.close_dialog();
+    };
+    window.open_dialog(() =>
+      dialog(
+        look,
+        "Spaces stopped unexpectedly",
+        "May Spaces send crash reports? A report says where in Spaces it failed, and nothing of yours: no file paths, names, spaces or data. You can change this in Settings › General.",
+      ).child(
+        dialogActions([
+          dialogButton(look, { id: "crash-reports-no", label: "Don't send", onClick: () => answer(false) }),
+          dialogButton(look, { id: "crash-reports-yes", label: "Send reports", kind: "main", onClick: () => answer(true) }),
+        ]),
+      ),
+    );
   }
 
   /**

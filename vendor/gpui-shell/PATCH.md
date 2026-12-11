@@ -1,7 +1,7 @@
 # gpui-shell 0.9.1, patched
 
 A copy of gpui-shell 0.9.1 from crates.io (`src/` and `Cargo.toml`; the integration test target is taken out of
-the manifest because its files are not copied). Nine changes, below.
+the manifest because its files are not copied). Ten changes, below.
 
 ## The JavaScript runtime stays on its interpreter
 
@@ -80,6 +80,12 @@ Why: a stack sample of the release build shows that frames run scripts, not whic
 window while an updater ran or an agent worked (21 and 27 % on 2026-11-16) could only be traced to its views this way.
 
 Remove it when gpui-shell can say which views rendered and why on its own.
+
+The same file names a slow render (2026-12-11): the warning a render over 100 ms logs while it runs (`deadline` in
+`src/engine/quickjs/sandbox.rs`) says whose render it is ("a script render call of CodeReviewer has run for over
+100 ms"), and a render that ends after 100 ms logs its time as it ends ("a script render of CodeReviewer took
+136 ms"), with or without the variable. Both go to the agent's `app_errors`. Each log line's `views` also gives the
+slowest render of each class. Before, the warning named neither the view nor the time, so it could not be acted on.
 
 ## Memory on request
 
@@ -326,3 +332,11 @@ gets 502. Spaces shows another computer's pages this way (`src/pages_proxy.rs`):
 device's own 127.0.0.1 was white on an iPhone once iOS had suspended the app, since the listener did not survive it.
 Only tried on macOS's and iOS's WKWebView; WebView2 and WebKitGTK rewrite or restrict custom schemes, and Spaces
 does not use the scheme there. Drop it when gpui-shell lets a host answer a page's requests.
+
+## A render that fails is logged (2026-12-10)
+
+`ScriptView::rebuild` in `src/view.rs` logs `render failed: <error>` with `tracing::error!` when a script's render
+throws, once per failed build (a failed view is not built again every frame). Upstream only draws the failure in the
+view, so neither the agent's `app_errors` nor a crash report (`brain/src/crash-reports.ts`) heard of it. Drop it when
+gpui-shell reports render failures itself.
+

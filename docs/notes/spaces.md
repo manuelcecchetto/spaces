@@ -128,3 +128,12 @@ something; put only a rule that holds every time in `AGENTS.md`.
 
 - 2026-12-03, `data_get` paged (`brain/src/data-page.ts`). Every tool result is cut by the engine at 2,000 lines or 50 KB, keeping the head; `data_get` wrote indented JSON, so a list of ~150 records lost its newest ones silently (diet/meals, 48 KB: today's meals unseen). Now compact JSON, a list one record per line in pages under 40 KB / 1,500 lines, a first line saying which records and the next offset, `offset` (negative from the end), `limit` and `path`. Tried in `brain/test/data-page.test.ts`.
 - 2026-12-04, pointer lock in a space's web page (macOS). `requestPointerLock()` was refused in every page: WebKit asks its UI delegate (`_webViewDidRequestPointerLock:completionHandler:`, private) and denies when it does not answer. lb-wry's delegate now says yes (`vendor/lb-wry/PATCH.md`); WebKit hides and pins the pointer and sends raw movement itself. Tried in a scratch window with a raycaster space whose turn runs in a hand-assembled `.wasm`: 8 requests granted and none refused, 680 moves with real `movementX`/`movementY` from the owner's mouse, Esc released it, WASD reached the page, `WebAssembly.instantiateStreaming` loaded the module. Synthetic input cannot test the movement: a CGEvent mouse move reaches a locked page with `movementX` 0 (and posting needs a permission the shell lacks), and Cua's background click does not reach a WKWebView at all (its foreground click does). Windows (WebView2) and Linux were not tried; a phone has no pointer to lock.
+
+- 2026-12-11, example spaces for the launch: `examples/` holds six (Groceries, Habits, Reading, Meals, Week, Board),
+  with a README, screenshots empty and filled, and how they were checked. There is no mechanism that ships spaces
+  with the app: `seed/spaces/` is empty by design, so they live outside `seed/` until it is decided whether a fresh
+  home gets them (copied into `seed/`, merged into every home) or the agent offers them. Tried on a scratch home
+  with the scratch publish (`brain/src/app.ts` `publish`), `check-views`, and `app.look` with `steps` that clicked
+  and typed: a click placed from an earlier picture misses once a list grows, so take the coordinates again after
+  each add.
+
