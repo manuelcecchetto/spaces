@@ -108,6 +108,10 @@ export type Account = {
 
 /** What the `settings` topic last held, so the next start shows it at once (`main.ts`). It holds no secret. */
 export const SETTINGS_KEPT = join(HOME, "settings-kept.json");
+/** The list of conversations and the one each space uses, as the last run left them, for the same reason: the window
+ * is shown once it has its spaces and its conversations, and the real list comes only once pi and the storage are
+ * loaded, about half a second later (`main.ts`, `chats.ts`). It holds titles, not what was said. */
+export const CHATS_KEPT = join(HOME, "chats-kept.json");
 
 /** The folder of the app that holds what it adds to the brain (`additions.ts`). Here so that `app.ts`, which the
  * brain's start loads, does not load pi with it. */

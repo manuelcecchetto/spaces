@@ -119,6 +119,7 @@ function shareDialog(entry, look, state, on) {
         .when(!state.loading && state.preview !== null, (el) =>
           el
             .child(line("database", state.preview.keys.length === 0 ? "No data: only how the space looks." : state.preview.keys.map((/** @type {any} */ one) => `${one.key} (${rules[one.rule] ?? one.rule})`).join(", ")))
+            .when(Boolean(state.preview.pick?.name), (el) => el.child(line("file", `Only “${state.preview.pick?.name}”: the other ones stay here.`)))
             .when(state.preview.pictures > 0, (el) => el.child(line("image", `${state.preview.pictures} ${state.preview.pictures === 1 ? "picture" : "pictures"}`)))
             .children(state.preview.flagged.map((/** @type {any} */ one) => line("triangle-alert", `${one.key} holds ${one.count === 1 ? one.what : `${one.count}× ${one.what}`} (${one.sample}).`, colors.warn)))
             .child(line("lock", `Sealed with a key that is only in the link: ${String(state.preview.relay ?? "the relay").replace(/^https?:\/\//, "")} keeps what it cannot read.`)),

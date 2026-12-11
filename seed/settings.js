@@ -22,6 +22,7 @@ import * as dataSection from "./settings/data.js";
 import * as model from "./settings/model.js";
 import * as phoneSection from "./settings/phone.js";
 import * as spacesSection from "./settings/spaces.js";
+import * as sharesSection from "./settings/shares.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {{ id: string, name: string, icon: string, View: import("gpui-kit").ViewClass }} Section */
@@ -40,6 +41,8 @@ export const SECTIONS = [
   section("agent", agent),
   // The spaces that keep themselves up to date, each with its notifications, and the keys they sign in with.
   section("spaces", spacesSection),
+  // Every link made with Share…, live or taken back.
+  section("shares", sharesSection),
   // On a phone it lists the computers whose spaces the phone shows: which is shown, another to scan, one to forget.
   section("phone", phoneSection),
   section("data", dataSection),

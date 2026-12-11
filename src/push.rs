@@ -18,10 +18,12 @@ pub use ios::start;
 pub fn start() {}
 
 /// The keychain group the app and its extension share, and the item the key is kept under. The extension reads the
-/// same (`ios/notify/main.m`).
+/// same (`ios/notify/main.swift`).
 pub const GROUP: &str = "SZZ5WBV4PY.app.usespaces.shared";
 pub const SERVICE: &str = "app.usespaces.push";
-pub const ACCOUNT: &str = "seal";
+pub const ACCOUNT: &str = "seal-locked";
+/// Where the key was kept before it was kept readable while the phone is locked (moved once, `ios::key`).
+pub const OLD_ACCOUNT: &str = "seal";
 
 #[cfg(target_os = "ios")]
 mod ios {
@@ -34,7 +36,8 @@ mod ios {
         runtime::{Class, Object, Sel},
         sel, sel_impl,
     };
-    use security_framework::passwords::{PasswordOptions, generic_password, set_generic_password_options};
+    use security_framework::access_control::{ProtectionMode, SecAccessControl};
+    use security_framework::passwords::{PasswordOptions, delete_generic_password_options, generic_password, set_generic_password_options};
     use serde_json::json;
 
     /// The token, as hex, once iOS gave it.
@@ -98,24 +101,40 @@ mod ios {
     }
 
     /// The sealing key, made once and kept where the extension reads it.
+    ///
+    /// Kept readable after the first unlock, not only while unlocked: the extension opens pushes that arrive on a
+    /// locked phone, and an item of the default class (when unlocked) cannot be read then, so those showed Apple's own
+    /// "Spaces · Something new" (2026-12-11). A key kept before that (account `seal`) is moved once to the account
+    /// `seal-locked` with the new class; the extension reads that one first.
     fn key() -> Option<String> {
-        let options = || {
-            let mut options = PasswordOptions::new_generic_password(super::SERVICE, super::ACCOUNT);
+        let at = |account: &str| {
+            let mut options = PasswordOptions::new_generic_password(super::SERVICE, account);
             options.set_access_group(super::GROUP);
             options
         };
-        if let Ok(bytes) = generic_password(options()) {
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        if let Ok(bytes) = generic_password(at(super::ACCOUNT)) {
             if bytes.len() == 32 {
-                return Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes));
+                return Some(encode(&bytes));
             }
         }
-        let mut bytes = [0u8; 32];
-        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes).ok()?;
-        if let Err(error) = set_generic_password_options(&bytes, options()) {
+        // The key from before, if there is one, so the Macs that have it keep working; else a new one.
+        let bytes = match generic_password(at(super::OLD_ACCOUNT)) {
+            Ok(bytes) if bytes.len() == 32 => bytes,
+            _ => {
+                let mut bytes = vec![0u8; 32];
+                ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes).ok()?;
+                bytes
+            }
+        };
+        let mut stored = at(super::ACCOUNT);
+        stored.set_access_control(SecAccessControl::create_with_protection(Some(ProtectionMode::AccessibleAfterFirstUnlockThisDeviceOnly), 0).ok()?);
+        if let Err(error) = set_generic_password_options(&bytes, stored) {
             tracing::warn!("push: could not keep the key: {error}");
             return None;
         }
-        Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+        let _ = delete_generic_password_options(at(super::OLD_ACCOUNT));
+        Some(encode(&bytes))
     }
 
     /// Tells each paired Mac where to push, now and after each new pairing comes up (a few tries while it connects).

@@ -42,6 +42,14 @@ something; put only a rule that holds every time in `AGENTS.md`.
   notarizing. A tag reading the cache without writing was not tried: the first real release shows it. The seven old
   `v0-rust-*` archives (9.7 GB) were deleted; the sccache entries are 3.4 GB in 3,100 pieces, and GitHub drops what
   nobody read for seven days.
+- 0.1.38 (2026-12-11, desktop public, iPhone and Watch to internal TestFlight and submitted for external testers):
+  live shares and iPhone pushes. The first release with the notification extension (`ios/notify`) took three
+  uploads: altool wanted the extension to carry the DT* keys (`built_with` in `scripts/ipa.sh`) and
+  `UIRequiredDeviceCapabilities` arm64; then App Store processing (after a passing upload, seen only in
+  `/v1/apps/<id>/buildUploads`, the build never appears in `/v1/builds`) refused `CCCryptorGCMOneshotDecrypt` as a
+  non-public symbol (90338), though it ran on a device. The extension is Swift with CryptoKit now, and was tried on
+  the owner's iPhone with a sealed push before the upload. When a build does not show in `/v1/builds` within a few
+  minutes, read its buildUpload's state. On `open-source`, `.gitignore` conflicted: take main's.
 - 0.1.37 (2026-12-11, desktop public only): the finished Pulse branches (render-under-16ms, opt-in crash reports,
   example spaces, web-share export, the notch space-bar note). Two Pulse branches both edited `docs/notes/testing.md`
   at the same place (keep both entries), and web-share and render-under-16ms both changed the render timing in

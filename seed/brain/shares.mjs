@@ -21,6 +21,15 @@
 //   collect  records may be added to the space's lists (a form's answers); the visitor never sees anyone else's
 //   review   comments pinned on the page and a vote for or against, kept in `shares/<id>/comments` and `/votes`; the data is read-only
 //   coedit   every key may be changed by anyone with the link, live, as the space itself would
+// A space can say more about its links in `spaces/<id>/share.json` (all optional):
+//   { "local": ["design/current"],                     keys each visitor keeps to themselves: their first value is the
+//                                                       Mac's, what a visitor sets stays in their browser, and the Mac's
+//                                                       own changes to them are not sent (which design is open)
+//     "pick": { "list": "design/docs", "record": "design/doc/{id}", "current"?: "design/current" } }
+//                                                       a link carries one record of a list: the one `current` names, else
+//                                                       the newest by `at`; the list goes out holding only it, the other
+//                                                       records' keys stay home, and a visitor's change to the list
+//                                                       reaches only that record
 // Every visitor has a name and an animal they chose (or were given at random) in their browser: what they write
 // carries it, and the comments, votes and answers list who did it.
 //
@@ -87,6 +96,28 @@ const PRIVATE = [
 /** The rule of one key for a mode: what a visitor may do with it. */
 const ruleFor = (mode) => (mode === "coedit" ? "edit" : mode === "collect" ? "collect" : "read");
 
+/**
+ * Whether a visitor's change to `key` may be kept, by the share's rules: only a key the link carries, only one of the
+ * shared space's own (`<space>/…`), never one each visitor keeps to themselves, and only what the mode lets. A key of
+ * another space the link carries for reading (a recipe showing the shopping list) is never written from a link: the
+ * person shared one space, not the others its scripts touch.
+ */
+export const allowed = (share, key, op) => {
+  if (typeof key !== "string" || !share.keys.includes(key) || !key.startsWith(`${share.space}/`) || (share.local ?? []).includes(key)) return false;
+  if (share.mode === "coedit") return true;
+  if (share.mode === "collect") return op?.op === "add";
+  return false;
+};
+
+/** What a visitor's page is told it may do with each key (it asks again of the Mac, which checks with `allowed`). */
+export const rulesOf = (space, mode, keys, local = []) => ({ mode, keys: Object.fromEntries(keys.map((key) => [key, local.includes(key) ? "own" : key.startsWith(`${space}/`) ? ruleFor(mode) : "read"])) });
+
+/** Who a visitor's change says it is, made safe to keep and draw: a name, one of the page's animals, a #rrggbb colour. */
+export const whoOf = (by) =>
+  by && typeof by.name === "string"
+    ? { name: by.name.slice(0, 40), animal: /^[a-z-]{1,20}$/.test(String(by.animal)) ? String(by.animal) : "otter", colour: /^#[0-9a-f]{6}$/i.test(String(by.colour)) ? String(by.colour) : "#888888" }
+    : { name: "Someone", animal: "otter", colour: "#888888" };
+
 export default function (brain) {
   const state = brain.topic("state", { relay: false, live: {} });
   const sockets = new Map(); // share id → { socket, keys, ids: Map<topic id, topic>, unfollow, retry }
@@ -152,8 +183,45 @@ export default function (brain) {
     return { files, own, within, hints: all };
   }
 
+  /** What `spaces/<id>/share.json` says of the space's links, checked: { local: [key], pick: { list, record, current? } | null }. */
+  async function shareJson(space) {
+    let how = {};
+    try {
+      how = JSON.parse(await readFile(join(brain.app, "spaces", space, "share.json"), "utf8"));
+    } catch {}
+    const mine = (key) => typeof key === "string" && key.startsWith(`${space}/`);
+    const local = Array.isArray(how?.local) ? how.local.filter(mine) : [];
+    const p = how?.pick;
+    const pick = p && mine(p.list) && mine(p.record) && p.record.includes("{id}") && (p.current === undefined || mine(p.current)) ? { list: p.list, record: p.record, current: p.current ?? null } : null;
+    return { local, pick };
+  }
+
+  /** The record a link carries, when the space picks one: its id, its key, and the keys of every other record. */
+  async function pickOf(how, keep) {
+    if (!how.pick) return null;
+    const list = await get(how.pick.list);
+    if (!Array.isArray(list) || list.length === 0) return null;
+    // A link made already keeps the record it was made with.
+    const named = keep ?? (how.pick.current ? await get(how.pick.current) : null);
+    const one = list.find((r) => r?.id === named) ?? [...list].sort((a, b) => (b?.at ?? 0) - (a?.at ?? 0))[0];
+    if (!one || typeof one.id !== "string") return null;
+    const keyOf = (id) => how.pick.record.replace("{id}", id);
+    return { list: how.pick.list, id: one.id, name: one.name ?? null, current: how.pick.current, record: keyOf(one.id), others: new Set(list.filter((r) => r?.id !== one.id && typeof r?.id === "string").map((r) => keyOf(r.id))) };
+  }
+
+  /** A key's value as a link with a picked record carries it: the list holding only that record, `current` naming it. */
+  function narrow(picked, key, value) {
+    if (!picked) return value;
+    if (key === picked.list) return Array.isArray(value) ? value.filter((r) => r?.id === picked.id) : value;
+    if (key === picked.current) return picked.id;
+    return value;
+  }
+
+  /** What a share already made carries of a list it picked a record of. */
+  const narrowFor = (share, key, value) => (share.pick && key === share.pick.list && Array.isArray(value) ? value.filter((r) => r?.id === share.pick.id) : value);
+
   /** What a share of `space` would hold, without the secret parts made yet. */
-  async function exportOf(space, mode) {
+  async function exportOf(space, mode, keep = null) {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(space) || !existsSync(join(brain.app, "spaces", space, "main.js"))) throw new Error(`No published space "${space}".`);
     const { files, own, within, hints: all } = await scriptsOf(space);
     const ownText = Object.entries(files).filter(([rel]) => own.has(rel)).map(([, text]) => text).join("\n");
@@ -163,10 +231,13 @@ export default function (brain) {
     for (const key of stored) if (key.startsWith(`${space}/`)) named.add(key);
     // A key the space's own scripts name goes along even when it holds nothing yet (a form's answers start empty);
     // only keys of other owners must already hold something, so a word that looks like a key brings nothing.
-    const keys = [...named].filter((key) => (key.startsWith(`${space}/`) || stored.has(key)) && !key.startsWith("shares/") && !key.includes("${")).sort();
+    let keys = [...named].filter((key) => (key.startsWith(`${space}/`) || stored.has(key)) && !key.startsWith("shares/") && !key.includes("${")).sort();
+    const how = await shareJson(space);
+    const picked = await pickOf(how, keep);
+    if (picked) keys = keys.filter((key) => !picked.others.has(key));
     const topics = {};
     // A form's list goes out empty: in Collect nobody sees anybody's answers, the owner's own included.
-    for (const key of keys) topics[`data/${key}`] = ruleFor(mode) === "collect" ? [] : await get(key);
+    for (const key of keys) topics[`data/${key}`] = ruleFor(mode) === "collect" ? [] : narrow(picked, key, await get(key));
     const settings = (await brain.call("watch", { topic: "settings", rev: 0 }))?.value ?? {};
     topics.settings = { appearance: settings.appearance ?? null, model: settings.model ?? null, models: (settings.models ?? []).map((m) => ({ id: m.id, provider: m.provider, name: m.name })) };
     topics.window = (await brain.call("watch", { topic: "window", rev: 0 }))?.value ?? null;
@@ -205,7 +276,9 @@ export default function (brain) {
     }
     const fonts = existsSync(join(brain.app, "fonts")) ? (await readdir(join(brain.app, "fonts"))).filter((n) => /\.(ttf|otf)$/.test(n)) : [];
     for (const font of fonts) pictures.set(`/fonts/${font}`, join(brain.app, "fonts", font));
-    const name = (all[space]?.description ?? "").split(":")[0] || space;
+    const spaceName = (all[space]?.description ?? "").split(":")[0] || space;
+    // A link to one design or board is named after it.
+    const name = picked?.name ? `${picked.name} · ${spaceName}` : spaceName;
     // What looks private, by key, so the person sees it before the link exists.
     const flagged = [];
     for (const key of keys) {
@@ -215,24 +288,17 @@ export default function (brain) {
         if (found.length) flagged.push({ key, what, count: found.length, sample: found[0].replace(/(?<=.{3}).(?=.{2})/g, "•") });
       }
     }
-    const rules = { mode, keys: Object.fromEntries(keys.map((key) => [key, ruleFor(mode)])) };
-    return { space, within, name, files, topics, pictures, icons, fonts, keys, rules, flagged, web };
+    const kept = new Set(how.local.filter((key) => keys.includes(key)));
+    const rules = rulesOf(space, mode, keys, [...kept]);
+    return { space, within, name, files, topics, pictures, icons, fonts, keys, rules, flagged, web, local: [...kept], pick: picked ? { list: picked.list, id: picked.id, name: picked.name } : null };
   }
 
   /** Whether a key's value may go to visitors: never a form's list. */
-  const visible = (share, key) => share.keys.includes(key) && share.mode !== "collect";
-
-  /** The share's rules as the Mac enforces them: by key, and only for the keys the link carries. */
-  const allowed = (share, key, op) => {
-    if (!share.keys.includes(key)) return false;
-    if (share.mode === "coedit") return true;
-    if (share.mode === "collect") return op.op === "add";
-    return false;
-  };
+  const visible = (share, key) => share.keys.includes(key) && share.mode !== "collect" && !(share.local ?? []).includes(key);
 
   /** A visitor's change taken in: checked, kept in the space as `share:<id>`, logged. False when refused. */
   async function take(share, body, seq, visitor) {
-    const who = body.by && typeof body.by.name === "string" ? { name: String(body.by.name).slice(0, 40), animal: String(body.by.animal ?? "otter").slice(0, 20), colour: String(body.by.colour ?? "#888888").slice(0, 9) } : { name: "Someone", animal: "otter", colour: "#888888" };
+    const who = whoOf(body.by);
     const log = (what, key) => brain.call("data.add", { key: `shares/${share.id}/log`, records: [{ id: randomUUID(), at: Date.now(), who, what, ...(key ? { key } : {}) }] });
     if (body.op === "comment" && share.mode === "review" && body.comment && typeof body.comment.words === "string") {
       const c = body.comment;
@@ -252,6 +318,8 @@ export default function (brain) {
     if (body.op !== "data" || typeof body.key !== "string" || !body.change || !allowed(share, body.key, body.change)) return false;
     const change = body.change;
     const key = body.key;
+    // A list the link carries one record of takes no new records and no edits of the others.
+    if (share.pick && key === share.pick.list && change.op !== "set" && !(change.op === "edit" && change.edits.every((e) => e?.id === share.pick.id && !e.remove))) return false;
     if (change.op === "add" && Array.isArray(change.records)) {
       const records = change.records.slice(0, 50).map((one) => (one && typeof one === "object" && !Array.isArray(one) ? { ...one, id: typeof one.id === "string" ? one.id.slice(0, 64) : randomUUID(), from: "share", by: who } : one));
       await brain.call("data.add", { key, records });
@@ -265,7 +333,13 @@ export default function (brain) {
     }
     if (change.op === "set") {
       const before = await get(key);
-      const value = "merge" in change ? mergePatch(before, change.merge) : change.replace ?? null;
+      let value = "merge" in change ? mergePatch(before, change.merge) : change.replace ?? null;
+      // The visitor saw the list holding only the picked record: theirs replaces that one, the rest stay as they are.
+      if (share.pick && key === share.pick.list) {
+        if (!Array.isArray(before) || !Array.isArray(value)) return false;
+        const theirs = value.find((r) => r?.id === share.pick.id);
+        value = theirs ? before.map((r) => (r?.id === share.pick.id ? theirs : r)) : before;
+      }
       await brain.call("data.set", { key, value });
       await log("changed it", key);
       return true;
@@ -302,7 +376,7 @@ export default function (brain) {
       setLive(share.id, "on");
       // Everything now: the keys the link carries, and Review's comments and votes.
       sentAt.delete(share.id);
-      for (const key of share.keys) if (visible(share, key)) void get(key).then((value) => sendTopic(`data/${key}`, value));
+      for (const key of share.keys) if (visible(share, key)) void get(key).then((value) => sendTopic(`data/${key}`, narrowFor(share, key, value)));
       if (share.mode === "review") {
         void get(`shares/${share.id}/comments`).then((value) => sendTopic("share/comments", value ?? []));
         void get(`shares/${share.id}/votes`).then((value) => sendTopic("share/votes", value ?? []));
@@ -376,7 +450,7 @@ export default function (brain) {
         void list().then(async (all) => {
           const share = all.find((one) => one.id === id);
           if (!share) return;
-          if (visible(share, change.key)) await entry.send(`data/${change.key}`, await get(change.key));
+          if (visible(share, change.key)) await entry.send(`data/${change.key}`, narrowFor(share, change.key, await get(change.key)));
           if (change.key === `shares/${id}/comments`) await entry.send("share/comments", (await get(change.key)) ?? []);
           if (change.key === `shares/${id}/votes`) await entry.send("share/votes", (await get(change.key)) ?? []);
         });
@@ -424,6 +498,8 @@ export default function (brain) {
       pictures: made.pictures.size,
       scripts: Object.keys(made.files).filter((rel) => rel.endsWith(".js")).length,
       flagged: made.flagged,
+      pick: made.pick,
+      local: made.local,
       relay: relay().url,
     };
   }, "What a link to a space would carry, before it is made: { space, mode } gives its keys and what visitors may do with each, its pictures, and what looks private.", { hostOnly: true });
@@ -441,6 +517,8 @@ export default function (brain) {
       relay: relay().url,
       owner: newSecret(),
       keys: made.keys,
+      ...(made.local.length ? { local: made.local } : {}),
+      ...(made.pick ? { pick: made.pick } : {}),
       created: Date.now(),
       ...(typeof page === "string" ? { page, ...(id !== undefined ? { pageId: String(id) } : {}), ...(title ? { title } : {}) } : {}),
       ...(typeof expires === "number" ? { expires } : {}),
@@ -470,10 +548,12 @@ export default function (brain) {
     await relayFetch(share, `/r/${share.room}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(set) });
     // A new mode changes what visitors may do with each key: the snapshot carries the rules, so it goes again.
     if (set.mode && set.mode !== share.mode) {
-      const made = await exportOf(share.space, set.mode);
+      const made = await exportOf(share.space, set.mode, share.pick?.id ?? null);
       await upload({ ...share, ...set }, made);
       set.version = (share.version ?? 1) + 1;
       set.keys = made.keys;
+      set.local = made.local;
+      set.pick = made.pick;
     }
     await edit(id, set);
     sockets.get(id)?.socket?.close();
@@ -484,9 +564,9 @@ export default function (brain) {
   brain.method("refresh", async ({ id }) => {
     const share = (await list()).find((one) => one.id === id);
     if (!share || share.revoked) throw new Error("No such share.");
-    const made = await exportOf(share.space, share.mode);
+    const made = await exportOf(share.space, share.mode, share.pick?.id ?? null);
     const sizes = await upload(share, made);
-    await edit(id, { version: (share.version ?? 1) + 1, keys: made.keys, size: sizes.size });
+    await edit(id, { version: (share.version ?? 1) + 1, keys: made.keys, local: made.local, pick: made.pick, size: sizes.size });
     return { ok: true };
   }, "Sends a share's scripts and data again, as published now: { id }.", { hostOnly: true });
 

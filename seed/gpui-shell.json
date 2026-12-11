@@ -7,6 +7,9 @@
     "storage": true,
     "clipboard": { "read": true, "write": true },
     "fs": { "read": ["${pluginDir}"] },
-    "network": { "hosts": ["127.0.0.1"] }
+    "network": {
+      "hosts": ["127.0.0.1"],
+      "http": [{ "host": "share.usespaces.app", "methods": ["GET"], "path_prefixes": ["/s/"] }]
+    }
   }
 }

@@ -224,6 +224,20 @@ pub struct Kernel {
     tray_closed: Option<std::time::Instant>,
 }
 
+/// Starts this computer's own brain when its Spaces is shown or was used before (`start_side`); once, and it is
+/// asked first thing at start (`run`), so Node loads while the window and the runtime are made.
+fn wake_own(side: &Arc<Side>) {
+    if side.here
+        && (side.shown() || side.home.join("app").is_dir())
+        && let Err(error) = side.brain.wake()
+    {
+        eprintln!("spaces: {error:#}");
+        if side.shown() {
+            std::process::exit(1);
+        }
+    }
+}
+
 /// Whether the wait shows only a spinner (the first seconds of reaching the Mac): no button under it yet.
 fn busy_only(copying: bool, title: &str) -> bool {
     copying || title.is_empty()
@@ -404,15 +418,7 @@ impl Kernel {
         // This computer's own brain runs from the start when its Spaces was used before, so its updaters, agents and
         // phone go on whatever the window shows; a computer only ever used as a window of another starts none until
         // the person shows its own Spaces (`show_side`).
-        if side.here
-            && (side.shown() || side.home.join("app").is_dir())
-            && let Err(error) = side.brain.wake()
-        {
-            eprintln!("spaces: {error:#}");
-            if side.shown() {
-                std::process::exit(1);
-            }
-        }
+        wake_own(&side);
         crate::bus::follow(side.brain.clone(), side.bus.clone(), cx);
         if crate::DESKTOP {
             crate::appearance::follow(side.clone(), window, cx);
@@ -443,7 +449,10 @@ impl Kernel {
             // first failure left the window on "could not start" for good, with nobody following the brain that did.
             let ready = loop {
                 match link.call("ready", Value::Null).await {
-                    Ok(ready) => break ready,
+                    Ok(ready) => {
+                        if side.here { crate::log::mark("brain ready"); }
+                        break ready;
+                    }
                     // Its pairing was forgotten meanwhile.
                     Err(_) if link.closed() => return,
                     Err(error) if link.gone() => return failed(format!("The brain did not start: {error}"), cx),
@@ -1078,6 +1087,7 @@ impl Kernel {
                 None
             }
             Ok((view, runtime)) => {
+                crate::log::mark("app mounted");
                 // A copy of the app from before `host.ready("window")` never says it is ready: links wait ten seconds
                 // at most, counted from when the first copy was mounted, so its views already listen for them. Counted
                 // from the window's opening, a slow start (a login shell, many spaces) posted them before `main.js`
@@ -1739,6 +1749,8 @@ impl Kernel {
 
 impl Render for Kernel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        static FIRST: std::sync::Once = std::sync::Once::new();
+        FIRST.call_once(|| crate::log::mark("first frame"));
         // The keyboard coming up or going down changes only the window's insets, which redraws the window.
         self.keep_safe_area(window, cx);
         self.turning = false;
@@ -2053,6 +2065,11 @@ pub fn run(components: FrozenComponentRegistry) {
         log::install();
         sides::show(&side);
         crate::log::step("sides found");
+        // The brain takes the longest to answer its first request: it starts before the window and its runtime are
+        // made, instead of after (about 60 ms sooner, `scripts/cold-start.sh`).
+        if let Some(here) = sides::here() {
+            wake_own(&here);
+        }
         // Pushes while the app is closed: a token from Apple, given to each paired Mac (`push.rs`).
         #[cfg(target_os = "ios")]
         crate::push::start();

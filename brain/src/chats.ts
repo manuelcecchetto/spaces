@@ -12,6 +12,7 @@
 // conversation asked, so the window can show one wherever the person is.
 import type { Context } from "@earendil-works/chord/context";
 import { randomBytes } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import type { Message } from "@earendil-works/pi-ai";
 import {
 	type ContextEdit,
@@ -34,7 +35,7 @@ import {
 import { runName, inputOf, outputOf, placed, reduce, SAID, type Said, type WindowOf } from "./chat.ts";
 import { type Asked, type Choice, deliverAnswer } from "./calls.ts";
 import { forModel, pictureAt, type Upload, upload } from "./files.ts";
-import type { Config } from "./home.ts";
+import { CHATS_KEPT, type Config } from "./home.ts";
 import { REPLAY_LIMIT } from "./data.ts";
 import { caller, type Json } from "./rpc.ts";
 import { Ledger, type Patch, type Viewed } from "./patches.ts";
@@ -216,11 +217,31 @@ export class ChatStore {
 		const stored = await this.harness.snapshot(Chats, this.context);
 		this.metas = structuredClone(stored?.chats ?? []) as Meta[];
 		this.inUse = structuredClone(stored?.inUse ?? {});
-		seed("chats", this.list());
-		seed("assistants", this.assistants());
+		// The kept list may already be there (`main.ts`): what the storage says replaces it when it differs.
+		this.tell();
 		seed("questions", []);
 		await this.retitle();
 	}
+
+	/** Tells the window the list and the spaces' conversations, and keeps them for the next start (`CHATS_KEPT`). */
+	private tell(): void {
+		const list = this.list();
+		const assistants = this.assistants();
+		if (!has("chats") || JSON.stringify(current("chats").value) !== JSON.stringify(list)) publish("chats", list);
+		if (!has("assistants") || JSON.stringify(current("assistants").value) !== JSON.stringify(assistants)) publish("assistants", assistants);
+		// Kept as at rest: a run in progress now is not one at the next start.
+		const kept = JSON.stringify({ chats: (list as { [key: string]: Json }[]).map((row) => ({ ...row, busy: false, run: null })), assistants });
+		if (kept === this.keptLast) return;
+		this.keptLast = kept;
+		try {
+			writeFileSync(CHATS_KEPT, kept);
+		} catch (error) {
+			console.error(`the conversations could not be kept for the next start: ${String(error)}`);
+		}
+	}
+
+	/** What `tell` last wrote, so a run that starts or ends does not write the file again. */
+	private keptLast = "";
 
 	/**
 	 * A space once had a single conversation, named after the space. Now that a space has several, each of those is
@@ -290,8 +311,7 @@ export class ChatStore {
 			doc.chats = structuredClone(metas);
 			doc.inUse = structuredClone(inUse);
 		}, this.context);
-		publish("chats", this.list());
-		publish("assistants", this.assistants());
+		this.tell();
 	}
 
 	/**

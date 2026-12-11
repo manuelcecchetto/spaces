@@ -47,6 +47,7 @@ import { EXA_KEY } from "./web.ts";
 import { extraOf, notificationAnswered, notify, pause, readUpdaters, runUpdate, seen, startUpdates } from "./updates.ts";
 import { checkNow, install, startUpdate } from "./update.ts";
 import { renderFailed, settleCrashReports } from "./crash-reports.ts";
+import { mark } from "./start-log.ts";
 
 const context = BACKGROUND_CONTEXT;
 /** The exit code that tells the window the storage failed and a new brain should start (`src/brain.rs`). */
@@ -67,6 +68,7 @@ seedLogin();
 seed("window", null);
 // The models and logins are pi's own: its auth.json and models.json. The providers that ship with the app join them.
 // Which of them can be used is asked again at every use, so nothing here waits for the person's shell environment.
+mark("pi imported");
 const models = await ModelRuntime.create();
 await loadProviders(models);
 loadDevModel(models);
@@ -370,11 +372,13 @@ handle(
 );
 used = chats.any || listSpaces().length > 0;
 // The storage is open: a client that follows one of its values gets it from here on (`follow` in topics.ts).
+mark("chats listed");
 provideStore(async (topic) => {
 	const key = dataKey(topic);
 	if (key !== undefined) await loadData(harness, key, context);
 	else if (topic.startsWith("chat/")) await chats.open(Number(topic.slice("chat/".length)));
 });
+mark("store open");
 // The conversations are listed by now, a second before the person's shell has answered. What follows needs its
 // environment: the keys exported in their profile and the `claude` on their PATH count only once they are in.
 await Promise.all([loginEnv(), computerFirst]);
@@ -1086,6 +1090,7 @@ settleCrashReports();
 const stopListening = listen(SOCKET);
 // Everything is in: the requests that waited for it are answered now.
 settled();
+mark("settled");
 
 /** Ends the brain in order, once the host closed stdin (`main.ts`). */
 export async function stop(): Promise<void> {

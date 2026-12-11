@@ -74,3 +74,5 @@ link then shows "This link was taken back by its owner". Pause keeps the room bu
 - `web/`: the visitor's page (`client.js`: names and avatars, cursors, comments and votes; `crypto.js`: the key from
   the link).
 - `build.sh`: fills `public/` from `web/`, the renderer in `../web/dist`, and the app's fonts, icons and avatars.
+- `test/relay.test.mjs`: what a stranger with a link can and cannot do, against the Worker run locally (`npm install && npm test`).
+- `SECURITY-REVIEW.md`: every way a link was tried for more than it gives (2026-12-11), what was fixed and what is open.

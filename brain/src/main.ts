@@ -5,18 +5,23 @@
 // published commit). The rest of the brain (pi, the models, the conversations: `brain.ts`) takes a second or two to
 // load, and loads while the window already draws; a request for something it adds waits for it (`rpc.ts`).
 // Measured 2026-11-23: the first answer came 2.8 s after the start when everything loaded first.
+// First, so every module after it is read compiled from the last start (`compile-cache.ts`).
+import { compiled } from "./compile-cache.ts";
+import { mark } from "./start-log.ts";
 import { behindOriginal, ensureApp, head, listPlaced, listSpaces, listSpaceSettings } from "./app.ts";
 import { provideGit } from "./git.ts";
 import { existsSync, readFileSync } from "node:fs";
-import { ensureHome, HOME, LIVE, SETTINGS_KEPT, SOCKET } from "./home.ts";
+import { flushCompileCache } from "node:module";
+import { CHATS_KEPT, ensureHome, HOME, LIVE, SETTINGS_KEPT, SOCKET } from "./home.ts";
 import { anotherBrain } from "./recover.ts";
 import { handle, type Json, serve } from "./rpc.ts";
 import { seedSecrets } from "./secrets.ts";
 import { loginEnv } from "./shell.ts";
-import { current, follow, seed } from "./topics.ts";
+import { current, follow, has, seed } from "./topics.ts";
 
 // One brain per home: a second one would write the same storage as the first (`recover.ts`). The window that started
 // this one exits on its own when it cannot hold the home (`src/home_lock.rs`); this covers a brain started another way.
+mark("node runs");
 if (await anotherBrain(SOCKET)) {
 	console.error(`another brain already serves ${HOME}; this one does not start`);
 	process.exit(3);
@@ -28,6 +33,7 @@ provideGit();
 void loginEnv();
 ensureHome();
 await ensureApp();
+mark("app ensured");
 seed("spaces", listSpaces());
 seed("space-settings", listSpaceSettings());
 seed("space-hints", listPlaced());
@@ -41,6 +47,17 @@ try {
 } catch {
 	// A file cut short by a crash: the settings come when the brain has them.
 }
+// The conversations as the last run listed them, for the same reason: the window waits for them before it is shown,
+// and the real list comes only once pi has loaded (`chats.ts` publishes it then, when it differs).
+try {
+	if (existsSync(CHATS_KEPT)) {
+		const kept = JSON.parse(readFileSync(CHATS_KEPT, "utf8")) as { chats?: Json; assistants?: Json };
+		if (Array.isArray(kept.chats)) seed("chats", kept.chats);
+		if (kept.assistants !== null && typeof kept.assistants === "object") seed("assistants", kept.assistants);
+	}
+} catch {
+	// Cut short by a crash: the list comes when the storage is open.
+}
 // Which commit the window runs. The app reads it to offer taking back the change a conversation just made.
 seed("app", { commit: await head(), behind: behindOriginal() ?? null });
 
@@ -49,6 +66,7 @@ let asked: () => void = () => undefined;
 const firstAsked = new Promise<void>((resolve) => (asked = resolve));
 handle("ready", () => {
 	asked();
+	mark("ready asked");
 	return { live: LIVE, app: current("app").rev };
 }, "What a window asks first: where the published app is, { live, app (its revision) }.");
 // Everything that changes is a topic (`chats`, `chat/<id>`, `spaces`, `settings`, `data/<key>`), and this is how a
@@ -93,11 +111,29 @@ const released = async (): Promise<void> => {
 	}
 };
 
+// The window says when it is shown (`src/ready.rs`): its sidebar and the place it opened on are drawn.
+let shown: () => void = () => undefined;
+const firstShown = new Promise<void>((resolve) => (shown = resolve));
+handle("brain.shown", () => {
+	shown();
+	return null;
+}, "What the window says once it is shown at start: the brain loads the rest of itself after it.");
+
 const closed = serve();
 // The window's `ready` is answered before the rest starts to load, which keeps this process busy for long stretches:
 // it was answered half a second later when it arrived in the middle of that. A client that never asks is not waited for.
 await Promise.race([firstAsked, new Promise((resolve) => setTimeout(resolve, 200))]);
+// Loading the rest blocks this process for about half a second (pi is compiled and run), and every request the window
+// makes meanwhile waits behind it: the window was shown only once it was all in. So when what the window waits for to
+// be shown is already here (its spaces, and the conversations the last run kept), the rest loads once it is shown, or
+// after `SHOWN_WAIT` at most, for a window that never says it (an older one, a script on the socket). Measured
+// 2026-12-11 (`scripts/cold-start.sh`): see docs/notes/brain.md.
+const SHOWN_WAIT = 1500;
+if (has("chats")) await Promise.race([firstShown, new Promise((resolve) => setTimeout(resolve, SHOWN_WAIT))]);
+mark("loading the rest");
 const brain = await import("./brain.ts");
+// Written now, not only at a clean exit: a brain that is stopped by its window's end would never write it.
+if (compiled) flushCompileCache();
 await closed;
 if (staying) await released();
 await brain.stop();

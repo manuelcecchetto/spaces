@@ -117,9 +117,36 @@ pub fn install() {
     let _ = tracing::subscriber::set_global_default(Sink { errors });
 }
 
-/// A line in the phone's startup log (`spaces.log`, see `main.rs`); nothing on a Mac.
+/// A line in the phone's startup log (`spaces.log`, see `main.rs`); on any device also a line in `SPACES_START_LOG`.
 pub fn step(what: &str) {
     if !crate::DESKTOP {
         eprintln!("{:?} {what}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default());
     }
+    mark(what);
+}
+
+/// With `SPACES_START_LOG=<file>`, appends "<unix ms> <what>" to it: the steps of a start, from the process to the
+/// first frame the window takes input in (`scripts/cold-start.sh`). Nothing without it.
+pub fn mark(what: &str) {
+    use std::io::Write as _;
+    if let Some(file) = start_log() {
+        let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+        if let Ok(mut file) = file.lock() {
+            let _ = writeln!(file, "{ms} {what}");
+        }
+    }
+}
+
+fn start_log() -> Option<&'static std::sync::Mutex<std::fs::File>> {
+    static FILE: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::OnceLock::new();
+    FILE.get_or_init(|| {
+        let path = std::env::var_os("SPACES_START_LOG")?;
+        std::fs::OpenOptions::new().create(true).append(true).open(path).ok().map(std::sync::Mutex::new)
+    })
+    .as_ref()
+}
+
+/// Whether the steps of this start are being written (`SPACES_START_LOG`).
+pub fn marking() -> bool {
+    start_log().is_some()
 }

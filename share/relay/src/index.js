@@ -35,6 +35,7 @@ const CHUNK = 1_000_000; // SQLite rows hold 2 MB at most: blobs are kept in pie
 const MAX_BLOB = 64 * 1024 * 1024;
 const MAX_MESSAGE = 1024 * 1024;
 const MAX_PENDING = 5000;
+const MAX_PENDING_BYTES = 16 * 1024 * 1024; // what visitors' changes may hold while the Mac is away, all together
 const MAX_ROOM = 256 * 1024 * 1024; // everything a room keeps, pictures with it
 const ROOMS_PER_HOUR = 30;
 const IDLE_DAYS = 60;
@@ -196,8 +197,13 @@ export class Room extends DurableObject {
       if (body.expires !== undefined) fields.expires = typeof body.expires === "number" ? body.expires : null;
       if (body.paused !== undefined) fields.paused = Boolean(body.paused);
       if (!meta.created) Object.assign(fields, { created: Date.now(), mode: fields.mode ?? "watch" });
+      // A new mode starts from what the Mac sends for it (it sends again on its next socket): values kept for the
+      // mode before are not handed to the next visitor (a Co-edit list must not show in a link now a Collect form).
+      if (meta.created && fields.mode && fields.mode !== meta.mode) this.ctx.storage.sql.exec(`DELETE FROM topic`);
       this.setMeta(fields);
       await this.touched();
+      // A paused link lets nobody stay: the visitors already on it are cut, as a new one is refused.
+      if (fields.paused) for (const socket of this.sockets("visitor")) socket.close(4423, "Paused");
       this.broadcast({ t: "meta", meta: this.public() });
       return json(this.public());
     }
@@ -292,10 +298,13 @@ export class Room extends DurableObject {
       }
       socket.serializeAttachment(me);
       const topics = this.ctx.storage.sql.exec(`SELECT id, rev, body FROM topic`).toArray().map((row) => ({ id: row.id, rev: row.rev, body: row.body }));
-      const people = this.people();
-      const pending = me.role === "owner" || meta.mode === "review" || meta.mode === "coedit" ? this.pending() : [];
+      // In Collect nobody sees anybody: a visitor is not told who else is here, nor are others told of it.
+      const people = me.role === "visitor" && meta.mode === "collect" ? [] : this.people();
+      // A visitor sees only the changes made where everyone saw them: an answer sent to a Collect link stays the
+      // Mac's alone after the owner turns the link into Review or Co-edit.
+      const pending = me.role === "owner" ? this.pending() : meta.mode === "review" || meta.mode === "coedit" ? this.pending().filter((one) => one.mode === "review" || one.mode === "coedit") : [];
       this.send(socket, { t: "welcome", you: me.id, meta: this.public(), topics, pending, people });
-      if (me.role === "visitor") this.broadcast({ t: "join", id: me.id, profile: me.profile }, { except: socket, to: "all" });
+      if (me.role === "visitor") this.broadcast({ t: "join", id: me.id, profile: me.profile }, { except: socket, to: meta.mode === "collect" ? "owner" : "all" });
       else this.broadcast({ t: "meta", meta: this.public() });
       return;
     }
@@ -325,6 +334,7 @@ export class Room extends DurableObject {
     }
 
     // A visitor.
+    if (meta.paused) return socket.close(4423, "Paused");
     if (message.t === "presence" && typeof message.body === "string") {
       // Cursors and the like: passed on, never kept. In Collect nobody sees anybody.
       if (meta.mode === "collect") return;
@@ -334,18 +344,19 @@ export class Room extends DurableObject {
     if (message.t === "profile" && typeof message.profile === "string") {
       me.profile = message.profile.slice(0, 4000);
       socket.serializeAttachment(me);
-      this.broadcast({ t: "join", id: me.id, profile: me.profile }, { except: socket, to: "all" });
+      this.broadcast({ t: "join", id: me.id, profile: me.profile }, { except: socket, to: meta.mode === "collect" ? "owner" : "all" });
       return;
     }
     if (message.t === "write" && typeof message.body === "string") {
       if (message.body.length > 256 * 1024) return this.send(socket, { t: "refused", ref: message.ref ?? null, why: "That change is too large." });
       if (meta.mode === "watch") return this.send(socket, { t: "refused", ref: message.ref ?? null, why: "This link is for watching." });
       const count = this.ctx.storage.sql.exec(`SELECT COUNT(*) AS n FROM pending`).one().n;
-      if (count >= MAX_PENDING) return this.send(socket, { t: "refused", ref: message.ref ?? null, why: "Too many changes wait for the owner's Mac." });
+      const bytes = this.ctx.storage.sql.exec(`SELECT COALESCE(SUM(LENGTH(body)), 0) AS n FROM pending`).one().n;
+      if (count >= MAX_PENDING || bytes + message.body.length > MAX_PENDING_BYTES) return this.send(socket, { t: "refused", ref: message.ref ?? null, why: "Too many changes wait for the owner's Mac." });
       const last = this.ctx.storage.sql.exec(`SELECT MAX(seq) AS seq FROM pending`).one().seq ?? (meta.seq ?? 0);
       const seq = Math.max(last, meta.seq ?? 0) + 1;
       this.setMeta({ seq });
-      const entry = { by: me.id, body: message.body, at: Date.now() };
+      const entry = { by: me.id, body: message.body, at: Date.now(), mode: meta.mode };
       this.ctx.storage.sql.exec(`INSERT INTO pending (seq, body, at) VALUES (?, ?, ?)`, seq, JSON.stringify(entry), entry.at);
       this.send(socket, { t: "sent", ref: message.ref ?? null, seq });
       const out = { t: "write", seq, ...entry };

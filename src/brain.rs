@@ -651,7 +651,12 @@ fn start(home: &Path) -> anyhow::Result<(Child, std::process::ChildStdin, std::p
         .arg(brain_dir().join("src").join("main.ts"))
         .env("SPACES_HOST_EXE", std::env::current_exe()?)
         .env("SPACES_HOME", home)
-        .env("SPACES_VERSION", env!("CARGO_PKG_VERSION"));
+        .env("SPACES_VERSION", env!("CARGO_PKG_VERSION"))
+        // Node's compiled code is kept in the home and read back at the next start: the brain's modules and pi's are
+        // otherwise compiled anew each time. Set here, not in the brain, so the modules `main.ts` imports before its
+        // first line runs are kept too; the brain takes it out of its environment at once
+        // (`brain/src/compile-cache.ts`), so the commands it runs do not inherit it.
+        .env("NODE_COMPILE_CACHE", home.join("cache").join("node"));
     if let Some(dir) = crate::crash::dir() {
         command.env("SPACES_CRASH_DIR", dir);
     }

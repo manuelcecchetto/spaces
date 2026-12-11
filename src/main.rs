@@ -54,6 +54,7 @@ const USAGE: &str = "usage: Spaces                        open the app\n       \
                      Spaces check-views <dir> <entry>...   check views without a window";
 
 fn main() {
+    log::mark("process");
     let components = match gpui_shell::components::components() {
         Ok(components) => components,
         Err(error) => {

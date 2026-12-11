@@ -8,28 +8,31 @@
   :root { --bg: #141414; --fg: #f2f2f2; --muted: #9a9a9a; --panel: rgba(30, 30, 30, .92); --edge: rgba(255, 255, 255, .1); --accent: #5b8cff; color-scheme: dark; }
   @media (prefers-color-scheme: light) { :root { --bg: #fff; --fg: #1a1a1a; --muted: #6b6b6b; --panel: rgba(255, 255, 255, .94); --edge: rgba(0, 0, 0, .1); color-scheme: light; } }
   html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; font: 13px/1.3 -apple-system, "Inter", system-ui, sans-serif; color: var(--fg); }
-  /* A strip at the bottom is the bar's own: the space (the canvas, sized by the body) ends above it, so the bar never
-     covers its last rows. The bar is 46px tall and sits 12px up, above the phone's home indicator. */
-  body { box-sizing: border-box; padding-bottom: calc(70px + env(safe-area-inset-bottom)); }
-  body.bare { padding-bottom: 0; }
+  /* The space takes the whole window; the bar floats over its corner, small until hovered or tapped. */
   /* A space that is a web page of its own: the page in a frame, the whole window above the bar's strip. */
   body.framed canvas { display: none; }
-  #page { position: fixed; left: 0; top: 0; width: 100%; height: calc(100% - 70px - env(safe-area-inset-bottom)); border: 0; background: var(--bg); }
+  #page { position: fixed; left: 0; top: 0; width: 100%; height: 100%; border: 0; background: var(--bg); }
   #ui { position: fixed; inset: 0; pointer-events: none; z-index: 10; }
   #ui > * { pointer-events: auto; }
   #cursors, #pins { position: fixed; inset: 0; pointer-events: none !important; }
   #pins .pin { pointer-events: auto; }
   body.commenting, body.commenting * { cursor: crosshair !important; }
-  #bar { position: fixed; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); display: flex; align-items: center; gap: 6px; padding: 6px 6px 6px 12px;
-    border-radius: 999px; background: var(--panel); border: 1px solid var(--edge); box-shadow: 0 6px 24px rgba(0, 0, 0, .25); backdrop-filter: blur(12px); max-width: calc(100vw - 24px); }
+  /* Closed: the live dot and the faces, a small bubble. Open (hover, or a tap on a touch screen): the mode, names and
+     buttons. The bar is drawn again on each change (status()), so what is hidden while closed is hidden by CSS. */
+  #bar { position: fixed; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); display: flex; align-items: center; gap: 6px; padding: 4px 4px 4px 10px;
+    border-radius: 999px; background: var(--panel); border: 1px solid var(--edge); box-shadow: 0 6px 24px rgba(0, 0, 0, .25); backdrop-filter: blur(12px);
+    max-width: calc(100vw - 24px); transition: padding .18s ease, gap .18s ease; cursor: pointer; }
+  #bar.open { padding: 6px 6px 6px 12px; cursor: default; }
   #bar:empty { display: none; }
+  #bar:not(.open) .mode, #bar:not(.open) .word, #bar:not(.open) .me span, #bar:not(.open) #comment, #bar:not(.open) #app, #bar:not(.open) #yes, #bar:not(.open) #no { display: none; }
+  #bar:not(.open) .me { padding: 0; }
+  #bar:not(.open) .face { width: 22px; height: 22px; }
   button { display: inline-flex; align-items: center; gap: 5px; }
   .ic { width: 14px; height: 14px; flex: none; background: currentColor; -webkit-mask: var(--ic) center / contain no-repeat; mask: var(--ic) center / contain no-repeat; }
   /* A phone: the bar spans the width and gives up words before it would be cut. */
   @media (max-width: 520px) {
-    #bar { left: 10px; right: 10px; max-width: none; gap: 4px; padding-left: 10px; }
-    #bar .mode, #bar .word { display: none; }
-    #bar .me { margin-left: auto; }
+    #bar.open { gap: 4px; padding-left: 10px; }
+    #bar.open .word { display: none; }
     #bar .me span { max-width: 96px; }
     button { padding: 5px 9px; }
   }

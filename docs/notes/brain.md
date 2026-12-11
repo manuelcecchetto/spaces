@@ -16,6 +16,23 @@ something; put only a rule that holds every time in `AGENTS.md`.
   shares one `watch` per topic among its views (`followed` in `seed/lib/brain.js`), loads `lib/pele.js` and
   `onboarding.js` when first needed, and a publish moves the checked copy into place instead of exporting twice.
   `SPACES_RPC_LOG=<file>` writes a line per answered request.
+- Cold start under a second (2026-12-11, branch pulse-spaces-cold-start-1s). Measured with `scripts/cold-start.sh
+  <home> <binary> 10`: launch to the first frame drawn after the app says `ready("window")` (sidebar, conversations and
+  the place it opened on). Before, median 1.17 s on a fixture home and 1.19 s on a copy of a real app (100 spaces), quiet
+  Mac; the window waited for the `chats` topic, which came only once `brain.ts` had imported pi (about 0.45 s of
+  compiling) and opened the storage, and every request the window made meanwhile queued behind that one busy Node
+  thread. Three changes: (1) the list of conversations and `assistants` are kept in `<home>/chats-kept.json`
+  (`CHATS_KEPT`, written by `ChatStore.tell` at each change, at rest) and seeded by `main.ts` like `settings-kept.json`;
+  the real list replaces it when it differs; (2) with that list seeded, `main.ts` loads `brain.ts` only once the window
+  says it is shown (`brain.shown`, sent once by `src/ready.rs`), or after 1.5 s; a first start (no file) loads at once
+  as before; (3) Node's compile cache in `<home>/cache/node` (`NODE_COMPILE_CACHE`, set by `src/brain.rs`, taken out of
+  the brain's environment by `compile-cache.ts` so commands do not inherit it, written with `flushCompileCache` once
+  `brain.ts` loaded), and the window starts the brain before it makes its window and runtime (`wake_own` in
+  `kernel.rs`). After, 10 runs each: 0.51 s fixture, 0.61 s real copy (quiet); run alternately with the old build under
+  load 10 to 22: 1.57 s to 0.66 s and 1.92 s to 0.76 s. What is left: Node itself and `ensureApp`'s five git calls
+  (about 0.4 s to the brain's first answer), the window's 0.25 s to its first frame, and loading the app's scripts
+  (0.07 to 0.15 s). A space's own data (`data/<key>`) still comes once the storage opens, about 0.5 s after the window
+  is shown, as before: what the brief called "the last space drawn" is its frame, its data fills in after.
 - The app's data keeps no history (2026-11-23). A document is read by taking its newest full copy (`base`) and
   replaying every change (`delta`) after it, all in memory at once, and `app.value` never made a full copy: the
   owner's store reached 7.5 GB in 60,000 revisions, one key 4.7 GB, and reading it ended the brain at Node's memory

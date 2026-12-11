@@ -95,6 +95,11 @@ something; put only a rule that holds every time in `AGENTS.md`.
   stripped, so sample a debug build on a copy of the home (`app/` without `update.js`, values copied with
   `data.get`/`data.set`, never `brain.sqlite`, whose durable runs would resume) to read the stacks. Evidence: 2026-11-17, a
   copied `brain.sqlite` resumed the person's running turn in the copy, which failed only because the copy had no login.
+- Cold start (2026-12-11): `scripts/cold-start.sh <scratch home> <binary> [runs] [repo]` starts the window N times from
+  nothing and prints the milliseconds from launch to each step the kernel and brain write to `SPACES_START_LOG`
+  (`src/log.rs` `mark`, `brain/src/start-log.ts`), ending with "usable frame". On a loaded Mac compare two builds by
+  alternating single runs, not ten of one then ten of the other: the load moved the medians by 0.3 s within minutes.
+  Numbers in `docs/notes/brain.md`.
 - Which view renders slowly (2026-12-11, render-under-16ms). The window logs "a script render of <Class> took N ms"
   for any render over 100 ms, and the warning while one runs names the class too (`vendor/gpui-shell/PATCH.md`,
   "Render counts on request"); `SPACES_RENDER_LOG=<file>` gives every class's renders, total and slowest per 10 s.

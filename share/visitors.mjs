@@ -18,6 +18,7 @@ const w = plan.width ?? 1000;
 const h = plan.height ?? 760;
 const deadline = setTimeout(() => (console.log("timed out"), process.exit(2)), plan.deadline ?? 180_000);
 const browsers = [];
+const overrides = new Map(); // socket → what answers its paused requests (OVERRIDE)
 
 async function open(name, port) {
   const profile = mkdtempSync(join(process.env.PROFILE_DIR ?? tmpdir(), "share-visitor-"));
@@ -38,6 +39,7 @@ async function open(name, port) {
     const d = JSON.parse(m.data);
     if (d.id) waiting.get(d.id)?.(d.result ?? d.error);
     else if (d.method === "Runtime.consoleAPICalled" && (d.params.type === "error" || d.params.type === "warning")) logs.push(d.params.args.map((a) => a.value ?? a.description).join(" ").slice(0, 300));
+    else if (d.method === "Fetch.requestPaused") void overrides.get(ws)?.(d.params);
     else if (d.method === "Runtime.exceptionThrown") logs.push("EXC " + (d.params.exceptionDetails.exception?.description ?? d.params.exceptionDetails.text).slice(0, 300));
   };
   const send = (method, params = {}) => new Promise((r) => (waiting.set(++id, r), ws.send(JSON.stringify({ id, method, params }))));
@@ -47,6 +49,22 @@ async function open(name, port) {
   if (process.env.SCHEME) await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: process.env.SCHEME }] });
   // Each visitor its own made-up self, so the pictures say who is who.
   if (plan.me?.[name]) await send("Page.addScriptToEvaluateOnNewDocument", { source: `localStorage.setItem("spaces-share-me", ${JSON.stringify(JSON.stringify(plan.me[name]))})` });
+  // OVERRIDE=<dir>: the page's own files (client.js, index.html…) from that folder instead of the relay's, to try a
+  // change of the page on a live room before it is deployed.
+  if (process.env.OVERRIDE) {
+    await send("Fetch.enable", { patterns: [{ urlPattern: "*share.usespaces.app/*.js*" }, { urlPattern: "*share.usespaces.app/s/*" }] });
+    overrides.set(ws, async (params) => {
+      const path = new URL(params.request.url).pathname;
+      const file = path.startsWith("/s/") ? "index.html" : path.slice(1);
+      try {
+        const body = Buffer.from(readFileSync(join(process.env.OVERRIDE, file))).toString("base64");
+        const type = file.endsWith(".html") ? "text/html" : "text/javascript";
+        await send("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 200, responseHeaders: [{ name: "content-type", value: type }], body });
+      } catch {
+        await send("Fetch.continueRequest", { requestId: params.requestId });
+      }
+    });
+  }
   await send("Page.navigate", { url: plan.url });
   let times = {};
   for (let i = 0; i < 240 && times.drawn === undefined; i++) {

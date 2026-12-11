@@ -137,3 +137,22 @@ something; put only a rule that holds every time in `AGENTS.md`.
   and typed: a click placed from an earlier picture misses once a list grows, so take the coordinates again after
   each add.
 
+
+## Links, round 2 (2026-12-11)
+
+- **One design per link.** A Design link carried every design (every key under `design/`) and the open one was the
+  shared `design/current`, so the owner switching design moved every visitor, and a visitor switching moved the owner.
+  A space can now shape its links with `spaces/<id>/share.json`: `local` keys each visitor keeps in their browser
+  (rule `own`, never sent, the Mac's changes not sent either) and `pick` (a list, its record key with `{id}`, and the
+  key naming the current one): the link carries that one record, the list holding only it, and a visitor's set on the
+  list reaches only that record on the Mac (`seed/brain/shares.mjs`, `narrow`/`narrowFor`). A refresh keeps the record
+  the link was made with. Design and Canvas ship a `share.json` (they live in a person's home, not in the seed).
+- **Open in Spaces.** The link page's bubble has "Open in Spaces" (`spaces://share?u=<link>`); a browser that used it
+  hands every later link to the app at once (localStorage `spaces-share-open-in-app`), with "Stay in the browser" on
+  the toast. Inside the app the page has `window.ipc` and tells the app its name, space and mode instead.
+- **Shared.** `seed/spaces/shared/`, the first space the seed ships: links kept in `shared/links`, each opened as the
+  page `link` in the app's own web view (the manifest grants GET of `https://share.usespaces.app/s/*`).
+  `lib/links.js` routes `spaces://share?u=`. Tried in a scratch window: a link played with `dev.input {type:"link"}`
+  and one pasted both landed in Shared and drew live. Not tried on an iPhone.
+- `share/visitors.mjs` takes `OVERRIDE=<dir>` to serve the page's own files from a folder, to try a page change on a
+  live room before deploying.

@@ -491,7 +491,13 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       // A link-state notice has no URL. on() still redraws the phone with the host's current state.
       if (typeof message?.url !== "string") return;
       const routed = route(message.url, this.spaces.map((entry) => entry.id));
-      if (routed?.open !== undefined) emit("open", routed.open);
+      if (routed !== null && "open" in routed) emit("open", routed.open);
+      // A link someone shared: kept in Shared and opened there (spaces/shared/links.js).
+      if (routed !== null && "shared" in routed)
+        void import("./spaces/shared/links.js")
+          .then(({ keep }) => keep(routed.shared))
+          .then((link) => emit("open", { space: "shared", page: "link", id: link.id, title: link.name }))
+          .catch((error) => console.error(`a shared link: ${error}`));
     });
     // A click on the agent's notification (`src/notify.rs`): its conversation, in its space's notch when it has one.
     on(cx, "visit", (message) => {

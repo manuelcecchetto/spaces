@@ -30,6 +30,21 @@ pub fn signal(what: &str, cx: &mut App) {
     // Links that opened the app before its scripts listened are passed on once the window's copy can hear them.
     if what == "window" {
         crate::links::ready();
+        crate::log::mark("app ready");
+        // This computer's brain loads the rest of itself once the window is first shown (`brain/src/main.ts`).
+        static SHOWN: std::sync::Once = std::sync::Once::new();
+        if let Some(side) = crate::sides::shown().filter(|side| side.here) {
+            SHOWN.call_once(|| drop(side.brain.call("brain.shown", serde_json::Value::Null)));
+        }
+        // The frame drawn after it is the first the person can use (`SPACES_START_LOG`).
+        if crate::log::marking() {
+            cx.defer(|cx| {
+                if let Some(window) = cx.windows().first().copied() {
+                    let _ = window.update(cx, |_, window, _| window.on_next_frame(|_, _| crate::log::mark("usable frame")));
+                    window.update(cx, |_, window, _| window.refresh()).ok();
+                }
+            });
+        }
     }
     if let Some(then) = cx.default_global::<Waiting>().0.remove(what) {
         cx.defer(then);

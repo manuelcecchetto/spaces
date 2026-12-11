@@ -130,3 +130,12 @@ something; put only a rule that holds every time in `AGENTS.md`.
   against a stand-in for Apple: ES256 token verified, wrong sender refused, a gone phone forgotten, the sealed body
   opened with the phone's key. Not tried: deployed Cloudflare, Safari and phones, and the iPhone side of pushes (needs
   the APNs key and a notification extension).
+- 2026-12-11, live shares leak hunt (branch `pulse-live-share-leak-hunt`, `share/relay/SECURITY-REVIEW.md`): every way a
+  link could give more than its space and mode, tried against the Worker under wrangler's `unstable_startWorker`
+  (`share/relay/test/relay.test.mjs`, `npm test` there; a temporary wrangler.json per run, so nothing deployed is
+  named). Seven fixed, each with a test that failed first: a Co-edit or Collect link could write other spaces' keys
+  its scripts name (the Mac now keeps only `<space>/…`); Pause left visitors already on the link connected; Collect
+  answers waiting at the relay went to every visitor once the link became Review or Co-edit; values kept for one mode
+  were handed out in the next; waiting changes could hold 1.25 GB; Collect told visitors who else was there; a
+  visitor's animal and colour were kept unchecked. Miniflare's own constructor no longer takes `modules`/`scriptPath`
+  (it wants `workers[].config`): start the Worker with `unstable_startWorker` instead.

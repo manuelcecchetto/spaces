@@ -49,13 +49,17 @@ $P -c "Merge $WORK/icon.plist" "$I"
 SDK=$(xcrun --sdk iphoneos --show-sdk-version)
 XCODE=$(xcodebuild -version | sed -n 's/^Xcode \([0-9]*\)\.\([0-9]*\).*/\1\20/p')
 for kv in "CFBundleSupportedPlatforms array" "UIDeviceFamily array"; do $P -c "Add :${kv% *} ${kv#* }" "$I"; done
-$P -c "Add :CFBundleSupportedPlatforms:0 string iPhoneOS" -c "Add :UIDeviceFamily:0 integer 1" \
-  -c "Add :DTPlatformName string iphoneos" -c "Add :DTPlatformVersion string $SDK" \
-  -c "Add :DTSDKName string iphoneos$SDK" -c "Add :DTSDKBuild string $(xcrun --sdk iphoneos --show-sdk-build-version)" \
-  -c "Add :DTPlatformBuild string $(xcrun --sdk iphoneos --show-sdk-build-version)" \
-  -c "Add :DTXcode string $XCODE" -c "Add :DTXcodeBuild string $(xcodebuild -version | sed -n 's/^Build version //p')" \
-  -c "Add :DTCompiler string com.apple.compilers.llvm.clang.1_0" \
-  -c "Add :BuildMachineOSBuild string $(sw_vers -buildVersion)" "$I"
+$P -c "Add :CFBundleSupportedPlatforms:0 string iPhoneOS" -c "Add :UIDeviceFamily:0 integer 1" "$I"
+# The SDK and Xcode it was built with, which the App Store requires of the app and of every extension in it.
+built_with() { # <Info.plist>
+  $P -c "Add :DTPlatformName string iphoneos" -c "Add :DTPlatformVersion string $SDK" \
+    -c "Add :DTSDKName string iphoneos$SDK" -c "Add :DTSDKBuild string $(xcrun --sdk iphoneos --show-sdk-build-version)" \
+    -c "Add :DTPlatformBuild string $(xcrun --sdk iphoneos --show-sdk-build-version)" \
+    -c "Add :DTXcode string $XCODE" -c "Add :DTXcodeBuild string $(xcodebuild -version | sed -n 's/^Build version //p')" \
+    -c "Add :DTCompiler string com.apple.compilers.llvm.clang.1_0" \
+    -c "Add :BuildMachineOSBuild string $(sw_vers -buildVersion)" "$1"
+}
+built_with "$I"
 plutil -convert binary1 "$I"
 plutil -lint "$I" >/dev/null
 
@@ -69,6 +73,7 @@ $P -c "Delete :keychain-access-groups" -c "Add :keychain-access-groups array" -c
 security unlock-keychain -p "$(cat "$SIGNING/keychain-password")" "$KEYCHAIN"
 # The notification extension (ios/notify), which opens pushes sealed by the Mac, with its own App Store profile.
 NX=$(VERSION=$VERSION BUILD=$BUILD "$ROOT/ios/notify/build.sh" "$APP")
+built_with "$NX/Info.plist"; $P -c "Add :UIDeviceFamily array" -c "Add :UIDeviceFamily:0 integer 1" "$NX/Info.plist"
 cp "$SIGNING/notify-appstore.mobileprovision" "$NX/embedded.mobileprovision"
 security cms -D -i "$NX/embedded.mobileprovision" > "$WORK/notify-profile.plist"
 $P -x -c "Print :Entitlements" "$WORK/notify-profile.plist" > "$WORK/notify-entitlements.plist"

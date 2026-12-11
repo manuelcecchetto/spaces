@@ -4,7 +4,8 @@
 // out, and everyone's cursors, names and comments are drawn over it.
 //
 // What a visitor may change is the share's `rules` (made by the Mac, enforced by it again when a change arrives):
-//   rules.keys: { [data key]: "read" | "add" | "edit" | "collect" }   "collect": add only, and nobody sees the list
+//   rules.keys: { [data key]: "read" | "add" | "edit" | "collect" | "own" }   "collect": add only, and nobody sees the
+//     list; "own": each visitor's own (which design is open), kept in this browser and never sent
 //   rules.mode: "watch" | "collect" | "review" | "coedit"
 // In Watch a change stays in this browser ("only you see this"): the link feels like an artifact, not a broken page.
 import init, { answer, push, put_file, run } from "/spaces_web.js";
@@ -140,6 +141,13 @@ async function call(method, params) {
 /** A change made here: shown at once, sent when the link lets it, kept here when it does not. */
 function change(key, op) {
   const allowed = rule(key);
+  // A key each visitor keeps to themselves (which design is open): kept here, quietly.
+  if (allowed === "own") {
+    local.push({ key, op });
+    saveLocal();
+    redraw(key);
+    return;
+  }
   const sendable = meta.mode !== "watch" && !meta.paused && (allowed === "edit" || ((allowed === "add" || allowed === "collect") && op.op === "add"));
   if (!sendable) {
     local.push({ key, op });
@@ -274,6 +282,7 @@ const ic = (name) => `<i class="ic" style="--ic:url(/icons/${name}.svg)"></i>`;
 function status() {
   const bar = document.getElementById("bar");
   if (!bar || !share) return;
+  bubble();
   const words = MODE_WORDS[meta.mode] ?? MODE_WORDS.watch;
   const here = [...people.entries()].filter(([id, one]) => id !== myId && one.profile && meta.mode !== "collect").slice(0, 5);
   const mine = votes.find((one) => one.by === myId);
@@ -284,11 +293,50 @@ function status() {
     <span class="mode">${words[0]}</span>
     ${here.map(([, one]) => `<img class="face" src="${avatar(one.profile.animal)}" title="${esc(one.profile.name)}" style="border-color:${one.profile.colour}">`).join("")}
     ${meta.mode === "review" ? `<button id="comment" class="${commenting ? "lit" : ""}" title="Pin a comment">${ic("message-square")}<span class="word">Comment</span></button><button id="yes" class="${mine?.vote === "yes" ? "lit" : ""}" title="Agree">${ic("thumbs-up")}${yes}</button><button id="no" class="${mine?.vote === "no" ? "lit" : ""}" title="Disagree">${ic("thumbs-down")}${no}</button>` : ""}
+    ${inApp ? "" : `<button id="app" title="Open this link in the Spaces app, where it stays under Shared">${ic("app-window")}<span class="word">Open in Spaces</span></button>`}
     <button id="me" class="me" title="You are ${esc(me.name)}: press to change"><img class="face" src="${avatar(me.animal)}" style="border-color:${me.colour}"><span>${esc(me.name)}</span></button>`;
   bar.querySelector("#me").onclick = rename;
+  bar.querySelector("#app")?.addEventListener("click", () => openInApp(true));
   bar.querySelector("#comment")?.addEventListener("click", () => ((commenting = !commenting), document.body.classList.toggle("commenting", commenting), status()));
   bar.querySelector("#yes")?.addEventListener("click", () => vote("yes"));
   bar.querySelector("#no")?.addEventListener("click", () => vote("no"));
+}
+
+// ---- Open in Spaces: the app keeps the link under Shared and draws it in its own window (spaces://share?u=<link>).
+// Once a visitor asked for it, this browser hands every later link of this relay to the app as it opens, and says so
+// with a way back. Inside the app (its web view has window.ipc) the page tells the app what the link is instead.
+const inApp = typeof window.ipc?.postMessage === "function";
+const APP_KEY = "spaces-share-open-in-app";
+function openInApp(asked) {
+  if (asked) localStorage.setItem(APP_KEY, "1");
+  location.href = `spaces://share?u=${encodeURIComponent(location.href)}`;
+  toast(asked ? "Opening in Spaces. Links will open there from now on." : "Opened in Spaces.", { action: "Stay in the browser", run: () => (localStorage.removeItem(APP_KEY), toast("Links stay in the browser.")) });
+}
+function toldApp() {
+  if (inApp) window.ipc.postMessage(JSON.stringify({ spacesShare: { name: share.title ?? share.name ?? share.space, space: share.space, mode: meta.mode ?? null } }));
+  else if (localStorage.getItem(APP_KEY) === "1") openInApp(false);
+}
+
+/** The bar opens while the pointer is over it, or on a tap (touch has no hover) until a tap elsewhere. */
+function bubble() {
+  const bar = document.getElementById("bar");
+  if (!bar || bar.dataset.bubble) return;
+  bar.dataset.bubble = "1";
+  const hover = matchMedia("(hover: hover)").matches;
+  const set = (open) => bar.classList.toggle("open", open);
+  if (hover) {
+    let leave;
+    bar.addEventListener("mouseenter", () => (clearTimeout(leave), set(true)));
+    bar.addEventListener("mouseleave", () => (leave = setTimeout(() => set(false), 250)));
+  }
+  // A tap on the closed bubble opens it and does nothing else (not the rename behind your face).
+  bar.addEventListener("click", (event) => {
+    if (bar.classList.contains("open")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    set(true);
+  }, true);
+  document.addEventListener("pointerdown", (event) => { if (!hover && !bar.contains(event.target)) set(false); });
 }
 
 function vote(choice) {
@@ -513,6 +561,7 @@ async function start() {
   share.files = {};
   status();
   connect();
+  toldApp();
   // A space whose screen is its own web page (Design): that page in a frame, its data calls answered here.
   if (Array.isArray(share.web) && share.web.includes("index.html")) {
     const web = {};
