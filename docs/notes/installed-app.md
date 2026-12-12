@@ -6,11 +6,19 @@ These notes are the history behind `AGENTS.md`: what was built, why, what broke 
 date. Read the entries for the files you touch before changing them. Add a dated entry here when a change teaches
 something; put only a rule that holds every time in `AGENTS.md`.
 
-- A home whose agent restyled `main.js`, `chat.js`, `parts.js`, `motion.js` or `DESIGN.md` does not take a
-  change to the same lines at start ("the same lines were changed here and there"); asking its agent "Update the
-  app to the new version, keeping my design" merges it by hand (about 45 s each for the three design homes,
-  which also chose their own values, such as a fainter mark). Check a seed change against those homes with
-  `git merge-tree --write-tree --name-only HEAD original` in `<home>/app` before calling it shipped.
+- 2026-12-11, keeping customizations on update. Agents edit the shipped scripts themselves by design: a
+  publish records the resulting files, not a replayable intent. Git treated two additions at the same spot (menu
+  rows, imports) as a choice between them, holding back the whole release. Rather than limit what is editable
+  or send a home's scripts to a model, `takeInOriginal` now builds the merge away from the working tree with
+  `git merge-tree --write-tree` (Git 2.38+). For conflicting JS blobs only, `merge-script.ts` retries by line,
+  then by token, joins distinct named additions and keeps an owner's color or number for the same theme property.
+  A repair must parse and pass the update gate with **every** view before the two-parent commit can go live.
+  A draft, an unsafe overlap, or a failed check leaves the previous app in place. Start over is not involved.
+  Test with `node --test brain/test/{original,merge-script}.test.ts`. Plain `merge-tree` now predicts only the
+  first pass: to check a release, run `ensureApp()` with a disposable copy of the pre-update repository (both
+  branches), the incoming seed and `SPACES_HOST_EXE` set, check `behindOriginal()` and verify both sets of edits.
+  A synthetic owner on 0.1.36 → 0.1.38 reproduced conflicts in `main.js` and `row-menus.js`; these are release
+  snapshots, not a replay of a private home. A later historical replay exceeded the 2,000-edit limit on a heavily customized window. Allow up to 6,000 edits with a 2.5 s deadline per diff; refuse instead of guessing when either limit is reached.
 - The bundle carries everything it runs: its Node, the brain's packages, git and ripgrep. A Mac without Apple's
   Command Line Tools has only the stub `/usr/bin/git`, and 0.1.0, which relied on it, stopped at the brain's first
   `git init` (the window opened and nothing worked). `scripts/git.sh` fetches dugite-native's git (pinned, checked,
@@ -120,9 +128,41 @@ something; put only a rule that holds every time in `AGENTS.md`.
   `bundle.sh` leaves out `brain/node_modules/.cache` (jiti's compile cache, which names the repository's path): 0.1.6's
   first DMG had one such file, found by that scan.
 - A change to a seed file reaches the person only if it merges into their copy of the app (`app/`, branch `main`):
-  at start the brain merges `original`, and on a conflict it keeps their copy and skips the whole update (`behind`
+  at start the brain merges `original`, and on an unresolved conflict it keeps their copy and skips the update (`behind`
   in `app.ts`). Their agent edits the shipped views too (the person's composer.js gained Ultrafast and a context
   ring), so the first version of the per-chat model change conflicted twice and never arrived. Before installing a
   change to a view people customize, clone their app (`git clone "$HOME/Library/Application Support/Spaces/app"`
   into `~/Code/.worktrees/`), commit the new seed onto `original` there and merge it into `main`; move inserted lines
   away from where their copy changed until it merges, and run `check-views` on the result.
+- A stranger's first ten minutes again (2026-12-11, stranger-first-run; 0.1.39's seed and brain under `env -i` with a
+  bare PATH, its own `HOME` and `SPACES_HOME`, an empty `PI_CODING_AGENT_DIR`, no Claude Code, `SPACES_DEV_MODEL=1`
+  for the build). Walked: introduction, Claude sign-in (offers to install Claude Code, fine), a Gemini key, Skip for
+  now (home says Connect a model, fine), a first space written and published (in the sidebar 3.4 s after Enter),
+  Settings › Models. Cold start to the first picture: 3.5 s. The snags, worst first, and the three fixed:
+  1. **A new Mac never saw the introduction** nor Connect a model: since the Shared space ships in `seed/spaces/`
+     (0.1.39), every new home has a published space, and `used` (`brain.ts`) read that as a home someone had used,
+     so `onboarded` was true from the first start. Now only the person's own spaces count (`ownSpaces` in `app.ts`
+     leaves out those `seed/spaces/` ships). Test: `brain/test/stranger-first-run.test.ts`.
+     [before](stranger-first-run/1-before-new-mac.jpg), [after](stranger-first-run/1-after-new-mac.jpg).
+  2. **A refused key showed the provider's raw JSON** in red, three lines of escaped quotes (Gemini nests JSON in a
+     JSON string; `tryKey` took the first line as it was). `tryKey` now says the provider's own words through
+     `providerMessage` (split out of `plainError` in `chat.ts`): "The key was refused (API key not valid. Please pass a
+     valid API key.)". Test: `brain/test/try-key.test.ts`, Gemini's real shape.
+     [before](stranger-first-run/2-before-refused-key.jpg), [after](stranger-first-run/2-after-refused-key.jpg).
+  3. **⌘V after "Add a key" went nowhere**: the key field did not take the keyboard, so a pasted key (and Enter) was
+     lost until the field was clicked. `connect.js` now puts the keyboard in the field when a step asks for a key or
+     a code, as the composer does (a zero-size lead before the field, then `focus_next`); only the Connect view that
+     drew that field takes it, since the introduction, home and Settings each follow `login`. No script test can
+     press keys in a field: tried in the scratch window (typed text and Enter without a click reach the field and the
+     refusal, in the introduction and in Settings › Models).
+     [before](stranger-first-run/3-before-key-field.jpg), [after](stranger-first-run/3-after-key-field.jpg).
+  Left as they were: a pasted key is tried for up to 20 s with only the spinner; the example spaces
+  (`examples/`) still do not reach a new home (undecided, see `spaces.md`); the introduction's Esc jumps straight to
+  Connect a model, skipping the story. Pictures of the walk: [connect](stranger-first-run/walk-connect.jpg),
+  [published](stranger-first-run/walk-published.jpg).
+
+- 2026-12-11: `scripts/components.sh` stages distinct source installs. The client shares Session and the workspace view but never loads the authority or provider runtime. See `docs/components.md` for the scratch test.
+
+2026-12-12 · Legacy desktop apps can still call `show` and `switchTo`; a personal kernel refuses to
+leave home. Exercised both calls from a scratch interface with a paired computer and checked the home stayed
+local. Existing kernels need a new build for native startup, pairing and notification behavior.

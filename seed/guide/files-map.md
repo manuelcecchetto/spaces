@@ -5,8 +5,8 @@ main.js          the window: the sidebar (new chat, spaces, chats), and the shee
                  or a space, with the notch over a space. A publish loads it anew hidden behind the window the
                  person sees; it says `ready("window")` (from "host") once what was open is open again, and only then
                  takes the window's place. Keep that call if you rewrite main.js, or each publish waits ten seconds
-sidebar.js       the window's sidebar: the spaces as a tree, the conversations and their runs, the marks at a row's end,
-                 the switcher between computers; row-menus.js the menus of its rows and their dialogs; phone.js the
+sidebar.js       the window's sidebar: the spaces as a tree, the conversations and their runs, the marks at a row's end;
+                 row-menus.js the menus of its rows and their dialogs; phone.js the
                  window on a phone (the bar of tabs at the bottom, the floating buttons). Each adds methods to main.js's class: `this` is
                  the window. chrome.js holds the measures and helpers they share
 home.js          what the sheet shows when nothing is open: as it comes, the start of a new conversation, and

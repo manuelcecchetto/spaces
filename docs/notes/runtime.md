@@ -175,3 +175,11 @@ something; put only a rule that holds every time in `AGENTS.md`.
     it). A 10.4 s showreel with four transitions and three overlays exported in 40 s.
   - An SVG title is drawn at the project's size and scaled to its box; drawn at the preview's half size its text
     stayed full size and was cut off.
+
+- 2026-12-11: macOS has two focus systems. A GPUI field taking focus now reclaims the native keyboard from
+  WebKit (gpui-base `input/base/native.rs` and `state.rs`), including when a press refocuses the same field.
+  The earlier overlay hit test only covers mouse routing. See the native event check in `testing.md`.
+
+2026-12-12 · The readiness waiter for a client host change matches the incoming side, not just the word
+`window`. Cold clicks wait on their own side. Forget and revocation clear its cached native presentation.
+Rust tests cover startup and notification buffering. Consecutive revocations on a phone still need device QA.

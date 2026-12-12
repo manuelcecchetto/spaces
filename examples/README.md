@@ -12,6 +12,10 @@ and `seed/DESIGN.md` ask: every field has a default, every colour and size comes
 | [Meals](meals/main.js) | Meals of a day in a few words, estimated by the agent, against daily goals set in Settings | `meals/log`, `meals/settings` |
 | [Week](week/main.js) | Seven days, Monday first, each with its plans; arrows move a week | `week/plans` |
 | [Board](board/main.js) | A project's tasks in To do, Doing and Done, moved with one press | `board/tasks` |
+| [Minigolf](minigolf/main.js) | Six holes of mini golf, turn by turn, between this Mac, paired devices and anyone with its link: each a ball of their own | `minigolf/game` |
+
+Minigolf is a game shared as a link: its `share.json` starts Share… on Co-edit, so every visitor is a player
+(`seed/lib/players.js`). It needs `assets/minigolf/` (its folder's `assets/`, copied to `<home>/app/assets/minigolf/`).
 
 Each `main.js` opens with a comment naming every key it owns and its shape.
 

@@ -15,7 +15,7 @@ import { go } from "../../lib/bus.js";
 import { ago } from "../../lib/format.js";
 import { addRow, card, empty, item, thumb } from "../../parts.js";
 import { tone, type } from "../../theme.js";
-import { iconButton, page } from "../../ui.js";
+import { button, iconButton, page } from "../../ui.js";
 import { keep, linkOf } from "./links.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
@@ -71,7 +71,7 @@ export default class Shared extends View {
         empty(
           {
             glyph: "inbox",
-            title: "Nothing shared with you yet",
+            title: "No shared links yet",
             words: "When someone sends you a link from Spaces, press Open in Spaces on its page, or paste it below.",
           },
           cx,
@@ -94,6 +94,6 @@ export default class Shared extends View {
     );
     list.child(addRow(this.field, cx));
     if (this.refused !== null) list.child(div().px(8).text_size(type.small).text_color(colors.bad).child(this.refused));
-    return page(name, "Spaces other people shared with you, live as they change.", cx).child(list);
+    return page(name, null, cx).child(list).child(button({id:'connections',label:'Manage connections',onClick:()=>go({page:'connections',title:'Connections'})},cx));
   }
 }

@@ -1,0 +1,219 @@
+{
+  "link": "https://localhost:8890/s/qAsXV9o_tnV1No6nEYsz9OB_#<secret>",
+  "network": "Fast 4G",
+  "cpu": 4,
+  "first": [
+    {
+      "drawn": 12666,
+      "times": {
+        "renderer": 11062,
+        "share": 11065,
+        "files": 11934,
+        "drawn": 12666
+      },
+      "requests": 70,
+      "fromCache": 0,
+      "bytes": 11030393,
+      "top": [
+        "/spaces_web_bg.wasm.gz 9868KB",
+        "/r/<room> 229KB",
+        "/fonts/Inter-SemiBold.ttf 202KB",
+        "/fonts/Inter-Medium.ttf 201KB"
+      ],
+      "logs": []
+    },
+    {
+      "drawn": 12657,
+      "times": {
+        "renderer": 11055,
+        "share": 11058,
+        "files": 11932,
+        "drawn": 12657
+      },
+      "requests": 70,
+      "fromCache": 0,
+      "bytes": 11031320,
+      "top": [
+        "/spaces_web_bg.wasm.gz 9868KB",
+        "/r/<room> 229KB",
+        "/fonts/Inter-SemiBold.ttf 202KB",
+        "/fonts/Inter-Medium.ttf 201KB"
+      ],
+      "logs": []
+    },
+    {
+      "drawn": 12700,
+      "times": {
+        "renderer": 11058,
+        "share": 11062,
+        "files": 11929,
+        "drawn": 12700
+      },
+      "requests": 70,
+      "fromCache": 0,
+      "bytes": 11030407,
+      "top": [
+        "/spaces_web_bg.wasm.gz 9868KB",
+        "/r/<room> 229KB",
+        "/fonts/Inter-SemiBold.ttf 202KB",
+        "/fonts/Inter-Medium.ttf 201KB"
+      ],
+      "logs": []
+    },
+    {
+      "drawn": 12662,
+      "times": {
+        "renderer": 11049,
+        "share": 11053,
+        "files": 11925,
+        "drawn": 12662
+      },
+      "requests": 70,
+      "fromCache": 0,
+      "bytes": 11032606,
+      "top": [
+        "/spaces_web_bg.wasm.gz 9868KB",
+        "/r/<room> 229KB",
+        "/fonts/Inter-SemiBold.ttf 202KB",
+        "/fonts/Inter-Medium.ttf 201KB"
+      ],
+      "logs": []
+    },
+    {
+      "drawn": 12682,
+      "times": {
+        "renderer": 11062,
+        "share": 11071,
+        "files": 11944,
+        "drawn": 12682
+      },
+      "requests": 70,
+      "fromCache": 0,
+      "bytes": 11032449,
+      "top": [
+        "/spaces_web_bg.wasm.gz 9868KB",
+        "/r/<room> 229KB",
+        "/fonts/Inter-SemiBold.ttf 202KB",
+        "/fonts/Inter-Medium.ttf 201KB"
+      ],
+      "logs": []
+    }
+  ],
+  "again": [
+    {
+      "drawn": 2128,
+      "times": {
+        "renderer": 844,
+        "share": 954,
+        "files": 1396,
+        "drawn": 2128
+      },
+      "requests": 70,
+      "fromCache": 1,
+      "bytes": 240119,
+      "top": [
+        "/r/<room> 229KB",
+        "/s/qAsXV9o_tnV1No6nEYsz9OB_ 2KB",
+        "socket 0KB",
+        "/r/<room>/meta 0KB"
+      ],
+      "logs": []
+    },
+    {
+      "drawn": 2132,
+      "times": {
+        "renderer": 848,
+        "share": 951,
+        "files": 1396,
+        "drawn": 2132
+      },
+      "requests": 70,
+      "fromCache": 1,
+      "bytes": 240111,
+      "top": [
+        "/r/<room> 229KB",
+        "/s/qAsXV9o_tnV1No6nEYsz9OB_ 2KB",
+        "socket 0KB",
+        "/r/<room>/meta 0KB"
+      ],
+      "logs": []
+    },
+    {
+      "drawn": 2124,
+      "times": {
+        "renderer": 819,
+        "share": 942,
+        "files": 1376,
+        "drawn": 2124
+      },
+      "requests": 70,
+      "fromCache": 1,
+      "bytes": 240156,
+      "top": [
+        "/r/<room> 229KB",
+        "/s/qAsXV9o_tnV1No6nEYsz9OB_ 2KB",
+        "socket 0KB",
+        "/r/<room>/meta 0KB"
+      ],
+      "logs": []
+    },
+    {
+      "drawn": 2107,
+      "times": {
+        "renderer": 822,
+        "share": 939,
+        "files": 1370,
+        "drawn": 2107
+      },
+      "requests": 70,
+      "fromCache": 1,
+      "bytes": 240183,
+      "top": [
+        "/r/<room> 229KB",
+        "/s/qAsXV9o_tnV1No6nEYsz9OB_ 2KB",
+        "socket 0KB",
+        "/r/<room>/meta 0KB"
+      ],
+      "logs": []
+    },
+    {
+      "drawn": 2134,
+      "times": {
+        "renderer": 819,
+        "share": 940,
+        "files": 1379,
+        "drawn": 2134
+      },
+      "requests": 70,
+      "fromCache": 1,
+      "bytes": 240147,
+      "top": [
+        "/r/<room> 229KB",
+        "/s/qAsXV9o_tnV1No6nEYsz9OB_ 2KB",
+        "socket 0KB",
+        "/r/<room>/meta 0KB"
+      ],
+      "logs": []
+    }
+  ],
+  "median": {
+    "firstVisitMs": 12666,
+    "firstVisitKB": 10773,
+    "repeatVisitMs": 2128,
+    "repeatVisitKB": 235
+  },
+  "biggest": {
+    "first": [
+      "/spaces_web_bg.wasm.gz 9868KB",
+      "/r/<room> 229KB",
+      "/fonts/Inter-SemiBold.ttf 202KB",
+      "/fonts/Inter-Medium.ttf 201KB"
+    ],
+    "again": [
+      "/r/<room> 229KB",
+      "/s/qAsXV9o_tnV1No6nEYsz9OB_ 2KB",
+      "socket 0KB",
+      "/r/<room>/meta 0KB"
+    ]
+  }
+}

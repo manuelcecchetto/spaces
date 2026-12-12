@@ -25,8 +25,9 @@ export function aimedAt(item, device) {
 }
 
 /** The words a push carries, sealed: what the phone's extension shows, and where a press goes. */
-export function wanted(item) {
+export function wanted(item, device) {
   return {
+    device,
     title: String(item.title ?? "Spaces").slice(0, 80),
     subtitle: String(item.subtitle ?? "").slice(0, 120),
     body: String(item.body ?? "").slice(0, 400),
@@ -122,7 +123,7 @@ export default function (brain) {
           const answer = await fetch(`${gateway()}/v1/send`, {
             method: "POST",
             headers: { authorization: `Bearer ${phone.send}`, "content-type": "application/json" },
-            body: JSON.stringify({ handle: phone.handle, sealed: await seal(phone.key, wanted(item)), ...(item.tag ? { collapse: String(item.tag) } : {}) }),
+            body: JSON.stringify({ handle: phone.handle, sealed: await seal(phone.key, wanted(item, phone.id)), ...(item.tag ? { collapse: String(item.tag) } : {}) }),
           });
           const said = await answer.json().catch(() => ({}));
           if (answer.status === 410) {

@@ -136,3 +136,109 @@ space before and between the words) gave "a b c" and "a b c d e" in every crop o
 a single space in short words at the notch's size. That reading is what the sweep took for the bug. No key binding takes
 "space" outside a Popover or Select context, and the notch's field sits in neither. Before calling a typing bug, crop
 and enlarge the field in the picture (Pillow) instead of trusting the listed text.
+
+## The space bar over a scrolling WebView is a different case (2026-12-11)
+
+The OCR result above does not cover WebKit. In a scratch home with a scrolling space page on macOS, log the
+actual input value on change and the window’s AppKit first responder. Click the page first and confirm a
+WKWebView owns the keyboard. Trigger the notch’s ⌘K action, then send native key events for a, Space, b to the
+scratch NSWindow. Do not use `dev.input` for those letters: it enters GPUI after native routing. Before the fix,
+the GPUI field received focus but AppKit still named WryWebView; the draft read `ab`. With the gpui-base field
+focus patch it read `a b` and GPUIView owned Space. Also test hover then click in the expanded input, clicking
+the collapsed notch, and clicking back into the page (WebKit should own Space again). Both mouse entry paths
+passed after the change; the original intermittent mouse report did not reproduce on demand before the fix.
+
+## Heavy home (2026-12-11)
+
+`cargo build`, `npm --prefix brain ci`, then `node brain/bin/frame-bench.mjs` (Mac, Node 24, keep the
+window visible). No argument points at an existing home. Each run makes a new `target/f-…` with its own
+SQLite store, socket, scripts, empty accounts and local synthetic history; the printed folder holds the
+manifest (HEAD, load and SHA-256 of fixture inputs), start and window logs, screenshots, phases, raw
+`frames.csv` and `result.json`. `--pilot` uses 32 conversations and 4 spaces. `--seed-only` stops before
+launch. `--seed=<commit hash>` overlays an older seed in this home (for seed-only changes, with no files
+added, and a common binary and brain). `--profile` times window methods in a separate diagnostic run,
+not for scoring. `--check-sidebar` adds post-run pictures of Show older and the chat menu (full-sized
+window at default zoom; check that a row past 100 and Rename/Delete are visible). Never run two
+windows for a comparison at once. Allow a couple of minutes per run on a busy machine, no model calls. Exit 1 for any draw
+at or over 16 ms or failed assertions; missing draw samples are not a pass.
+
+Compare the unmodified seed, then the first 100 chats with access to older rows, then each targeted
+change on the same corpus. Repeat noisy endpoints. Two 320-turn transcripts and 4,998 one-turn chats;
+200 spaces including Shared. The two spaces opened each read 8,000 records and draw the first 12.
+Open a fresh maximized window on the same display each time; keep normal motion. Measure launch, idle,
+scrolling the sidebar into and through Chats, opening each long chat, alternating between the two spaces,
+then renaming a conversation (full index update). Check the pictures too: an empty or failed window isn't
+fast. One row per `Window::draw` (`SPACES_FRAME_LOG`, vendor/gpui-fast/PATCH.md); columns are Unix µs at
+end, window id, draw µs, live nodes, build/prepaint/paint µs, views built. Include animation and retained
+draws. Attribute by draw **start** (end less duration), not completion: a stalled frame that runs into a
+screenshot request must count. Exclude screenshot calls from scoring. The idle sample can have no frames: report that, not a
+made-up 0 ms draw. The worst frame decides the budget, not the median. Draw time excludes work between
+frames (including receiving topics), presenting and GPU time; first draw from the event is not time to
+settled content. The node count is the actual tree size after each draw, not allocations.
+
+
+### 5,000 conversations: result (2026-12-11)
+
+**The window works; not every draw fits 16 ms.** Local Mac arm64, Node 24.22.1, Cargo dev build
+(optimized dependencies), 1470 × 845 points. Fixture SHA-256
+`e0a47c30513500e7a6caa11b1a76972ea7f90695565865e9bc35c1c39160cb01`. Use the same binary and
+brain throughout. Run the command above with `--seed=30d19ee` for the original, `--seed=e01f50a`
+for just 100 at a time, no flag for the candidate. Keep the window exposed. The first run failed at
+launch: six log lines with the 1,024-task limit, longest draw 1,521.60 ms. Its incomplete window is
+**not** a scrolling baseline. Recounted that run from the raw CSV by start (one draw crossed into a
+capture). Timing was highly contended; 1-minute loads were 349 on the original and 90 → 53 on the
+last pair below. Do not treat this as an isolated speedup estimate or a release-build measurement.
+
+Last pair, harness `c08063b`. Draw times in ms; over means ≥16 ms. Each chat or space group includes
+all switches, not the mean of their medians. Neither idle interval drew a frame.
+
+| Phase | Just 100: median / worst | Candidate: median / worst | Candidate over / draws | Peak live nodes, before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Launch, including loading | 1.87 / 942.77 | 2.10 / 49.51 | 4 / 120 | 4,874 → 476 |
+| Scroll | 37.86 / 42.80 | 12.15 / 18.96 | 1 / 36 | 4,874 → 635 |
+| Two long chats | 827.31 / 827.31 | 15.62 / 37.03 | 12 / 29 | 4,907 → 700 |
+| Four space switches | 827.50 / 869.80 | 10.11 / 26.38 | 9 / 73 | 5,003 → 730 |
+| Rename | failed | 12.22 / 12.22 | 0 / 2 | — → 724 |
+
+Only two chat and five space draws completed in the 100-only arm's timed groups. All 34 scroll draws
+missed budget. A script task hit the five-second stop on rename. On an earlier pair (loads 306 and
+312), 100-only missed the second chat within 900 ms and scroll was 35.48 / 40.61 ms. The candidate
+scrolled at 15.23 / 20.74 ms then; 50 of 526 draws overall missed budget (worst 58.06 ms). Another
+candidate run at load 404 missed 31 of 667, worst 51.67 ms. All three candidate runs finished all
+phases with no script or host-limit errors. Checked the pictures, including both part-320 answers,
+8,000-record spaces and, in `--check-sidebar`, Show older revealing row 101 and the menu on 108.
+
+What mattered beyond the initial cap:
+
+1. Per-row timers: a 5,000-mark control scheduled 5,000 callbacks for both entrances and tweens.
+   `c443086` schedules one per interval per render context. The cap alone avoided the limit in this
+   particular window; sharing wakeups removes the dependence on how many rows arrive at once.
+2. Repeated scans: `--profile --seed=c443086` vs `--profile --seed=ccee1d4` (loads 321 and 333)
+   put median `spaceRows` at 789.5 ms (8 calls) vs 52 ms (35) after indexing busy spaces. This also
+   removes up to 12,502,500 id comparisons on a same-order 5,000-chat revision and 5,000 unconditional
+   unread saves. These are counts from the old loop, not additional milliseconds in the draw.
+3. Offscreen rows: even with the index, building 200 space rows and the chat list cost a median
+   52 ms **each** in that diagnostic; the tree peaked at 5,033 nodes. Build only visible rows and the
+   open menu. The list still pays for visible rows in prepaint. Do not compare script method times after
+   moving that work to layout; the table uses full draws. See window.md for the state and ownership rules.
+
+The last run missed **26 of 260**. Its worst launch draw spent 21.66 ms in prepaint and 27.27 ms in
+paint; the worst long-chat draw spent 26.38 ms in prepaint. Those phases include work and scheduling
+delays, not a diagnosis of a single function. Repeat on an otherwise idle Mac before deciding whether
+to isolate retained sidebar rows or optimize the transcript. No on-device phone timing or presentation
+latency measured. `check-views` checked 24 views, and the 353 brain tests passed across the suite and
+the separate icon registry check (skipped with an empty HOME). Use a short `TMPDIR` for brain tests:
+on macOS an overlong socket path failed five of them with `listen EINVAL` before they ran.
+
+### Integrated seed · 2026-12-11
+
+Count bundled spaces before adding fixture spaces: Explore plus Shared otherwise made 201 and broke the
+200-space assertion. In a combined debug run with 5,000 chats, 198 generated spaces and two bundled ones,
+scroll was 7.47 ms median, 15.64 ms worst. Two of 251 draws missed budget (launch 19.89 ms, opening a long
+chat 19.60 ms). The benchmark correctly returned 1. This is not a guarantee of 60 fps.
+
+### Composing homes · 2026-12-12
+
+`node scripts/connections-acceptance.mjs --relationships` runs six independent source homes with no example workflow or editable additions. The headless examples now compare both sides of delivery: the second partner’s summary before and after the edit, the removed reader’s notice history after restart, a wrong signing key before the right one and a rejected dependency before a pinned local lookup. Keep these decisions in the example, not in the host. A passing result says nothing about a physical phone, signer identity or a provider’s bill.
+
+2026-12-12 · For a portable interaction, compare the issuer’s revision, member’s data and remaining credits, not just pixels. Test a read-only tap, then a granted tap and an independent desktop change. Restart the simulator app, stop its personal brain, revoke at the issuer and confirm the screen clears on reconnect. Run `connections-acceptance.mjs --inspect` and `--placed` with the entire Shared example and editable additions absent. A preconfigured reference does not prove first-use onboarding.

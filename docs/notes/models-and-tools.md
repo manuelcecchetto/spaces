@@ -6,6 +6,47 @@ These notes are the history behind `AGENTS.md`: what was built, why, what broke 
 date. Read the entries for the files you touch before changing them. Add a dated entry here when a change teaches
 something; put only a rule that holds every time in `AGENTS.md`.
 
+- **2026-12-11 · On this Mac** (`apple-local/foundation`). In a new home, [Use offline](on-device/choose.jpg)
+  selects Apple Intelligence. Skipping the introduction leaves that choice on home. Availability is not a choice:
+  the local provider is never an automatic fallback. A local chat stays local if the default changes. If Apple
+  Intelligence becomes unavailable the request fails rather than falling back to another provider. In a scratch
+  restart with the helper absent and a synthetic provider present, an offline default, existing offline chat after
+  changing the default, and explicit local pick were all refused before submission. No new turn was stored.
+
+  - Build `sh scripts/on-device.sh` before `cargo run` for a development window. `scripts/bundle.sh` builds the same
+    arm64 helper into `Resources/bin` for the bundle's normal signing pass. Only the helper links FoundationModels
+    (macOS 26 SDK or newer), not the window. `brain/src/providers.ts` probes after the other providers load: a cold
+    startup under load missed the model when the timed probe overlapped compilation. Await the local-only refresh
+    too, or the first settings snapshot can miss it. Availability is checked again for each request; reopen Spaces
+    after enabling Apple Intelligence or completing its model download.
+  - `brain/src/on-device.ts` sends one JSON line per process, just instructions, recent paired text turns and the
+    new prompt. `scripts/on-device.swift` converts cumulative snapshots into deltas. Stop terminates that helper.
+    On macOS 26.4+ with Swift 6.3+ the tokenizer measures the transcript, dropping old pairs to fit, and reports
+    usage. Without it counts are zero and the framework enforces the final limit. The limit here was 4,096 tokens;
+    Spaces allows up to 1,024 for the reply. The title is the first line until `seed/brain/titles.mjs` names the
+    chat locally after its first answer. A failed or stopped turn, fork or intervening rename keeps the old title.
+  - **Scratch proof**, Apple silicon, macOS 27.0.1, debug build. New home, empty credentials and environment apart
+    from scratch paths, executable paths and dev flags. The window, brain and helper ran with outbound IP denied
+    by `sandbox-exec` (loopback connection control: `EPERM`), not with the host's network changed. No provider
+    selected initially; only the Apple model available. Both the introduction and the skipped-introduction welcome
+    worked. [Mid-answer](on-device/stream.jpg) → [finished and renamed](on-device/answer.jpg): 27 output tokens,
+    zero API cost, then a 5-token title, “Seasonal leaf transformation”. No credentials added. This checks our
+    processes, not the network activity of unrelated system services.
+  - **Timing, not a speed guarantee.** On a heavily loaded Mac, Return to first nonempty text on `chat/<id>` took
+    12.00 s in that window (14.49 s to finish; 1.86 output tokens/s overall). Another first chat took 9.04 s to
+    first text. Three sequential `ModelRuntime.streamSimple` requests with the leaf question, no window, same IP
+    restriction, measured 4.06 / 2.37 / 1.65 s to the first nonempty delta and 5.32 / 7.97 / 9.21 tokens/s
+    (33 / 38 / 39 output tokens divided by total request time including startup). Deltas can contain several tokens.
+  - **Text only.** A scratch `agent.run` on this model correctly classified November 12, December 4 and November 18
+    against a December 1 cutoff as stale IDs `A, C` (171 in, 4 out, zero cost). This was a triage fixture, not a
+    live updater. The model can still make factual errors: it put the fainter rainbow below the primary one. In a
+    mock rename it repeatedly put a whole declaration where a replacement word belonged. The role and app prompts
+    alone used about 2,220 tokens, 8,641 with design rules, before tools. Do not offer editing. A paired iPhone is
+    still a window on the Mac; no independent phone model, paired-device test or distribution signing test here.
+  - **Checks:** debug build, helper signature, brain typecheck and all 24 `check-views` renders passed. Brain tests:
+    353 passed; the icon inventory check skipped in the clean home. Three Unix socket tests ran separately with a
+    shorter relative `TMPDIR` in the same checkout because their absolute socket paths exceeded the macOS limit.
+
 - Code mode (`brain/src/codemode.ts`): pi-durable's `codemode` tool, so the agent writes one JavaScript script that
   calls its other tools (`tools.bash`, `tools.read`, `tools.data_get`, MCP tools) as nested calls and only the script's
   output reaches the model. QuickJS in a worker thread (`CodemodeSandbox`, 256 MB), `models: false` (no classifier or
@@ -141,3 +182,9 @@ something; put only a rule that holds every time in `AGENTS.md`.
   Claude Code's own), a new chat's answer in 1.3–1.7 s. The pi-claude-code patch also starts a spare `claude` process
   while tools run (a reply with tool calls cannot continue its process): first token after a tool 0.48–0.83 s
   against 0.81–0.92 s (Haiku, 3 runs each, `~/Code/.worktrees/_scratch/ttft/spare.ts`).
+
+2026-12-12 · `inspect_shared` reads one placed portable view or simulates one click. It is separate from the proposal and publication tools. A `look` stage may write, so it no longer offers automatic replay. `parked-calls.test.ts` checks the tool metadata and `scripts/connections-acceptance.mjs --inspect` checks an agent with only the inspection tool.
+
+2026-12-12 · `agent.borrow` routes one private harness model reference, never a provider in the catalogue. Send only the explicit input and public choices. A remote selection names no tool implementation and supplies no arguments. Bind MCP actions to both the server object and original raw tool name: normalization collisions change order on a list refresh. Check again after connection or renewal immediately before `callTool`. `--borrow-mac` checks a real disposable window, not a synthetic MCP response.
+
+2026-12-12 · A borrowed turn may spend a fixed issuer price in addition to a call credit. Check capacity before sending and reserve at handoff; do not treat an uncertain response as a refund. `meter.test.ts` covers shared ceilings and late answers. A deterministic setup needs no provider. Local activation, hosted use and scheduled execution are separate decisions. See [the contracts](../relationships.md).

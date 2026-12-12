@@ -1,6 +1,8 @@
 # Seamless switch: one window, every Spaces it knows
 
-Status: being built on the branch `seamless-switch` (on top of `linux-port`), 2026-11-28.
+**Historical design, superseded 2026-12-12.** A personal desktop no longer changes homes. Open an invited
+space by its local reference. Device pairing remains separate; clients without a personal home can select a host.
+See [current architecture](architecture-status.md). The following describes the November 28 implementation.
 
 ## What the person gets
 

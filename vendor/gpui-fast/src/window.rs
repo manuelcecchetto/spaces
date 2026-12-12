@@ -3853,6 +3853,8 @@ impl Window {
     /// the contents of the new [`Scene`], use [`Self::present`].
     #[profiling::function]
     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
+        #[cfg(all(feature = "test-support", not(target_family = "wasm")))]
+        let sample = self.begin_frame_sample();
         // Drain every draw in profiler builds so a previous frame's
         // first-invalidation timestamp can't be attributed to this one.
         #[cfg(feature = "profiler")]
@@ -4009,6 +4011,11 @@ impl Window {
                 .window_profiler
                 .end_draw(frame_dirty.dirty_at, frame_dirty.invalidations);
             self.debug_frame_overlay.record_frame(draw_duration);
+        }
+
+        #[cfg(all(feature = "test-support", not(target_family = "wasm")))]
+        if let Some(sample) = sample {
+            self.finish_frame_sample(sample);
         }
 
         // Exit the scope to obtain the arena-clear token this draw owes; the

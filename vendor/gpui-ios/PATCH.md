@@ -25,3 +25,12 @@ only inside the field's bounds; the display is told to update after each selecti
 (`selection_layout_changed`). `textInRange:` takes an optional range (the edit menu passes nil). The hidden view also
 answers a read-only menu (`copy:`, `selectAll:` only, no keyboard) and runs `UITextLoupeSession` for a dragged handle
 (`set_loupe`). Cargo features for the UIKit classes are added. Drop when upstream gpui-ios hands selection to UIKit.
+
+
+## A file handed over by another app can be read (2026-12-11)
+
+`open_urls` in `src/ios/application.rs` opens the security scope of a `file://` URL before handing its address on
+(`startAccessingSecurityScopedResource`), since the app declares document types (`ios/Info.plist`) with
+`LSSupportsOpeningDocumentsInPlace`: a file opened from Files in place is the other app's, readable only inside that
+scope, and the address alone cannot open it later. Spaces copies it to its Mac at once (`src/links.rs`). Drop when
+upstream hands the `NSURL`s, not their strings.

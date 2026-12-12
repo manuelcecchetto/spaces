@@ -30,6 +30,8 @@
 //                                                       the newest by `at`; the list goes out holding only it, the other
 //                                                       records' keys stay home, and a visitor's change to the list
 //                                                       reaches only that record
+//     "mode": "coedit" }                               the mode Share… starts on, and `shares.create` takes when given
+//                                                       none: a game says "coedit", so everyone with the link plays
 // Every visitor has a name and an animal they chose (or were given at random) in their browser: what they write
 // carries it, and the comments, votes and answers list who did it.
 //
@@ -49,6 +51,7 @@ import { readFile, readdir, stat } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join, normalize, dirname, extname, relative } from "node:path";
 import { randomUUID, webcrypto } from "node:crypto";
+import { gzipSync } from "node:zlib";
 
 const subtle = webcrypto.subtle;
 const enc = new TextEncoder();
@@ -148,6 +151,13 @@ export default function (brain) {
     if (!response.ok) throw new Error(`The relay answered ${response.status} to ${init.method ?? "GET"} ${path.split("/").slice(0, 3).join("/")}: ${(await response.text()).slice(0, 200)}`);
     return response;
   };
+  /** Whether a share's relay serves a page that opens a gzipped snapshot; asked once per relay. */
+  const packing = new Map();
+  const packed = (share) => {
+    const at = relay(share).url;
+    if (!packing.has(at)) packing.set(at, fetch(`${at}/health`).then((r) => r.json()).then((health) => health?.packed === true, () => (packing.delete(at), false)));
+    return packing.get(at);
+  };
   const hints = async () => (await brain.call("watch", { topic: "space-hints", rev: 0 }))?.value ?? {};
 
   /** The scripts a space needs, from the published copy: its folder, its looks' spaces, and every relative import. */
@@ -183,7 +193,7 @@ export default function (brain) {
     return { files, own, within, hints: all };
   }
 
-  /** What `spaces/<id>/share.json` says of the space's links, checked: { local: [key], pick: { list, record, current? } | null }. */
+  /** What `spaces/<id>/share.json` says of the space's links, checked: { local: [key], pick: { list, record, current? } | null, mode }. */
   async function shareJson(space) {
     let how = {};
     try {
@@ -193,7 +203,9 @@ export default function (brain) {
     const local = Array.isArray(how?.local) ? how.local.filter(mine) : [];
     const p = how?.pick;
     const pick = p && mine(p.list) && mine(p.record) && p.record.includes("{id}") && (p.current === undefined || mine(p.current)) ? { list: p.list, record: p.record, current: p.current ?? null } : null;
-    return { local, pick };
+    // The mode Share… starts on: a game says "coedit", so every visitor plays.
+    const mode = MODES.includes(how?.mode) ? how.mode : "watch";
+    return { local, pick, mode };
   }
 
   /** The record a link carries, when the space picks one: its id, its key, and the keys of every other record. */
@@ -482,12 +494,17 @@ export default function (brain) {
       rules: made.rules,
       web: made.web.includes("index.html") ? made.web : null,
     };
-    const body = await sealBytes(keys.box, enc.encode(JSON.stringify(snapshot)));
+    // Sealed bytes do not compress on the way: a relay whose page unpacks it (its /health says `packed`) is sent the
+    // snapshot gzipped first, a fifth of the size, which is most of what a visitor waits for once the renderer is kept.
+    const plain = enc.encode(JSON.stringify(snapshot));
+    const body = await sealBytes(keys.box, (await packed(share)) ? gzipSync(plain, { level: 9 }) : plain);
     await relayFetch(share, `/r/${share.room}`, { method: "PUT", body });
     return { size: body.byteLength, pictures: n };
   }
 
-  brain.method("preview", async ({ space, mode = "watch" }) => {
+  brain.method("preview", async ({ space, mode }) => {
+    // Without a mode, the one the space's share.json starts its links on (Watch when it names none).
+    mode ??= (await shareJson(String(space))).mode;
     if (!MODES.includes(mode)) throw new Error(`mode is one of ${MODES.join(", ")}`);
     const made = await exportOf(String(space), mode);
     return {
@@ -502,9 +519,10 @@ export default function (brain) {
       local: made.local,
       relay: relay().url,
     };
-  }, "What a link to a space would carry, before it is made: { space, mode } gives its keys and what visitors may do with each, its pictures, and what looks private.", { hostOnly: true });
+  }, "What a link to a space would carry, before it is made: { space, mode? } (mode left out: the one the space's share.json names, else watch) gives its keys and what visitors may do with each, its pictures, and what looks private.", { hostOnly: true });
 
-  brain.method("create", async ({ space, mode = "watch", page, id, title, expires }) => {
+  brain.method("create", async ({ space, mode, page, id, title, expires }) => {
+    mode ??= (await shareJson(String(space))).mode;
     if (!MODES.includes(mode)) throw new Error(`mode is one of ${MODES.join(", ")}`);
     const made = await exportOf(String(space), mode);
     const share = {

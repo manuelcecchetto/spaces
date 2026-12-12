@@ -5,6 +5,10 @@
 
 import { div, image, svg } from "gpui-kit";
 import { radius, tone } from "./theme.js";
+import { icon } from "./ui.js";
+
+export const LOCAL_PROVIDER = "apple-local";
+export const LOCAL_MODEL = `${LOCAL_PROVIDER}/foundation`;
 
 /** @typedef {import("gpui-kit").Context} Context */
 
@@ -64,6 +68,7 @@ const markOf = (id) => {
  */
 export const providerLogo = (provider, size, cx) => {
   const colors = tone(cx);
+  if (provider.id === LOCAL_PROVIDER) return icon("monitor", size).text_color(colors.fg);
   const file = markOf(provider.id);
   if (file === undefined)
     return div()

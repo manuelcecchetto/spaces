@@ -169,6 +169,31 @@ test("titles: the first line of the first message, else its file; a fork keeps t
 	assert.equal(module.title({ text: "", files: [], fork: { of: 1, title: "Trip", asked: " Day 2 " } }), "Day 2");
 });
 
+test("titles: only the first successful local reply gets a local title; a manual rename wins", async () => {
+	const model = "apple-local/foundation";
+	const text = "What causes a double rainbow? Explain it to a curious ten-year-old in one short paragraph."; // 80th character: a space
+	let change = false;
+	const { followers, hooks, calls } = await load("titles.mjs", {
+		"agent.run": (args) => {
+			assert.equal(args.model, model);
+			assert.deepEqual(args.tools, []);
+			if (change) followers.chats([{ id: 2, model, title: "My notes" }]);
+			return "**Double rainbow formation**\n\nReflection in raindrops.";
+		},
+	});
+	const begin = hooks.title as (value: Record<string, unknown>) => string;
+	const end = hooks.afterRun as (value: Record<string, unknown>) => Promise<void>;
+	for (const chat of [1, 2, 3, 4, 5, 6]) {
+		const title = begin({ chat, text, files: [], fork: chat === 6 ? { title: "Copy" } : null });
+		followers.chats([{ id: chat, model: chat === 3 ? "other/model" : model, title: title.trim() }]);
+		change = chat === 2;
+		await end({ chat, stopped: chat === 4, error: chat === 5 ? "failed" : null, answer: "Water droplets" });
+		await end({ chat, answer: "Next answer" });
+	}
+	assert.deepEqual(calls.filter(([method]) => method === "chat.rename"), [["chat.rename", { chat: 1, title: "Double rainbow formation" }]]);
+	assert.equal(calls.filter(([method]) => method === "agent.run").length, 2);
+});
+
 test("frame: a message from a space says where it comes from and the page; files say where they are", async () => {
 	const { module } = await load("frame.mjs");
 	assert.equal(module.frame({ space: null, text: "hi", files: [], here: { space: null, trail: [] } }), "hi");

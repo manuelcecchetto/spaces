@@ -139,3 +139,20 @@ something; put only a rule that holds every time in `AGENTS.md`.
   were handed out in the next; waiting changes could hold 1.25 GB; Collect told visitors who else was there; a
   visitor's animal and colour were kept unchecked. Miniflare's own constructor no longer takes `modules`/`scriptPath`
   (it wants `workers[].config`): start the Worker with `unstable_startWorker` instead.
+- 2026-12-11, share links on a phone (branch `pulse-share-link-instant-on-phone`, `share/bench/README.md`): Fast 4G,
+  390-wide phone, the Groceries example. Second visit 1.59 s → 0.61 s, first 12.1 s → 8.4 s. Assets under
+  `/v/<build>/` and `/w/<build>.wasm` are kept a year, the renderer is brotli `application/wasm` (streamed compile),
+  the Mac gzips the snapshot before sealing when `/health` says `packed`, and the relay writes it into the page.
+  A first visit stays bound by the 6.9 MB renderer (about 7 s at 1 MB/s). Wrangler's dev engine re-encodes to the
+  first coding Chrome lists (gzip): the benchmark's proxy asks for brotli first, as Cloudflare's edge sends it.
+- 2026-12-11, first readable share (`share/README.md`, First open on Fast 4G): the heavy renderer still streams;
+  the relay page opens the sealed snapshot and subscribes before it finishes. Queue the small QuickJS preview
+  **before** the big download or it can sit behind the HTTP/2 backlog. Only the interpreter sees the guest code;
+  the parent draws bounded text and boxes. Bundle all three Inter faces together to offset the extra transfer.
+  A cached start must cancel a late preview. With a visible preview, hold the entrance animation through the first
+  full draw (`share/web/src/entry.js`), or half the rows disappear at handoff. Five local Groceries pairs per build:
+  first readable median 8,639 → 1,207 ms, full frame 8,639 → 8,502 ms. Never use preview time for interactivity.
+
+2026-12-12 · The Windows installer records explicit deployment choice in `desktop-role` without erasing
+paired credentials. A silent upgrade without a choice leaves the existing role alone. An existing personal
+home is never replaced. Tested role hints and installer link handling on the Mac; Inno Setup not run.

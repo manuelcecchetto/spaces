@@ -19,7 +19,7 @@ import { listSpaces } from "./app.ts";
 import { addData, checkKey, editData, edits, getData, setData } from "./data.ts";
 import { HOME, LIVE } from "./home.ts";
 import { addedMethod } from "./additions.ts";
-import { as, invoke, type Json } from "./rpc.ts";
+import { as, invoke, isHostOnly, type Json } from "./rpc.ts";
 import { getSecret, onSecretSet } from "./secrets.ts";
 import { publish, seed } from "./topics.ts";
 import { describe, type Fence, type Plan, runUpdater, UPDATER } from "./updater.ts";
@@ -338,7 +338,7 @@ export function notify(space: string, title: string, body: string, chat?: number
 async function callAdded(space: string, params: Record<string, Json>): Promise<Json> {
 	const method = params.method;
 	if (typeof method !== "string") throw new Error("call(method, params) needs the name of a method");
-	if (CLOSED.some((prefix) => method.startsWith(prefix)) || !addedMethod(method))
+	if (CLOSED.some((prefix) => method.startsWith(prefix)) || isHostOnly(method) || !addedMethod(method))
 		throw new Error(`an updater may call only a method an addition to the brain adds (brain/<name>.mjs); "${method}" is not one`);
 	const given = params.params;
 	return invoke(method, given !== null && typeof given === "object" && !Array.isArray(given) ? given : {});

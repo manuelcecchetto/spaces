@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { parseHint, placed } from "../src/hints.ts";
-import { badgeOf, badgeSource, dropTo, notchPlace, ordered, rowActions } from "../../seed/lib/rows.js";
+import { badgeOf, badgeSource, chatPage, dropTo, indexChats, notchPlace, ordered, rowActions } from "../../seed/lib/rows.js";
 import { OTHER, TOOLS, drawStep, stepDrawing, toolOf } from "../../seed/steps.js";
 
 test("a SPACE.md's order is a number, and only a number", () => {
@@ -143,4 +143,42 @@ test("a drop goes to Settings' section, a space that takes drops, or the field w
 	assert.deepEqual(dropTo({ space: "game", notch: "none" }, files), { to: "nowhere", files });
 	assert.deepEqual(dropTo({ space: "game", notch: "none", drops: true }, files), { to: "space", space: "game", files });
 	assert.deepEqual(dropTo({ space: "diet", notch: "top" }, files), { to: "notch", files });
+});
+
+test("Show older walks all 5,000 chats in order and never offers an empty page", () => {
+	const chats = Array.from({ length: 5000 }, (_, id) => ({ id, space: id % 2 ? "notes" : undefined }));
+	let limit: number | undefined;
+	for (let count = 100; count <= chats.length; count += 100) {
+		const page = chatPage(chats, limit, undefined, () => assert.fail("no tab filtering"));
+		assert.equal(page.rows.length, count);
+		assert.equal(page.rows.at(-1), chats[count - 1]);
+		limit = page.next;
+		assert.equal(limit, count === chats.length ? undefined : count + 100);
+	}
+});
+
+test("space tabs count only their own chats, including descendants, without a tree walk per chat", () => {
+	const chats = Array.from({ length: 5000 }, (_, id) => ({ id, space: id < 4899 ? "other" : "child" }));
+	let visits = 0;
+	const top = (id: string) => { visits++; return id === "child" ? "parent" : id; };
+	const first = chatPage(chats, undefined, "parent", top);
+	assert.equal(visits, 2);
+	assert.deepEqual(first.rows, chats.slice(-101, -1));
+	assert.equal(first.next, 200);
+	const last = chatPage(chats, first.next, "parent", top);
+	assert.deepEqual(last.rows, chats.slice(-101));
+	assert.equal(last.next, undefined);
+});
+
+test("the full revision, not just its first page, supplies working spaces and newly unread chats", () => {
+	const list = Array.from({ length: 5000 }, (_, id) => ({ id, busy: id > 4996, space: id === 4999 ? "a" : "b" }));
+	const unread = new Set([1]);
+	const first = indexChats(list, new Map(), undefined, unread);
+	assert.deepEqual(first.busySpaces, new Set(["a", "b"]));
+	assert.equal(first.byId.get(4998), list[4998]);
+	const next = indexChats(list.map(chat => ({ ...chat, busy: false })), first.byId, 4998, unread);
+	assert.deepEqual(unread, new Set([1, 4997, 4999]));
+	assert.equal(next.busySpaces.size, 0);
+	assert.equal(next.icons, true);
+	assert.equal(indexChats([], next.byId, undefined, unread).icons, false);
 });

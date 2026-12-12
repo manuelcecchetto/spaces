@@ -20,11 +20,18 @@ export default class Shared extends View {
     this.failure = null;
     this.space = "";
     cx.spawn(async (cx) => {
+      let motion;
       try {
         const share = await call("share.what", {});
         this.space = share.space;
         const looks = await Promise.all([...(share.within ?? []), share.space].map((one) => import(`./spaces/${one}/main.js`).then((module) => module.theme, () => undefined)));
         wear(looks);
+        // If the visitor is already reading this sheet, don't make its rows vanish and cascade in again.
+        // Not every copy of the app has motion.js. Only hold the first draw, not later navigation or edits.
+        if (share.previewed) {
+          motion = await import("./motion.js").catch(() => null);
+          motion?.hold?.(true);
+        }
         await this.open({ title: share.name ?? share.space }, cx);
         // A share made of a page opens there, with the space one step back.
         if (typeof share.page === "string") await this.open({ page: share.page, id: share.id ?? undefined, title: share.title ?? share.page }, cx);
@@ -32,7 +39,10 @@ export default class Shared extends View {
         this.failure = `${error}\n${error?.stack ?? ""}`;
       }
       cx.notify();
-      cx.timer.after(50, () => void call("share.drawn", { what: "drawn" }));
+      cx.timer.after(50, () => {
+        void call("share.drawn", { what: "drawn" });
+        motion?.hold?.(false);
+      });
     });
     on(cx, "go", (to, cx) => {
       if (to === null || typeof to !== "object" || typeof to.page !== "string") return;

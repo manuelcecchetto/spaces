@@ -37,6 +37,24 @@ test("two quick messages to a space with no conversation in use land in one new 
 	}
 });
 
+test("a fresh local pick bypasses a missing default and refuses file attachments before submission", async () => {
+	const { harness, done } = await chatStore();
+	const model = "apple-local/foundation";
+	const store = new ChatStore(harness, async (_space, id, pick) => {
+		if (id === undefined) assert.equal(pick?.model, model);
+		return { model: { provider: "apple-local", modelId: "foundation" }, thinkingLevel: "off", cwd: home, instructions: null, tools: [] };
+	}, context);
+	try {
+		await store.load();
+		// No real generation needed: test the pick handed to the agent, and reject attachments before submission.
+		mkdirSync(join(home, "uploads"), { recursive: true });
+		writeFileSync(join(home, "uploads", "0badc0de-note.txt"), "file");
+		await assert.rejects(store.send(undefined, "read", undefined, ["uploads/0badc0de-note.txt"], undefined, { model }), /only reads text/);
+	} finally {
+		await done();
+	}
+});
+
 test("a picture that cannot be converted does not stop the message; the model is told", { timeout: 20_000 }, async () => {
 	mkdirSync(join(home, "uploads"), { recursive: true });
 	writeFileSync(join(home, "uploads", "0badc0de-broken.png"), "this is not a picture");

@@ -41,3 +41,5 @@ something; put only a rule that holds every time in `AGENTS.md`.
   (`src/look.rs`). It needs no activation, no permission, and works on a covered window, so prefer it to
   `screencapture` for checking a change, for the installed app too. It does not show the real blur of the glass
   or the traffic lights, which macOS draws: only a region capture of the frontmost window does.
+
+2026-12-12 · A fresh stage still has the personal side’s authority. On a scratch Mac an off-screen click saved a shared counter and spent its last grant. Never declare native `look` safe to replay. To simulate a portable interaction, use [inspection](../connections.md#inspect-a-portable-interaction), not a screenshot.

@@ -8,23 +8,32 @@ import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
+import { brotliCompressSync, gzipSync } from "node:zlib";
 import { unstable_startWorker } from "wrangler";
+import { digest, route, signingBytes, verifyCard } from "../../../seed/brain/explore/wire.mjs";
+
+const RENDERER = Buffer.from("\0asm a renderer of this build");
 
 let worker;
 let base;
 before(async () => {
   const dir = mkdtempSync(join(tmpdir(), "relay-test-"));
   mkdirSync(join(dir, "public"));
-  writeFileSync(join(dir, "public", "index.html"), "<!doctype html>page");
+  writeFileSync(join(dir, "public", "index.html"), "<!doctype html>page<!--room-->end");
+  mkdirSync(join(dir, "public", "w"));
+  writeFileSync(join(dir, "public", "w", "abcdef0123456789.wasm.br"), brotliCompressSync(RENDERER));
+  writeFileSync(join(dir, "public", "w", "abcdef0123456789.wasm.gz"), gzipSync(RENDERER));
+  writeFileSync(join(dir, "public", "w", "abcdef0123456789.fonts.br"), brotliCompressSync(Buffer.from("fonts")));
+  writeFileSync(join(dir, "public", "w", "abcdef0123456789.fonts.gz"), gzipSync(Buffer.from("fonts")));
   const config = join(dir, "wrangler.json");
   writeFileSync(config, JSON.stringify({
     name: "spaces-share-test",
     main: new URL("../src/index.js", import.meta.url).pathname,
     compatibility_date: "2026-11-01",
-    assets: { directory: join(dir, "public"), binding: "ASSETS", run_worker_first: ["/s/*", "/r/*", "/health"] },
-    durable_objects: { bindings: [{ name: "ROOMS", class_name: "Room" }, { name: "LIMITS", class_name: "Limit" }] },
-    migrations: [{ tag: "v1", new_sqlite_classes: ["Room"] }, { tag: "v2", new_sqlite_classes: ["Limit"] }],
-    vars: { OPEN: "1" },
+    assets: { directory: join(dir, "public"), binding: "ASSETS", run_worker_first: ["/s/*", "/r/*", "/w/*", "/explore/*", "/health"] },
+    durable_objects: { bindings: [{ name: "ROOMS", class_name: "Room" }, { name: "LIMITS", class_name: "Limit" }, { name: "CATALOGUES", class_name: "Catalogue" }] },
+    migrations: [{ tag: "v1", new_sqlite_classes: ["Room"] }, { tag: "v2", new_sqlite_classes: ["Limit"] }, { tag: "v3", new_sqlite_classes: ["Catalogue"] }],
+    vars: { OPEN: "1", EXPLORE: "1" },
   }));
   worker = await unstable_startWorker({ config, dev: { server: { port: 0 }, inspector: false, persist: join(dir, "state"), logLevel: "none" } });
   base = String(await worker.url).replace(/\/$/, "");
@@ -219,4 +228,78 @@ test("values kept for one mode are not handed to visitors after the owner change
   const v = await visitor(made);
   assert.deepEqual(v.got.find((m) => m.t === "welcome").topics, [], "a Collect visitor got the Co-edit values");
   v.close();
+});
+
+// ---- Opening fast: the page carries its room, the renderer is kept.
+
+test("a link's page carries its room's sealed snapshot and state, and nothing once the link is paused or taken back", async () => {
+  const made = await room("watch");
+  const page = async () => (await fetch(`${base}/s/${made.room}`)).text();
+  assert.match(await page(), /^<!doctype html>page<!--room-->end$/, "no snapshot yet: the page as it is");
+  assert.equal((await fetch(`${base}/r/${made.room}`, { method: "PUT", headers: { authorization: `Bearer ${made.key}` }, body: "sealed <script> bytes" })).status, 200);
+  const html = await page();
+  const inline = JSON.parse(/window\.spacesRoom = (.*);<\/script>/.exec(html)[1]);
+  assert.equal(Buffer.from(inline.snapshot, "base64").toString(), "sealed <script> bytes");
+  assert.equal(inline.meta.mode, "watch");
+  assert.ok(!html.includes("<script> bytes"), "nothing in the snapshot can close the page's script");
+  assert.equal((await fetch(`${base}/s/${made.room}`)).headers.get("cache-control"), "no-store");
+  assert.equal((await owner(made, { paused: true })).status, 200);
+  assert.ok(!(await page()).includes("spacesRoom"), "a paused link's page carries nothing");
+  assert.equal((await fetch(`${base}/r/${made.room}`, { method: "DELETE", headers: { authorization: `Bearer ${made.key}` } })).status, 200);
+  assert.ok(!(await page()).includes("spacesRoom"), "a taken-back link's page carries nothing");
+  assert.ok(!(await fetch(`${base}/s/${"x".repeat(10)}`).then((r) => r.text())).includes("spacesRoom"), "a malformed room touches no room");
+});
+
+test("the renderer is sent compressed as application/wasm, kept for a year, and only for a version that looks like one", async () => {
+  const r = await fetch(`${base}/w/abcdef0123456789.wasm`);
+  assert.equal(r.status, 200);
+  assert.deepEqual(Buffer.from(await r.arrayBuffer()), RENDERER, "unpacked by the client as it came");
+  assert.equal(r.headers.get("content-type"), "application/wasm");
+  assert.match(r.headers.get("cache-control"), /max-age=31536000.*immutable/);
+  assert.equal((await fetch(`${base}/w/../index.html.wasm`)).status, 404);
+  assert.equal((await fetch(`${base}/w/nothere0000000000.wasm`)).status, 404);
+});
+
+test("packed fonts use the same immutable compressed route without claiming to be executable", async () => {
+  const r = await fetch(`${base}/w/abcdef0123456789.fonts`, { headers: { "accept-encoding": "br, gzip" } });
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get("content-type"), "application/octet-stream");
+  assert.match(r.headers.get("cache-control"), /max-age=31536000.*immutable/);
+  assert.equal(r.headers.get("content-encoding"), "br");
+  assert.equal(await r.text(), "fonts");
+  assert.equal((await fetch(`${base}/w/abcdef0123456789.fonts.br`)).status, 404);
+});
+
+test("Explore verifies releases, keeps old sources and cannot promote an old version by replay", async () => {
+  const keys = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
+  const author = Buffer.from(await crypto.subtle.exportKey("raw", keys.publicKey)).toString("base64");
+  const release = async (text, space = "garden") => {
+    const source = JSON.stringify([["main.js", text]]);
+    const card = { author, space, name: "Garden", version: await digest(source), picture: "iVBORw0KGgoAAAANSUhEUgAAAjAAAAEYAAAA" };
+    card.signature = Buffer.from(await crypto.subtle.sign("Ed25519", keys.privateKey, signingBytes(card))).toString("base64");
+    return { card, source };
+  };
+  const post = (packet) => fetch(base + route, { method: "POST", body: JSON.stringify(packet) });
+  const first = await release("first");
+  const second = await release("second");
+  assert.equal((await post({ ...first, source: second.source })).status, 400);
+  assert.equal((await post({ ...first, card: { ...first.card, name: "Other" } })).status, 400);
+  for (const packet of [first, second, first]) assert.equal((await post(packet)).status, 200);
+  const { cards } = await (await fetch(base + route)).json();
+  assert.equal(cards.length, 1);
+  assert.deepEqual(await verifyCard(cards[0]), second.card);
+  assert.equal(await (await fetch(`${base}${route}/${first.card.version}`)).text(), first.source);
+  assert.equal((await (await fetch(`${base}${route}?versions=all`)).json()).cards.length, 2);
+  // Pages don't drop a release between them, and a mirror can recover even the non-head version.
+  for (let n = 0; n < 12; n++) assert.equal((await post(await release(`more ${n}`, `garden-${n}`))).status, 200);
+  for (const [mode, total] of [["latest", 13], ["all", 14]]) {
+    const url = `${base}${route}?versions=${mode}`;
+    const page = await (await fetch(url)).json();
+    assert.equal(page.cards.length, 12);
+    const last = await (await fetch(`${url}&before=${page.before}`)).json();
+    assert.equal(last.before, null);
+    const versions = new Set([...page.cards, ...last.cards].map((c) => c.version));
+    assert.equal(versions.size, total);
+    assert.equal(versions.has(first.card.version), mode === "all");
+  }
 });

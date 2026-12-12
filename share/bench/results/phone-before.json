@@ -1,0 +1,305 @@
+{
+  "link": "https://localhost:16135/s/<room>#<secret>",
+  "network": "Fast 4G",
+  "cpu": 1,
+  "first": [
+    {
+      "browser": "Chrome/158.0.8127.108",
+      "viewport": [
+        390,
+        844,
+        1
+      ],
+      "visible": 8661,
+      "drawn": 8661,
+      "times": {
+        "renderer": 7962,
+        "share": 7966,
+        "files": 8225,
+        "drawn": 8661
+      },
+      "requests": 68,
+      "fromCache": 0,
+      "bytes": 7705798,
+      "top": [
+        "/w/79af96da33d4c6e3.wasm 6852KB",
+        "/v/79af96da33d4c6e3/fonts/Inter-SemiBold.ttf 179KB",
+        "/v/79af96da33d4c6e3/fonts/Inter-Medium.ttf 178KB",
+        "/v/79af96da33d4c6e3/fonts/Inter-Regular.ttf 175KB"
+      ],
+      "logs": []
+    },
+    {
+      "browser": "Chrome/158.0.8127.108",
+      "viewport": [
+        390,
+        844,
+        1
+      ],
+      "visible": 8639,
+      "drawn": 8639,
+      "times": {
+        "renderer": 7978,
+        "share": 7981,
+        "files": 8231,
+        "drawn": 8639
+      },
+      "requests": 68,
+      "fromCache": 0,
+      "bytes": 7706125,
+      "top": [
+        "/w/79af96da33d4c6e3.wasm 6852KB",
+        "/v/79af96da33d4c6e3/fonts/Inter-SemiBold.ttf 179KB",
+        "/v/79af96da33d4c6e3/fonts/Inter-Medium.ttf 178KB",
+        "/v/79af96da33d4c6e3/fonts/Inter-Regular.ttf 175KB"
+      ],
+      "logs": []
+    },
+    {
+      "browser": "Chrome/158.0.8127.108",
+      "viewport": [
+        390,
+        844,
+        1
+      ],
+      "visible": 8637,
+      "drawn": 8637,
+      "times": {
+        "renderer": 7968,
+        "share": 7972,
+        "files": 8221,
+        "drawn": 8637
+      },
+      "requests": 68,
+      "fromCache": 0,
+      "bytes": 7706790,
+      "top": [
+        "/w/79af96da33d4c6e3.wasm 6852KB",
+        "/v/79af96da33d4c6e3/fonts/Inter-SemiBold.ttf 179KB",
+        "/v/79af96da33d4c6e3/fonts/Inter-Medium.ttf 178KB",
+        "/v/79af96da33d4c6e3/fonts/Inter-Regular.ttf 175KB"
+      ],
+      "logs": []
+    },
+    {
+      "browser": "Chrome/158.0.8127.108",
+      "viewport": [
+        390,
+        844,
+        1
+      ],
+      "visible": 8657,
+      "drawn": 8657,
+      "times": {
+        "renderer": 7995,
+        "share": 8000,
+        "files": 8258,
+        "drawn": 8657
+      },
+      "requests": 68,
+      "fromCache": 0,
+      "bytes": 7705904,
+      "top": [
+        "/w/79af96da33d4c6e3.wasm 6852KB",
+        "/v/79af96da33d4c6e3/fonts/Inter-SemiBold.ttf 179KB",
+        "/v/79af96da33d4c6e3/fonts/Inter-Medium.ttf 178KB",
+        "/v/79af96da33d4c6e3/fonts/Inter-Regular.ttf 175KB"
+      ],
+      "logs": []
+    },
+    {
+      "browser": "Chrome/158.0.8127.108",
+      "viewport": [
+        390,
+        844,
+        1
+      ],
+      "visible": 8586,
+      "drawn": 8586,
+      "times": {
+        "renderer": 7930,
+        "share": 7933,
+        "files": 8182,
+        "drawn": 8586
+      },
+      "requests": 68,
+      "fromCache": 0,
+      "bytes": 7705445,
+      "top": [
+        "/w/79af96da33d4c6e3.wasm 6852KB",
+        "/v/79af96da33d4c6e3/fonts/Inter-SemiBold.ttf 179KB",
+        "/v/79af96da33d4c6e3/fonts/Inter-Medium.ttf 178KB",
+        "/v/79af96da33d4c6e3/fonts/Inter-Regular.ttf 175KB"
+      ],
+      "logs": []
+    }
+  ],
+  "again": [
+    {
+      "browser": "Chrome/158.0.8127.108",
+      "viewport": [
+        390,
+        844,
+        1
+      ],
+      "visible": 703,
+      "drawn": 703,
+      "times": {
+        "renderer": 508,
+        "share": 528,
+        "files": 550,
+        "drawn": 703
+      },
+      "requests": 68,
+      "fromCache": 65,
+      "bytes": 74248,
+      "top": [
+        "/<room> 72KB",
+        "socket 0KB",
+        "/favicon.ico 0KB"
+      ],
+      "logs": []
+    },
+    {
+      "browser": "Chrome/158.0.8127.108",
+      "viewport": [
+        390,
+        844,
+        1
+      ],
+      "visible": 704,
+      "drawn": 704,
+      "times": {
+        "renderer": 499,
+        "share": 507,
+        "files": 542,
+        "drawn": 704
+      },
+      "requests": 68,
+      "fromCache": 65,
+      "bytes": 74271,
+      "top": [
+        "/<room> 72KB",
+        "socket 0KB",
+        "/favicon.ico 0KB"
+      ],
+      "logs": []
+    },
+    {
+      "browser": "Chrome/158.0.8127.108",
+      "viewport": [
+        390,
+        844,
+        1
+      ],
+      "visible": 765,
+      "drawn": 765,
+      "times": {
+        "renderer": 535,
+        "share": 574,
+        "files": 595,
+        "drawn": 765
+      },
+      "requests": 68,
+      "fromCache": 65,
+      "bytes": 74275,
+      "top": [
+        "/<room> 72KB",
+        "socket 0KB",
+        "/favicon.ico 0KB"
+      ],
+      "logs": []
+    },
+    {
+      "browser": "Chrome/158.0.8127.108",
+      "viewport": [
+        390,
+        844,
+        1
+      ],
+      "visible": 708,
+      "drawn": 708,
+      "times": {
+        "renderer": 505,
+        "share": 538,
+        "files": 554,
+        "drawn": 708
+      },
+      "requests": 68,
+      "fromCache": 65,
+      "bytes": 74279,
+      "top": [
+        "/<room> 72KB",
+        "socket 0KB",
+        "/favicon.ico 0KB"
+      ],
+      "logs": []
+    },
+    {
+      "browser": "Chrome/158.0.8127.108",
+      "viewport": [
+        390,
+        844,
+        1
+      ],
+      "visible": 742,
+      "drawn": 742,
+      "times": {
+        "renderer": 524,
+        "share": 528,
+        "files": 570,
+        "drawn": 742
+      },
+      "requests": 68,
+      "fromCache": 65,
+      "bytes": 74252,
+      "top": [
+        "/<room> 72KB",
+        "socket 0KB",
+        "/favicon.ico 0KB"
+      ],
+      "logs": []
+    }
+  ],
+  "median": {
+    "firstVisitMs": 8639,
+    "firstVisitKB": 7525,
+    "repeatVisitMs": 708,
+    "repeatVisitKB": 73
+  },
+  "biggest": {
+    "first": [
+      "/w/79af96da33d4c6e3.wasm 6852KB",
+      "/v/79af96da33d4c6e3/fonts/Inter-SemiBold.ttf 179KB",
+      "/v/79af96da33d4c6e3/fonts/Inter-Medium.ttf 178KB",
+      "/v/79af96da33d4c6e3/fonts/Inter-Regular.ttf 175KB"
+    ],
+    "again": [
+      "/<room> 72KB",
+      "socket 0KB",
+      "/favicon.ico 0KB"
+    ]
+  },
+  "ms": {
+    "first": {
+      "visible": {
+        "median": 8639,
+        "worst": 8661
+      },
+      "drawn": {
+        "median": 8639,
+        "worst": 8661
+      }
+    },
+    "again": {
+      "visible": {
+        "median": 708,
+        "worst": 765
+      },
+      "drawn": {
+        "median": 708,
+        "worst": 765
+      }
+    }
+  }
+}

@@ -496,6 +496,11 @@ impl Element for WebViewElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        #[cfg(all(feature = "gpui-fast", target_os = "windows"))]
+        if let Some(surface) = &self.parent.read(cx).composition {
+            // Fail closed on every early return, including a failed native hide.
+            window.page_input_hitbox(surface.surface.id(), None);
+        }
         if !self.parent.read(cx).visible() {
             return None;
         }
@@ -540,7 +545,12 @@ impl Element for WebViewElement {
         }
 
         // The native view covers this area, so GPUI content below it must not receive input.
-        Some(window.insert_hitbox(visible, gpui::HitboxBehavior::BlockMouse))
+        let hitbox = window.insert_hitbox(visible, gpui::HitboxBehavior::BlockMouse);
+        #[cfg(all(feature = "gpui-fast", target_os = "windows"))]
+        if let Some(surface) = &parent.composition {
+            window.page_input_hitbox(surface.surface.id(), Some(hitbox.id));
+        }
+        Some(hitbox)
     }
 
     fn paint(
@@ -553,6 +563,9 @@ impl Element for WebViewElement {
         window: &mut Window,
         _: &mut App,
     ) {
+        // A parked page must not call SetFocus on every press in another space.
+        #[cfg(target_os = "windows")]
+        if hitbox.is_none() { return; }
         let bounds = hitbox.clone().map(|h| h.bounds).unwrap_or(bounds);
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             let webview = self.view.clone();

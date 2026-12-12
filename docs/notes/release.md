@@ -42,6 +42,13 @@ something; put only a rule that holds every time in `AGENTS.md`.
   notarizing. A tag reading the cache without writing was not tried: the first real release shows it. The seven old
   `v0-rust-*` archives (9.7 GB) were deleted; the sccache entries are 3.4 GB in 3,100 pieces, and GitHub drops what
   nobody read for seven days.
+- 0.1.39 (2026-12-11, desktop public, iPhone and Watch to internal TestFlight, then submitted for external testers
+  once the owner saw a locked-phone push show its words; the test push was `notifications.post` with his device id): Settings › Shares, links round 2 (share.json pick and local, Open in Spaces, the
+  Shared space), the leak hunt's relay and brain hardening (relay deployed before the tag), the sealing key readable
+  after first unlock (`seal-locked`), cold start under a second. The internal group Team has access to all builds: a
+  POST of the build to it answers 404, which is not a failure; read `buildBetaDetail` (IN_BETA_TESTING) instead.
+  A site edit script counted `_redirects`' versions wrong and stopped after the manifest: the first deploy went out
+  with the new update.json but old download links for a minute. Assert every count before deploying.
 - 0.1.38 (2026-12-11, desktop public, iPhone and Watch to internal TestFlight and submitted for external testers):
   live shares and iPhone pushes. The first release with the notification extension (`ios/notify`) took three
   uploads: altool wanted the extension to carry the DT* keys (`built_with` in `scripts/ipa.sh`) and
@@ -202,3 +209,7 @@ something; put only a rule that holds every time in `AGENTS.md`.
   that mark as SVG. Not redrawn: the ring the app draws while it waits and as the agent's mark (`seed/ring.js`), the
   introduction's art and the DMG window's picture. `src/dock.rs` shows `icon.png`
   in the Dock when the app runs from `target/`.
+
+2026-12-12 · The iPhone signing check in `scripts/ipa.sh` requires production push entitlements and verifies
+the final application after any Watch re-sign. Development packages must also stamp and verify the route
+(`push/README.md`). Do not reuse a stamped bundle for a different signing environment.

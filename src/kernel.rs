@@ -415,9 +415,7 @@ impl Kernel {
     /// publishes it, a paired computer's mirrored into its home), mounted when that side is the one shown.
     fn start_side(&self, side: Arc<Side>, window: &mut Window, cx: &mut Context<Self>) {
         if !side.paired() { return; }
-        // This computer's own brain runs from the start when its Spaces was used before, so its updaters, agents and
-        // phone go on whatever the window shows; a computer only ever used as a window of another starts none until
-        // the person shows its own Spaces (`show_side`).
+        // On a client-only device there is no personal side to wake.
         wake_own(&side);
         crate::bus::follow(side.brain.clone(), side.bus.clone(), cx);
         if crate::DESKTOP {
@@ -592,6 +590,8 @@ impl Kernel {
     /// once it has drawn (`mount`, `take_over`), where the person left it, since its `sessionStorage` is kept for as
     /// long as the program runs. A side with no copy of its app yet shows its wait at once.
     fn show_side(&mut self, side: Arc<Side>, window: &mut Window, cx: &mut Context<Self>) {
+        // Also covers older editable interfaces calling host.show or host.switchTo directly.
+        if !self.side.can_open(&side) { return; }
         if Arc::ptr_eq(&side, &self.side) {
             // Back to where they are: a side on its way in is let go.
             if self.incoming.as_ref().is_some_and(|(_, _, to)| to.id != side.id) {
@@ -656,30 +656,34 @@ impl Kernel {
             sides::Ask::Clipboard => self.connect_from_clipboard(window, cx),
             sides::Ask::Scan => self.start_scan(cx),
         }
-        // The list a copy of the app draws (the sidebar's menu, Settings › Devices) may have changed.
+        Self::computers_changed();
+    }
+
+    fn computers_changed() {
         for side in sides::all() {
             side.bus.post("computers".into(), Value::Null);
         }
     }
 
-    /// Asks before a link pairs this desktop with another computer's Spaces, and does it when the person agrees: a
-    /// link can come from anyone, and once followed this window shows and runs what that computer says.
+    /// Device pairing trusts a whole computer. It is not a shared-space invitation.
     fn connect(&mut self, pairing: crate::remote::Pairing, window: &mut Window, cx: &mut Context<Self>) {
         let whom = pairing.name.clone().unwrap_or_else(|| "another computer".to_owned());
         let title = format!("Connect to Spaces on {whom}?");
-        let detail = format!(
-            "This window will show the spaces of {whom} and work there, while Spaces is open on it. Your own spaces here stay as they are and keep running: the sidebar switches between them."
-        );
+        let detail = format!("Only pair a computer you trust. This device will connect to {whom} and keep a local copy of its interface. Pairing does not add shared spaces to your home.");
         let answer = window.prompt(PromptLevel::Info, &title, Some(&detail), &[PromptButton::ok("Connect"), PromptButton::cancel("Cancel")], cx);
         cx.spawn_in(window, async move |this, cx| {
             if answer.await == Ok(0) {
-                let _ = this.update_in(cx, |this, window, cx| this.keep_pairing(pairing, window, cx));
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.keep_pairing(pairing, window, cx);
+                    // The original request finished before this native prompt was answered.
+                    Self::computers_changed();
+                });
             }
         })
         .detach();
     }
 
-    /// Keeps a pairing and shows that computer's Spaces: a side of its own for a computer not known yet, the side it
+    /// Keeps a pairing without replacing a personal home: a side of its own for a computer not known yet, the side it
     /// has for one that is (a new code of the same computer).
     fn keep_pairing(&mut self, pairing: crate::remote::Pairing, window: &mut Window, cx: &mut Context<Self>) {
         match sides::add(&pairing) {
@@ -690,19 +694,18 @@ impl Kernel {
                 }
                 self.waiting_since = None;
                 self.scan_problem = None;
-                self.show_side(side, window, cx);
+                if !self.side.here { self.show_side(side, window, cx); }
                 cx.notify();
             }
             Err(error) => {
                 eprintln!("could not keep the pairing: {error:#}");
-                self.scan_problem = Some(format!("Could not keep the pairing: {error}").into());
+                self.pairing_problem("Could not save this pairing. Check the device's storage and try again.".into());
                 cx.notify();
             }
         }
     }
 
-    /// Forgets a paired computer. When it was the one shown, the window shows this computer's own Spaces, or
-    /// another paired one; a phone with no other says how to pair.
+    /// A client whose host is forgotten falls back to another pairing or its own setup screen.
     fn forget_side(&mut self, side: Arc<Side>, window: &mut Window, cx: &mut Context<Self>) {
         if side.here {
             return;
@@ -710,7 +713,7 @@ impl Kernel {
         let shown = side.id == self.side.id;
         let leaving = self.incoming.as_ref().is_some_and(|(_, _, to)| to.id == side.id);
         if let Err(error) = sides::forget(&side) {
-            window.push_notification(format!("Could not clear this computer’s local files: {error}. Try Forget again."), cx);
+            self.pairing_problem(format!("Could not clear this computer’s local files: {error}. Try Forget again."));
             return;
         }
         if leaving {
@@ -724,7 +727,7 @@ impl Kernel {
             self.incoming_runtime = None;
             self.problem = None;
             self.waiting_since = None;
-            if let Some(next) = sides::here().or_else(|| sides::all().first().cloned()) {
+            if let Some(next) = sides::all().first().cloned() {
                 self.show_side(next, window, cx);
             }
         }
@@ -1073,8 +1076,8 @@ impl Kernel {
                 let this = cx.entity().downgrade();
                 let shown = this.clone();
                 let handle = window.window_handle();
-                crate::ready::wait(
-                    "window",
+                crate::ready::wait_window(
+                    &side,
                     move |cx| drop(handle.update(cx, |_, window, cx| shown.update(cx, |this, cx| this.take_over(n, window, cx)))),
                     cx,
                 );
@@ -1093,8 +1096,10 @@ impl Kernel {
                 // from the window's opening, a slow start (a login shell, many spaces) posted them before `main.js`
                 // listened, and the link opened the app on home.
                 if self.content.is_none() && self.incoming.is_none() {
-                    cx.spawn(async |_, cx| {
+                    let mounted = side.clone();
+                    cx.spawn(async move |_, cx| {
                         cx.background_executor().timer(std::time::Duration::from_secs(10)).await;
+                        if mounted.shown() && !mounted.brain.closed() { mounted.listening(); }
                         crate::links::ready();
                     })
                     .detach();
@@ -1117,7 +1122,7 @@ impl Kernel {
                 tracing::error!(target: "gpui_kit::shell::script", "the published app did not load: {error}");
                 if swap {
                     // The Spaces the person picked cannot be shown: they stay where they are, and are told.
-                    window.push_notification(format!("{} could not be shown: {error}", side.name()), cx);
+                    self.pairing_problem(format!("{} could not be shown: {error}", side.name()));
                 } else if self.content.is_none() {
                     self.problem = Some(error.clone().into());
                 }
@@ -1137,6 +1142,14 @@ impl Kernel {
     /// with the keyboard). Another Spaces is not: it comes back as it was left, from what it kept itself.
     fn take_over(&mut self, n: u64, window: &mut Window, cx: &mut Context<Self>) {
         if self.incoming.as_ref().is_none_or(|(_, mounted, _)| *mounted != n) {
+            return;
+        }
+        if let Some((_, _, side)) = &self.incoming && (side.brain.closed() || side.brain.forgotten()) {
+            theme::retire(side);
+            self.incoming = None;
+            self.incoming_runtime = None;
+            crate::ready::forget("window", cx);
+            cx.notify();
             return;
         }
         // Not under a press held or a drag under way: the new copy comes in when it ends, ten seconds at most.
@@ -1177,6 +1190,7 @@ impl Kernel {
                 gpui_shell::keep::hand_over(shown, &view, window, cx);
             }
             self.content = Some(view);
+            side.listening();
             self.side = side;
         }
         if let Some(runtime) = self.incoming_runtime.take() {
@@ -1362,16 +1376,20 @@ impl Kernel {
     /// that changes: what the wait says depends on the time and the pairing.
     fn watch_phone(cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
-            let mut forgotten = false;
+            let mut forgotten: Option<Arc<Side>> = None;
             loop {
                 // A quarter of a second, for the progress of a first copy.
                 cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
                 let Ok(()) = this.update(cx, |this, cx| {
                     let now = this.side.brain.forgotten();
-                    if now != forgotten || (!this.side.here && (now || (this.content.is_none() && this.problem.is_none()))) {
+                    if now && forgotten.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &this.side)) {
+                        theme::retire(&this.side);
+                        theme::shown_changed(cx);
+                    }
+                    if now != forgotten.is_some() || (!this.side.here && (now || (this.content.is_none() && this.problem.is_none()))) {
                         cx.notify();
                     }
-                    forgotten = now;
+                    forgotten = now.then(|| this.side.clone());
                 }) else {
                     return;
                 };
@@ -1468,7 +1486,7 @@ impl Kernel {
             .children((!desk && paired && !busy_only(copying, &title)).then(|| {
                 div().pt(px(28.)).child(self.scan_button("scan-again", "Scan a new code", false, dark, cx))
             }))
-            .children((!desk).then(|| self.scan_problem.clone()).flatten().map(|problem| {
+            .children(self.scan_problem.clone().map(|problem| {
                 div().pt(px(12.)).max_w(px(320.)).text_size(px(13.)).text_center().text_color(muted).child(problem)
             }))
             // Any other Spaces this window has is a press away: its own, or another paired computer's.
@@ -1492,7 +1510,8 @@ impl Kernel {
 
     /// The window's other sides, under a wait: a way out of a computer that does not answer, in place.
     fn others(&self, dark: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let others: Vec<Arc<Side>> = sides::all().into_iter().filter(|side| side.id != self.side.id && side.paired()).collect();
+        let others: Vec<Arc<Side>> = sides::all().into_iter()
+            .filter(|side| self.side.can_open(side) && side.id != self.side.id && side.paired()).collect();
         if others.is_empty() {
             return None;
         }
@@ -1640,11 +1659,18 @@ impl Kernel {
             .on_click(cx.listener(|this, _, _, cx| this.start_scan(cx)))
     }
 
+    // The device request can arrive while the native root is already updating. Let the mounted
+    // app post its own toast; the unmounted recovery screen draws the same problem itself.
+    fn pairing_problem(&mut self, problem: String) {
+        self.side.bus.post("action-error".into(), json!({"text": problem}));
+        self.scan_problem = Some(problem.into());
+    }
+
     fn start_scan(&mut self, cx: &mut Context<Self>) {
         let answer = match crate::scan::scan() {
             Ok(answer) => answer,
             Err(problem) => {
-                self.scan_problem = Some(problem.into());
+                self.pairing_problem(problem);
                 cx.notify();
                 return;
             }
@@ -1653,14 +1679,17 @@ impl Kernel {
         cx.notify();
         let handle = cx.active_window().or_else(|| cx.windows().first().copied());
         cx.spawn(async move |this, cx| {
-            let Ok(Some(link)) = answer.recv().await else { return };
-            let found = crate::remote::Pairing::from_link(&link);
+            let found = match answer.recv().await {
+                Ok(Ok(Some(link))) => crate::remote::Pairing::from_link(&link).ok_or_else(|| "Scan a Spaces pairing code from Settings › Devices.".to_owned()),
+                Ok(Err(problem)) => Err(problem),
+                _ => return,
+            };
             let Some(handle) = handle else { return };
             let _ = handle.update(cx, |_, window, cx| {
                 this.update(cx, |this, cx| match found {
-                    Some(pairing) => this.keep_pairing(pairing, window, cx),
-                    None => {
-                        this.scan_problem = Some("That is not a code of Spaces.".into());
+                    Ok(pairing) => this.keep_pairing(pairing, window, cx),
+                    Err(problem) => {
+                        this.pairing_problem(problem);
                         cx.notify();
                     }
                 })

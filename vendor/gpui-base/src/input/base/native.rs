@@ -19,6 +19,31 @@ mod macos {
             RefCell::new(HashMap::new());
     }
 
+    // GPUI focus and AppKit first responder are independent. If WebKit still
+    // owns the keyboard it forwards letters but keeps Space and navigation.
+    // Only take it from a web view, never from a native sheet or field editor.
+    pub fn reclaim_web_keyboard(window: &Window) {
+        use objc2::{Message, runtime::AnyClass};
+        use objc2_app_kit::NSView;
+        use objc2_foundation::NSObjectProtocol;
+
+        let Some(web) = AnyClass::get(c"WKWebView") else { return };
+        let Some(view) = ns_view(window).and_then(|v| v.downcast_ref::<NSView>()) else { return };
+        let Some(host) = view.window() else { return };
+        let Some(responder) = host.firstResponder() else { return };
+        let Some(start) = responder.downcast_ref::<NSView>() else { return };
+        let mut current = start.retain();
+        loop {
+            if current.isKindOfClass(web) {
+                host.makeFirstResponder(Some(view));
+                break;
+            }
+            // SAFETY: AppKit's view tree is walked on the window's UI thread.
+            let Some(parent) = (unsafe { current.superview() }) else { break };
+            current = parent;
+        }
+    }
+
     pub fn set_text_content_type(window: &Window, content_type: Option<&str>) {
         let Some(view) = ns_view(window) else {
             return;
@@ -106,6 +131,8 @@ mod macos {
 
 #[cfg(target_os = "macos")]
 pub use macos::set_text_content_type;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::reclaim_web_keyboard;
 
 use gpui::SharedString;
 

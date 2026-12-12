@@ -36,6 +36,7 @@
 //   chat-resolved { before: <local id>, chat: <id> } (lib/brain.js)                       a new conversation got its real id
 //   chat-actions null (lib/brain.js)                                                      a send, stop or answer changed what views show
 //   answer-confirmed { chat, question } (lib/brain.js)                                    an answer reached the brain
+//   home-model id | null (composer.js)                                                 the model picked for the next new chat on home
 //   action-error { text } (lib/brain.js)                                                  a send, stop or answer failed: main.js shows it
 //   esc-armed   true | false (main.js)                                                    one Esc more stops the agent (chat.js says so)
 //   tray-type   null (tray.js)                                                            the menu bar's panel opened: keyboard to its field
@@ -72,8 +73,8 @@ export const away = () => (typeof host.away === "function" ? host.away() : host.
 export const linked = () => (typeof host.linked === "function" ? host.linked() : true);
 
 /**
- * Every Spaces this window can show and swap between in place: this computer's own (`kind` "here") and each computer
- * it is paired with ("there"), `showing` the id of the one in sight, and `show(id)` to swap to another. `null` when
+ * Device pairings, not shared-space membership. `show(id)` selects a host on a client-only window;
+ * it cannot replace a personal home on current kernels. `showing` names the active side. `null` when
  * there is nothing to choose. A Spaces from before several pairings knows two sides only (`host.sides`), and is asked
  * that way.
  * @returns {{ showing: string, list: { id: string, name: string, kind: "here" | "there", connected: boolean, paired: boolean }[], show: (id: string) => void, forget: (id: string) => void } | null}

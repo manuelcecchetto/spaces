@@ -57,6 +57,14 @@ const dark = {
    * a thing gets one because it is a kind among others. Take them in order.
    */
   series: ["#5b8def", "#74dcae", "#9d7bf5", "#f2c46d", "#e57bb8", "#56c9d6"],
+  /** Minigolf's course (examples/minigolf): the green, its wooden rails, a bunker, a pond, the cup, a ball. */
+  golfTurf: "#1f5c36",
+  golfTurfEdge: "#2a7445",
+  golfWall: "#8b5e34",
+  golfSand: "#c8a76a",
+  golfWater: "#2c6fae",
+  golfCup: "#0a0f0c",
+  golfBall: "#ffffff",
 };
 
 const light = {
@@ -84,6 +92,13 @@ const light = {
   badSoft: "#d93b3b12",
   warn: "#a86b00",
   series: ["#2f6fe4", "#1f9d55", "#d9822b", "#8f55d9", "#d9487a", "#1f9aa8"],
+  golfTurf: "#3f9a5b",
+  golfTurfEdge: "#4fae6b",
+  golfWall: "#8b5e34",
+  golfSand: "#e6cf95",
+  golfWater: "#4a92d8",
+  golfCup: "#123020",
+  golfBall: "#ffffff",
 };
 
 // Depth is light, not decoration: an edge of light along the top of whatever is lifted, and a soft shadow under it.

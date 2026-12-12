@@ -1,0 +1,15 @@
+{
+  "id": "spaces",
+  "name": "Spaces",
+  "version": "1.0.0",
+  "entry": "main.js",
+  "capabilities": {
+    "storage": true,
+    "clipboard": { "read": true, "write": true },
+    "fs": { "read": ["${pluginDir}"] },
+    "network": {
+      "hosts": ["127.0.0.1"],
+      "http": [{ "host": "share.usespaces.app", "methods": ["GET"], "path_prefixes": ["/s/"] }]
+    }
+  }
+}

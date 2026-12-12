@@ -5,17 +5,13 @@
 // Then one made-up window tells what Spaces is, a step at a time, under a card with one line for each step:
 //
 //   the story (`onboarding/story.js`)  five short scenes: the app starts empty; a wish becomes a space; a space keeps
-//                                     itself up to date and is used; anything in the app changes by asking; it is
-//                                     their software now, against a feature request waiting on a roadmap
+//                                     itself up to date and is used; anything in the app changes by asking; an invited
+//                                     space opens alongside personal ones
 //   the people                        four made-up spaces, each in its own look (`wear` in `theme.js`): a software
 //                                     engineer's release, a trader's portfolio, a punk's wall of decks, a diary.
 //                                     The window glides from one look to the next (`between`), never cuts, and goes
 //                                     dark, dark, light, light so no step is a jump
 //   connecting a model                `connect.js` as tiles with the providers' marks
-//
-// Under "Show me" on a desktop, "I have Spaces on another computer" goes to a step of its own ("join"): the link that
-// computer's Settings › Devices copies, pasted, makes this window that computer's (`connect` from "host"). Opening
-// the link anywhere on this computer does the same, after asking.
 //
 // Each scene plays once and holds on its last frame; the person goes on with the card's button, → or Enter, and back
 // with ←. The people turn by themselves until one is picked. Which model is chosen is in the composer and in
@@ -25,9 +21,9 @@
 // The scenes are in `onboarding/`, one file each, and change nothing of the person's: no space, no data.
 
 import { View, div, image } from "gpui-kit";
-import { h_flex, v_flex, Input, InputState } from "gpui-base";
-import { connect as join, phone } from "host";
+import { h_flex, v_flex } from "gpui-base";
 import Connect from "./connect.js";
+import { LOCAL_MODEL } from "./marks.js";
 import { follow, settings } from "./lib/brain.js";
 import { emit } from "./lib/bus.js";
 import { calm, enter, motion, restage } from "./motion.js";
@@ -63,18 +59,8 @@ const VOICE = ".SystemUIFont";
 export default class Onboarding extends View {
   /** @param {unknown} _props @param {Context} cx */
   init(_props, cx) {
-    /** "splash", "spaces", "connect", or "join" (a window of another computer's Spaces). */
+    /** "splash", "spaces" or "connect". */
     this.step = "splash";
-    /** The link of the other computer, pasted, and why it did not connect, if it did not. */
-    this.link = InputState.new({ placeholder: "spaces://pair#…" });
-    /** @type {string | null} */
-    this.joinFailed = null;
-    this.link.on("change", (_event, cx) => {
-      if (this.joinFailed === null) return;
-      this.joinFailed = null;
-      cx.notify();
-    });
-    this.link.on("submit", (_event, cx) => this.joinNow(cx));
     /** Which step of the window is shown: a scene of the story, or the people (`STORY.length`), and when it began. */
     this.beat = 0;
     this.began = Date.now();
@@ -177,7 +163,7 @@ export default class Onboarding extends View {
     this.show(index, cx);
   }
 
-  /** Goes to a step: the spaces in theirs, connecting in the app's own look. @param {"splash" | "spaces" | "connect" | "join"} step @param {Context} cx */
+  /** Goes to a step: the spaces in theirs, connecting in the app's own look. @param {"splash" | "spaces" | "connect"} step @param {Context} cx */
   go(step, cx) {
     this.step = step;
     if (step === "spaces") return this.move(this.beat, cx);
@@ -185,22 +171,7 @@ export default class Onboarding extends View {
     wear(step === "splash" ? [dark] : []);
     restage();
     if (step === "splash") this.focus.focus();
-    if (step === "join") cx.timer.after(60, () => window.focus_next());
     cx.notify();
-  }
-
-  /** Makes this window the other computer's, with the link pasted: Spaces starts again as that window. @param {Context} cx */
-  joinNow(cx) {
-    const link = this.link.value().trim();
-    if (link === "") return;
-    try {
-      join(link);
-      // Past the introduction: the window that comes back is the other computer's, which has its own.
-      settings.set({ onboarded: true });
-    } catch (error) {
-      this.joinFailed = String(error?.message ?? error);
-      cx.notify();
-    }
   }
 
   /** Done: it is not shown by itself again, and the window shows the empty app. */
@@ -238,13 +209,11 @@ export default class Onboarding extends View {
                   .flex_1()
                   .min_h_0()
                   .w_full()
-                  .child(splash(cx, (_event, cx) => this.go("spaces", cx), phone() === null ? (_event, cx) => this.go("join", cx) : null)),
+                  .child(splash(cx, (_event, cx) => this.go("spaces", cx))),
               )
           : this.step === "spaces"
             ? this.spaces(cx)
-            : this.step === "join"
-              ? this.joining(cx)
-              : this.setup(cx),
+            : this.setup(cx),
       );
   }
 
@@ -467,7 +436,7 @@ export default class Onboarding extends View {
             ),
         ),
       );
-    const words = story ? STORY[this.beat].words : "One app that becomes what you need. Ask, and it builds it.";
+    const words = story ? STORY[this.beat].words : "You choose how your spaces look and where they go.";
     const last = this.beat === STEPS - 1;
     return v_flex()
       .absolute()
@@ -526,77 +495,6 @@ export default class Onboarding extends View {
       );
   }
 
-  /** Making this window another computer's: the link that computer copied, pasted. @param {Context} cx */
-  joining(cx) {
-    const colors = tone(cx);
-    const typed = this.link.value().trim() !== "";
-    return v_flex()
-      .size_full()
-      .child(div().flex_none().w_full().h(frame.band).window_control_area("drag"))
-      .child(
-        v_flex()
-          .flex_1()
-          .min_h_0()
-          .w_full()
-          .max_w(560)
-          .mx_auto()
-          .px(space.xl)
-          .pb(space.xl)
-          .justify_center()
-          .items_center()
-          .child(div().flex_none().map(enter("join-mark", cx)).child(image("assets/spaces.png").w(44).h(44).flex_none()))
-          .child(div().pt(space.lg).text_size(type.display).font_medium().text_color(colors.fg).map(enter("join-title", cx)).child("Connect to your Spaces"))
-          .child(
-            div()
-              .pt(space.sm)
-              .pb(space.lg)
-              .text_size(type.body)
-              .line_height(1.5)
-              .text_color(colors.muted)
-              .text_center()
-              .map(enter("join-words", cx))
-              .child("On the computer with your spaces, open Settings › Devices and choose Copy link. Paste it here, or just open it on this computer."),
-          )
-          .child(
-            v_flex()
-              .w_full()
-              .gap(space.sm)
-              .map(enter("join-field", cx))
-              .child(
-                h_flex()
-                  .w_full()
-                  .gap(space.sm)
-                  .child(
-                    Input.new(this.link)
-                      .flex_1()
-                      .h(32)
-                      .px(10)
-                      .rounded(radius.control)
-                      .border(1)
-                      .border_color(this.joinFailed === null ? colors.line : colors.bad)
-                      .bg(colors.sunken)
-                      .text_size(type.body)
-                      .text_color(colors.fg),
-                  )
-                  .child(button({ id: "join-go", label: "Connect", kind: "main", disabled: !typed, onClick: (_event, cx) => this.joinNow(cx) }, cx)),
-              )
-              .child(
-                div()
-                  .text_size(type.small)
-                  .line_height(1.5)
-                  .text_color(this.joinFailed === null ? colors.faint : colors.bad)
-                  .child(this.joinFailed ?? "Spaces needs to be open there, and both computers on the same network or on Tailscale."),
-              ),
-          )
-          .child(
-            h_flex()
-              .w_full()
-              .mt(space.xl)
-              .child(button({ id: "join-back", label: "Back", glyph: "arrow-left", onClick: (_event, cx) => this.go("splash", cx) }, cx)),
-          ),
-      );
-  }
-
   /**
    * Connecting a model, in the app's own look: the providers as tiles, and once a model can be chosen, the one the
    * app runs on, which the app picked by itself.
@@ -627,7 +525,7 @@ export default class Onboarding extends View {
               .pb(space.xl)
               .items_center()
               .child(div().flex_none().map(enter("intro-mark", cx)).child(image("assets/spaces.png").w(44).h(44).flex_none()))
-              .child(div().pt(space.lg).text_size(type.display).font_medium().text_color(colors.fg).map(enter("intro-title", cx)).child("Connect a model"))
+              .child(div().pt(space.lg).text_size(type.display).font_medium().text_color(colors.fg).map(enter("intro-title", cx)).child("Connect a model to build spaces"))
               .child(
                 div()
                   .pt(space.sm)
@@ -638,7 +536,9 @@ export default class Onboarding extends View {
                   .text_color(colors.muted)
                   .text_center()
                   .map(enter("intro-words", cx))
-                  .child("Spaces thinks with a model you already pay for. Sign in with your plan, or add an API key."),
+                  .child(this.settings.models.some((model) => model.id === LOCAL_MODEL)
+                    ? "Apple Intelligence can answer offline. Have an invitation? Skip this and open Shared › Manage connections."
+                    : "Sign in with your plan or add an API key. If you have an invitation, you can skip this and open Shared › Manage connections."),
               )
               .child(
                 v_flex()

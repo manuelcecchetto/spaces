@@ -240,3 +240,7 @@ something; put only a rule that holds every time in `AGENTS.md`.
   the transcript too: a photo scrolled under it opened. The holder of the field (composer, question or run bar) is
   now `solid` while floating. Checked with check-views only: a Mac scratch window never floats the field, so the
   proof is a phone.
+
+2026-12-12 · Keep a borrowed run out of ordinary chat mutations. A background run has a conversation ID too. Configuring it on a later send could carry private tool observations to a default provider. Its durable agent reference is the fence even after restart and recent-run eviction. `--borrow` exercises sends before and after completion and restart.
+
+2026-12-12 · A borrowed conversation is a private execution session, not a listed run or provider setting. `chat.borrow` may append `app.borrowed` to an active personal chat only on success. Display the initial question and final text without feeding the projection into model context. Keep choice restrictions live and abort the submission at deadline. Check `borrow-chat.test.ts` and [the two-home trial](../borrow-chat.md).

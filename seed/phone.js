@@ -16,7 +16,7 @@ import * as host from "host";
 import { phone } from "host";
 import { enter } from "./motion.js";
 import { depth, frame, paper, radius, shape, space, tone, type } from "./theme.js";
-import { DOCK, MENU_BUTTON, afloat, dockFoot, sheetFoot, icon, iconButton, navLabel, navRow, pressed, solid } from "./ui.js";
+import { DOCK, MENU_BUTTON, ROW, afloat, dockFoot, sheetFoot, icon, iconButton, navLabel, navRow, pressed, solid } from "./ui.js";
 import { ROOM } from "./chrome.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
@@ -406,7 +406,7 @@ export const Phone = (Base) =>
       const tabOfChat = (/** @type {{ space?: string }} */ chat) =>
         chat.space === undefined ? "chats" : ids.includes(`space:${this.topOf(chat.space)}`) ? `space:${this.topOf(chat.space)}` : "more";
       const asking = (/** @type {{ id: number }} */ chat) => this.asked.some((asked) => asked.chat === chat.id);
-      const live = this.chats.filter((chat) => tabOfChat(chat) === tab && (chat.busy || asking(chat)));
+      const live = this.chats.filter((chat) => (chat.busy || asking(chat)) && tabOfChat(chat) === tab);
       if (live.some(asking)) return { n: live.length, colour: colors.warn };
       if (live.length > 0) return { n: live.length, colour: colors.accent };
       return tab === "more" && this.behind !== null ? { n: 0, colour: colors.accent } : null;
@@ -429,19 +429,22 @@ export const Phone = (Base) =>
         const within = this.placed[one.id]?.within ?? null;
         return (within === null || !this.spaces.some((other) => other.id === within)) && !ids.includes(`space:${one.id}`);
       });
-      const list = v_flex().id(`list-body-${tab}`).flex_1().min_h_0().w_full().overflow_y_scrollbar().px(GUTTER).pb(GUTTER).gap(2);
-      const body =
-        tab === "chats"
-          ? list.children(this.conversations(inChat, cx))
-          : tab === "more"
-            ? list
-                // The spaces first, what the person comes to More for; Settings last, as an iOS app keeps it.
-                .when(rest, (el) => el.child(navLabel("Spaces", cx)).children(this.spaceRows(false, cx, (id) => !ids.includes(`space:${id}`))))
-                .children(this.sections(cx))
-            : list
-                .child(navRow({ id: "list-root", glyph: entry?.glyph ?? "layout-grid", label: entry?.name ?? "", selected: this.spaceId === root, onClick: () => emit("open", root ?? "") }, cx))
-                .children(this.spaceRows(false, cx, () => true, root ?? null))
-                .children(this.conversations(inChat, cx, (chat) => chat.space !== undefined && this.topOf(chat.space) === root));
+      const rows = tab === "chats"
+        ? this.conversations(inChat, cx)
+        : tab === "more"
+          ? [
+              ...(rest ? [
+                { key: "spaces", height: 42, draw: () => navLabel("Spaces", cx) },
+                ...this.spaceRows(false, cx, (id) => !ids.includes(`space:${id}`)),
+              ] : []),
+              ...this.sections(cx),
+            ]
+          : [
+              { key: "list-root", height: ROW, draw: () => navRow({ id: "list-root", glyph: entry?.glyph ?? "layout-grid", label: entry?.name ?? "", selected: this.spaceId === root, onClick: () => emit("open", root ?? "") }, cx) },
+              ...this.spaceRows(false, cx, () => true, root ?? null),
+              ...this.conversations(inChat, cx, root),
+            ];
+      const body = this.navigation(`list-body-${tab}`, rows);
       return solid(div())
         .id(`list-${tab}`)
         .absolute()

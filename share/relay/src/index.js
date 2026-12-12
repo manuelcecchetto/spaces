@@ -28,6 +28,8 @@
 // A visitor needs only the link.
 
 import { DurableObject } from "cloudflare:workers";
+import { route } from "../../../seed/brain/explore/wire.mjs";
+export { Catalogue } from "./explore.js";
 
 const ROOM = /^[A-Za-z0-9_-]{16,64}$/;
 const MODES = new Set(["watch", "collect", "review", "coedit"]);
@@ -38,6 +40,7 @@ const MAX_PENDING = 5000;
 const MAX_PENDING_BYTES = 16 * 1024 * 1024; // what visitors' changes may hold while the Mac is away, all together
 const MAX_ROOM = 256 * 1024 * 1024; // everything a room keeps, pictures with it
 const ROOMS_PER_HOUR = 30;
+const MAX_INLINE = 512 * 1024; // the largest sealed snapshot written into a link's page
 const IDLE_DAYS = 60;
 
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
@@ -63,11 +66,51 @@ const open = (env) => env.OPEN === "1" || env.OPEN === "true";
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname === "/health") return json({ ok: true, open: open(env), owner: Boolean(env.OWNER_TOKEN) });
-    // The page of a link: the same for every room; it reads the room from its own address.
+    // Publishing source is not making a link. Existing relays must explicitly opt in to public storage.
+    if (env.EXPLORE === "1" && (url.pathname === route || url.pathname.startsWith(`${route}/`))) {
+      if (request.method === "POST" && !isAdmin(bearer(request), env)) {
+        if (!open(env)) return json(null, 401);
+        const from = request.headers.get("cf-connecting-ip") ?? "unknown";
+        const limit = env.LIMITS.get(env.LIMITS.idFromName(`explore:${from}`));
+        if (!(await limit.take(ROOMS_PER_HOUR))) return json(null, 429);
+      }
+      return env.CATALOGUES.get(env.CATALOGUES.idFromName("explore-v1")).fetch(request);
+    }
+    // `packed`: its page opens a snapshot the Mac gzipped before sealing it (smaller to send; sealed bytes do not compress).
+    if (url.pathname === "/health") return json({ ok: true, open: open(env), owner: Boolean(env.OWNER_TOKEN), packed: true });
+    // The renderer, the preview interpreter and the font pack of this build, sent as they were
+    // compressed at build time, brotli when the browser takes it. Serve wasm as such so the browser compiles it
+    // while it arrives and keeps the compiled code, and for a year, since a new build has a new address.
+    if (url.pathname.startsWith("/w/")) {
+      const name = /^\/w\/([a-z0-9]{8,64}\.(?:wasm|fonts))$/.exec(url.pathname)?.[1];
+      if (!name) return new Response("Not found", { status: 404 });
+      const brotli = /\bbr\b/.test(request.headers.get("accept-encoding") ?? "");
+      const file = await env.ASSETS.fetch(new Request(new URL(`/w/${name}.${brotli ? "br" : "gz"}`, url)));
+      if (!file.ok) return new Response("Not found", { status: 404 });
+      return new Response(file.body, { encodeBody: "manual", headers: { "content-type": name.endsWith(".wasm") ? "application/wasm" : "application/octet-stream", "content-encoding": brotli ? "br" : "gzip", "cache-control": "public, max-age=31536000, immutable, no-transform", vary: "accept-encoding" } });
+    }
+    // The page of a link: the same for every room, with the room's sealed snapshot and state written in where it has
+    // `<!--room-->`, so a visitor's phone waits for no request of its own for them. The room answers as it answers
+    // GET /r/<room> (a paused, expired or taken-back room gives nothing, and the page asks and says why).
     if (url.pathname.startsWith("/s/")) {
-      const page = await env.ASSETS.fetch(new Request(new URL("/", url), request));
-      return new Response(page.body, { status: page.status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache", "referrer-policy": "no-referrer", "x-robots-tag": "noindex" } });
+      const id = url.pathname.split("/")[2] ?? "";
+      const stub = ROOM.test(id) ? env.ROOMS.get(env.ROOMS.idFromName(id)) : null;
+      const [page, snapshot, meta] = await Promise.all([
+        env.ASSETS.fetch(new Request(new URL("/", url), request)),
+        stub?.fetch(new Request(new URL(`/r/${id}`, url))).catch(() => null),
+        stub?.fetch(new Request(new URL(`/r/${id}/meta`, url))).catch(() => null),
+      ]);
+      let html = await page.text();
+      // A big snapshot (pictures travel apart; this is scripts and data) is left for the page to fetch: written in as
+      // base64 it would hold the page's first bytes back longer than a request of its own costs.
+      const sealed = snapshot?.ok && meta?.ok ? new Uint8Array(await snapshot.arrayBuffer()) : null;
+      if (sealed && sealed.byteLength <= MAX_INLINE && html.includes("<!--room-->")) {
+        let text = "";
+        for (let i = 0; i < sealed.length; i += 0x8000) text += String.fromCharCode(...sealed.subarray(i, i + 0x8000));
+        const room = JSON.stringify({ snapshot: btoa(text), meta: await meta.json() }).replace(/</g, "\\u003c");
+        html = html.replace("<!--room-->", () => `<script>window.spacesRoom = ${room};</script>`);
+      }
+      return new Response(html, { status: page.status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex" } });
     }
     const parts = url.pathname.split("/").filter(Boolean); // r, <room>, …
     if (parts[0] !== "r" || !ROOM.test(parts[1] ?? "")) return new Response("Not found", { status: 404 });

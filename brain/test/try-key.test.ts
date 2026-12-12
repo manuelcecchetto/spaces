@@ -25,9 +25,20 @@ const host = (reply: { stopReason: string; errorMessage?: string } | Error) => {
 
 test("a key the provider refuses is signed out, and the person is told what to do", async () => {
 	const { host: h, seen } = host({ stopReason: "error", errorMessage: '401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}' });
-	await assert.rejects(tryKey(h, "anthropic"), /^Error: The key was refused \(401 .*\)\. Copy it again from the provider's site, whole, and add it again\.$/);
+	await assert.rejects(tryKey(h, "anthropic"), /^Error: The key was refused \(invalid x-api-key\)\. Copy it again from the provider's site, whole, and add it again\.$/);
 	assert.equal(seen.loggedOut, true);
 	assert.equal(seen.model, "small", "the cheapest model is asked");
+});
+
+test("a refused Gemini key says Google's words, not the JSON they came in", async () => {
+	// What Gemini answered a wrong key with in a stranger's window (2026-12-11): JSON inside a JSON string.
+	const google = `{"error":{"message":"{\\n  \\"error\\": {\\n    \\"code\\": 400,\\n    \\"message\\": \\"API key not valid. Please pass a valid API key.\\",\\n    \\"status\\": \\"INVALID_ARGUMENT\\"\\n  }\\n}\\n","code":400,"status":"Bad Request"}}`;
+	const { host: h, seen } = host({ stopReason: "error", errorMessage: google });
+	await assert.rejects(tryKey(h, "google"), (error: Error) => {
+		assert.equal(error.message, "The key was refused (API key not valid. Please pass a valid API key.). Copy it again from the provider's site, whole, and add it again.");
+		return true;
+	});
+	assert.equal(seen.loggedOut, true);
 });
 
 test("a good key, or a failure that is not about the key, keeps it", async () => {

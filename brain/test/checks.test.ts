@@ -2,7 +2,7 @@
 // can turn off (`check` in app.ts). Run: `node --test brain/test/*.test.ts`.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,7 +29,7 @@ git("init", "--quiet");
 git("add", "-A");
 git("commit", "--quiet", "-m", "Start");
 
-const { publish } = await import("../src/app.ts");
+const { publish, installSpace } = await import("../src/app.ts");
 const { readChecks, ruleProblems } = await import("../src/hazards.ts");
 after(() => rmSync(home, { recursive: true, force: true }));
 
@@ -123,4 +123,21 @@ test("an addition has no way to the gate: the brain it is given offers nothing t
 	const body = /async function check\([\s\S]*?\n\}\n/.exec(gate)?.[0] ?? "";
 	for (const call of ["checkViews(directory", "hintProblems(directory", "commandProblems(directory", "checkAddition(join", "describe(updater)"])
 		assert.ok(body.includes(call), call);
+});
+
+test("install checks a new space without clobbering a space or publishing other work; a refusal leaves no files", async () => {
+	const file = join(app, "spaces", "garden");
+	const pending = join(app, "spaces", "list", "draft.js");
+	writeFileSync(pending, "another conversation");
+	const files = { "main.js": view(""), "pages/day.js": view("") };
+	await assert.rejects(installSpace("../outside", files));
+	for (const path of ["../escape.js", "pages/../a.js", "update.js", "commands.json", "SPACE.md", ".git/config", "pages\\a.js"])
+		await assert.rejects(installSpace("garden", { ...files, [path]: "" }), /Only view scripts/);
+	await assert.rejects(installSpace("garden", { ...files, "main.js": view("BROKEN") }), /it threw/);
+	assert.equal(existsSync(file), false);
+	assert.ok(await installSpace("garden", files));
+	assert.equal(readFileSync(join(home, "live", "spaces", "garden", "main.js"), "utf8"), files["main.js"]);
+	assert.equal(existsSync(join(home, "live", "spaces", "list", "draft.js")), false);
+	assert.equal(readFileSync(pending, "utf8"), "another conversation");
+	await assert.rejects(installSpace("garden", files), /already exists/);
 });

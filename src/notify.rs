@@ -40,7 +40,7 @@ const ASK: usize = (1 << 2) | (1 << 1);
 
 /// What the person did with a notification: its space and conversation (empty for none), the action chosen (empty for
 /// a plain click), what they typed for a reply, and the notification's `tag`.
-/// Last, the side whose brain sent it (`sides.rs`): the window shows that Spaces before it opens anything in it.
+/// Last, the side whose brain sent it (`sides.rs`): only the active origin can open a destination.
 type Answer = (String, String, String, String, String, String);
 /// Each notification answered, for the window to open or pass on.
 static CLICKED: std::sync::LazyLock<(async_channel::Sender<Answer>, async_channel::Receiver<Answer>)> = std::sync::LazyLock::new(async_channel::unbounded);
@@ -113,53 +113,40 @@ fn run(side: Arc<crate::sides::Side>, device: bool, window: &mut Window, cx: &mu
         .spawn(cx, async move |cx| {
             while let Ok((space, chat, action, reply, tag, from)) = CLICKED.1.recv().await {
                 // The Spaces that sent it; one forgotten since is nobody's.
-                // A push opened by the phone's extension names no side: it is of the paired Mac (one is all a phone has).
-                // It may have started the app, before the window's scripts listen: its space goes as a link, which
-                // waits for the window to be ready (`links.rs`).
-                let side = if from.is_empty() {
-                    let Some(side) = crate::sides::all().into_iter().find(|side| !side.here) else { continue };
-                    if action.is_empty() || action == DEFAULT_ACTION {
-                        let valid = !space.is_empty() && space.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '/');
-                        if valid {
-                            crate::links::receive(format!("spaces://space/{space}"), "system");
-                        }
-                        continue;
-                    }
-                    side
+                // A push carries its device id inside the sealed payload. Never guess from the slot,
+                // even with a single pairing: it may have replaced the original recipient since delivery.
+                let side = if let Some(device) = from.strip_prefix("push/") {
+                    if crate::DESKTOP || device.is_empty() { continue; }
+                    let matches: Vec<_> = crate::sides::all().into_iter()
+                        .filter(|s| s.device.as_deref() == Some(device)).collect();
+                    let [one] = matches.as_slice() else { continue };
+                    one.clone()
                 } else {
                     let (from, device) = from.split_once('/').map_or((from.as_str(), None), |(s,d)| (s, Some(d)));
                     let Some(side) = crate::sides::get(from) else { continue };
-                    if !side.here && (device.is_none() || device != side.device.as_deref()) { continue; }
+                    if device != side.device.as_deref() || (!side.here && device.is_none()) { continue; }
                     side
                 };
+                if side.brain.closed() || !side.paired() { continue; }
                 // A button or a reply of the notification: told to this window's views (`notification` on the bus)
                 // and to the brain (`notifications/answered`), for an addition to act on. Nothing opens by itself.
                 if !action.is_empty() && action != DEFAULT_ACTION {
                     let answer = json!({ "space": space, "chat": chat.parse::<u64>().ok(), "action": action, "reply": (!reply.is_empty()).then_some(reply), "tag": (!tag.is_empty()).then_some(tag) });
                     side.bus.post("notification".into(), answer.clone());
-                    if side.brain.call("host.notificationAnswered", answer).await.is_err() {
-                        side.bus.post("action-error".into(), json!({"text":"The computer did not confirm your notification response. Check it before trying again."}));
-                    }
+                    let response = side.brain.call("host.notificationAnswered", answer);
+                    cx.background_executor().spawn(async move {
+                        if response.await.is_err() {
+                            side.bus.post("action-error".into(), json!({"text":"The computer did not confirm your notification response. Check it before trying again."}));
+                        }
+                    }).detach();
                     continue;
                 }
-                // It opens in the Spaces it is of: the window shows that one first (`Kernel::show_side`), and its
-                // views hear the message once they are there.
-                if !side.shown() {
-                    crate::sides::ask(crate::sides::Ask::Show(side.id.clone()));
-                    for _ in 0..150 {
-                        if side.shown() {
-                            break;
-                        }
-                        cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
-                    }
-                    cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
-                }
-                // A click on this computer's notification opens it in this window alone: sent through the brain
-                // (`ui.emit`) it opened in every window of the brain, a phone's and another computer's too.
+                // A click is not an instruction to replace a home. Only the displayed origin can open it.
+                if !side.shown() { continue; }
                 match chat.parse::<u64>() {
-                    Ok(chat) => side.bus.post("visit".into(), json!({ "chat": chat })),
-                    Err(_) if space.is_empty() => continue,
-                    Err(_) => side.bus.post("open".into(), json!({ "space": space })),
+                    Ok(chat) => side.navigate("visit", json!({ "chat": chat })),
+                    Err(_) if space.is_empty() => (),
+                    Err(_) => side.navigate("open", json!({ "space": space })),
                 }
             }
         })

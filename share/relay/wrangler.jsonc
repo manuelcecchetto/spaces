@@ -10,10 +10,10 @@
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
-    "run_worker_first": ["/s/*", "/r/*", "/health"]
+    "run_worker_first": ["/s/*", "/r/*", "/w/*", "/explore/*", "/health"]
   },
-  "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }, { "name": "LIMITS", "class_name": "Limit" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }, { "tag": "v2", "new_sqlite_classes": ["Limit"] }],
+  "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }, { "name": "LIMITS", "class_name": "Limit" }, { "name": "CATALOGUES", "class_name": "Catalogue" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }, { "tag": "v2", "new_sqlite_classes": ["Limit"] }, { "tag": "v3", "new_sqlite_classes": ["Catalogue"] }],
   "observability": { "enabled": true },
   // The relay Spaces runs: anyone may make links, each owned by its own key; at share.usespaces.app.
   "env": {
@@ -23,7 +23,7 @@
       // Links made at the workers.dev address before keep working.
       "workers_dev": true,
       "routes": [{ "pattern": "share.usespaces.app", "custom_domain": true }],
-      "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }, { "name": "LIMITS", "class_name": "Limit" }] }
+      "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }, { "name": "LIMITS", "class_name": "Limit" }, { "name": "CATALOGUES", "class_name": "Catalogue" }] }
     }
   }
 }

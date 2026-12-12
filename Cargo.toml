@@ -1,6 +1,6 @@
 [package]
 name = "spaces"
-version = "0.1.39"
+version = "0.2.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -21,6 +21,9 @@ tracing = "0.1"
 # A phone's sealed connection to the Mac's brain (src/remote.rs) and its copy of the app (src/mirror.rs).
 ring = "0.17"
 base64 = "0.22"
+# A Markdown file opened on a phone is shown rendered (src/local.rs `readable`): QuickLook on iOS shows .md as its
+# source. Already in the build through gpui-base, so it adds no crate.
+markdown = "1.0.0"
 # Waiting on the brain's answer from a page request's own thread (src/pages_proxy.rs).
 pollster = "0.4"
 libc = "0.2"
@@ -95,7 +98,7 @@ rust-embed = { version = "8", features = ["debug-embed"] }
 # The system's pickers for a phone's photos, camera and Files (src/photos.rs).
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSData", "NSDictionary", "NSEnumerator", "NSError", "NSItemProvider", "NSObject", "NSOperation", "NSProcessInfo", "NSProgress", "NSSet", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSBundle", "NSData", "NSDictionary", "NSEnumerator", "NSError", "NSItemProvider", "NSObject", "NSOperation", "NSProcessInfo", "NSProgress", "NSSet", "NSString", "NSURL"] }
 objc2-ui-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "objc2-uniform-type-identifiers", "UIAction", "UIApplication", "UIButton", "UIColor", "UIContextMenuInteraction", "UIControl", "UIGeometry", "UIDocumentPickerViewController", "UIMenu", "UIMenuElement", "UIImage", "UIImagePickerController", "UINavigationController", "UIResponder", "UIScene", "UIView", "UIViewController", "UIWindow", "UIWindowScene"] }
 objc2-uniform-type-identifiers = { version = "0.3.2", default-features = false, features = ["std", "UTCoreTypes", "UTType"] }
 

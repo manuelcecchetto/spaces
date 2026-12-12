@@ -167,22 +167,23 @@ export class Page extends View {
     const look = JSON.stringify(looks(cx));
     if (this.state === undefined && this.address !== undefined) {
       this.state = WebViewState(`${this.address}#theme=${encodeURIComponent(look)}`);
-      this.told = look;
-      // A page taken over from the copy before has loaded already and will not say so again.
-      if (typeof this.state.adopted === "function" && this.state.adopted()) (this.ready = true), (this.unreached = false);
-      else this.expect(cx);
-      // A copy of the app loaded anew (a publish) takes over the page the copy before showed, as it was: what is open
-      // in it, what can be undone, a call. It loads again only when that publish changed its own files.
-      // A page cannot be told anything while the view draws: just after.
+      // Fresh pages get their theme in the URL. Adopted pages need it sent again after layout.
       if (typeof this.state.adopted === "function" && this.state.adopted()) {
-        const state = this.state;
-        cx.timer.after(0, () => {
-          state.evaluate_script(`window.spaces && window.spaces.retheme(${look})`);
-        });
+        this.ready = true;
+        this.unreached = false;
+        this.told = "";
+      } else {
+        this.told = look;
+        this.expect(cx);
       }
-    } else if (this.state !== undefined && look !== this.told) {
+    }
+    // Evaluating during render aborts layout, leaving the old native page above the next space.
+    if (this.state !== undefined && look !== this.told) {
       this.told = look;
-      this.state.evaluate_script(`window.spaces && window.spaces.retheme(${look})`);
+      const page = this.state;
+      cx.timer.after(0, () => {
+        if (page === this.state && this.told === look) page.evaluate_script(`window.spaces && window.spaces.retheme(${look})`);
+      });
     }
     const state = this.state;
     // It fills the element it is put in, at whatever size that ends up: a percentage of a height that is only known

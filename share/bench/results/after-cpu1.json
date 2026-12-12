@@ -1,0 +1,213 @@
+{
+  "link": "https://localhost:8890/s/-1_hkh83ti4sxStEBF20O6ny#<secret>",
+  "network": "Fast 4G",
+  "cpu": 1,
+  "first": [
+    {
+      "drawn": 8480,
+      "times": {
+        "renderer": 7994,
+        "share": 7996,
+        "files": 8256,
+        "drawn": 8480
+      },
+      "requests": 68,
+      "fromCache": 0,
+      "bytes": 7718989,
+      "top": [
+        "/w/f57d392a6ebe5291.wasm 6865KB",
+        "/v/f57d392a6ebe5291/fonts/Inter-SemiBold.ttf 179KB",
+        "/v/f57d392a6ebe5291/fonts/Inter-Medium.ttf 178KB",
+        "/v/f57d392a6ebe5291/fonts/Inter-Regular.ttf 175KB"
+      ],
+      "logs": []
+    },
+    {
+      "drawn": 8489,
+      "times": {
+        "renderer": 8002,
+        "share": 8004,
+        "files": 8264,
+        "drawn": 8489
+      },
+      "requests": 68,
+      "fromCache": 0,
+      "bytes": 7718465,
+      "top": [
+        "/w/f57d392a6ebe5291.wasm 6865KB",
+        "/v/f57d392a6ebe5291/fonts/Inter-SemiBold.ttf 179KB",
+        "/v/f57d392a6ebe5291/fonts/Inter-Medium.ttf 178KB",
+        "/v/f57d392a6ebe5291/fonts/Inter-Regular.ttf 175KB"
+      ],
+      "logs": []
+    },
+    {
+      "drawn": 8431,
+      "times": {
+        "renderer": 7966,
+        "share": 7968,
+        "files": 8220,
+        "drawn": 8431
+      },
+      "requests": 68,
+      "fromCache": 0,
+      "bytes": 7718657,
+      "top": [
+        "/w/f57d392a6ebe5291.wasm 6865KB",
+        "/v/f57d392a6ebe5291/fonts/Inter-SemiBold.ttf 179KB",
+        "/v/f57d392a6ebe5291/fonts/Inter-Medium.ttf 178KB",
+        "/v/f57d392a6ebe5291/fonts/Inter-Regular.ttf 175KB"
+      ],
+      "logs": []
+    },
+    {
+      "drawn": 8441,
+      "times": {
+        "renderer": 7957,
+        "share": 7959,
+        "files": 8218,
+        "drawn": 8441
+      },
+      "requests": 68,
+      "fromCache": 0,
+      "bytes": 7718733,
+      "top": [
+        "/w/f57d392a6ebe5291.wasm 6864KB",
+        "/v/f57d392a6ebe5291/fonts/Inter-SemiBold.ttf 179KB",
+        "/v/f57d392a6ebe5291/fonts/Inter-Medium.ttf 178KB",
+        "/v/f57d392a6ebe5291/fonts/Inter-Regular.ttf 175KB"
+      ],
+      "logs": []
+    },
+    {
+      "drawn": 8449,
+      "times": {
+        "renderer": 7967,
+        "share": 7968,
+        "files": 8226,
+        "drawn": 8449
+      },
+      "requests": 68,
+      "fromCache": 0,
+      "bytes": 7717417,
+      "top": [
+        "/w/f57d392a6ebe5291.wasm 6864KB",
+        "/v/f57d392a6ebe5291/fonts/Inter-SemiBold.ttf 179KB",
+        "/v/f57d392a6ebe5291/fonts/Inter-Medium.ttf 178KB",
+        "/v/f57d392a6ebe5291/fonts/Inter-Regular.ttf 175KB"
+      ],
+      "logs": []
+    }
+  ],
+  "again": [
+    {
+      "drawn": 596,
+      "times": {
+        "renderer": 373,
+        "share": 375,
+        "files": 383,
+        "drawn": 596
+      },
+      "requests": 68,
+      "fromCache": 65,
+      "bytes": 73452,
+      "top": [
+        "/s/-1_hkh83ti4sxStEBF20O6ny 71KB",
+        "socket 0KB",
+        "/favicon.ico 0KB"
+      ],
+      "logs": []
+    },
+    {
+      "drawn": 598,
+      "times": {
+        "renderer": 376,
+        "share": 378,
+        "files": 387,
+        "drawn": 598
+      },
+      "requests": 68,
+      "fromCache": 65,
+      "bytes": 73477,
+      "top": [
+        "/s/-1_hkh83ti4sxStEBF20O6ny 71KB",
+        "socket 0KB",
+        "/favicon.ico 0KB"
+      ],
+      "logs": []
+    },
+    {
+      "drawn": 611,
+      "times": {
+        "renderer": 383,
+        "share": 385,
+        "files": 397,
+        "drawn": 611
+      },
+      "requests": 68,
+      "fromCache": 65,
+      "bytes": 73489,
+      "top": [
+        "/s/-1_hkh83ti4sxStEBF20O6ny 71KB",
+        "socket 0KB",
+        "/favicon.ico 0KB"
+      ],
+      "logs": []
+    },
+    {
+      "drawn": 614,
+      "times": {
+        "renderer": 379,
+        "share": 381,
+        "files": 388,
+        "drawn": 614
+      },
+      "requests": 68,
+      "fromCache": 65,
+      "bytes": 73481,
+      "top": [
+        "/s/-1_hkh83ti4sxStEBF20O6ny 71KB",
+        "socket 0KB",
+        "/favicon.ico 0KB"
+      ],
+      "logs": []
+    },
+    {
+      "drawn": 637,
+      "times": {
+        "renderer": 399,
+        "share": 401,
+        "files": 410,
+        "drawn": 637
+      },
+      "requests": 68,
+      "fromCache": 65,
+      "bytes": 73481,
+      "top": [
+        "/s/-1_hkh83ti4sxStEBF20O6ny 71KB",
+        "socket 0KB",
+        "/favicon.ico 0KB"
+      ],
+      "logs": []
+    }
+  ],
+  "median": {
+    "firstVisitMs": 8449,
+    "firstVisitKB": 7538,
+    "repeatVisitMs": 611,
+    "repeatVisitKB": 72
+  },
+  "biggest": {
+    "first": [
+      "/w/f57d392a6ebe5291.wasm 6865KB",
+      "/v/f57d392a6ebe5291/fonts/Inter-SemiBold.ttf 179KB",
+      "/v/f57d392a6ebe5291/fonts/Inter-Medium.ttf 178KB",
+      "/v/f57d392a6ebe5291/fonts/Inter-Regular.ttf 175KB"
+    ],
+    "again": [
+      "/s/-1_hkh83ti4sxStEBF20O6ny 71KB",
+      "socket 0KB",
+      "/favicon.ico 0KB"
+    ]
+  }
+}

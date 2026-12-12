@@ -54,7 +54,7 @@ something; put only a rule that holds every time in `AGENTS.md`.
   the inner one higher so the near side is thicker, under a soft glow (a box shadow of an empty oval), then
   "Welcome to Spaces", "The app that you build." and "Show me" (Enter, →). Then one made-up window tells the story
   in five scenes (`seed/onboarding/story.js`: the app starts empty, a wish becomes a space, a space updates itself and
-  is used, the whole app changes by asking, it is their software against a roadmap's feature request), each a function
+  is used, the whole app changes by asking, an invited relay plan updates beside private runs), each a function
   of its time that plays once and holds, under a card with its line and Back/Next (←, →, Enter); the owner asked for
   it on 2026-11-20 because the four people alone did not say what Spaces is. Then four made-up spaces
   (`seed/onboarding/`: engineer, trading, decks, diary, in that order: dark, dark, light, light), each a file that exports its `Look` and draws with `parts.js`
@@ -422,3 +422,28 @@ space's children once per render, and builds a row's menu only while it is open;
 `arrived` as `menu` would, so it still comes in when it opens. The window's slowest render: 27 → 9 ms. Rule for
 spaces: work out what a render shows from thousands of records once per change of the data or the filters (a
 `derive()` keyed on the list's identity and the filters), never at each render.
+
+
+### A long conversation list (2026-12-11)
+
+Reproduce on a disposable heavy home with `brain/bin/frame-bench.mjs` (testing.md). The old list could
+fail before one full draw: every row that entered scheduled its own timer, hitting 1,024 outstanding
+host tasks. `motion.js` shares wakeups by context and delay, not globally (or one view wakes in place
+of another). With the first 100 conversations alone, the sidebar still built every space, chat and
+hidden chat menu on each window render. `sidebar.js` and `phone.js` now pass descriptions and stable
+keys to one virtual list. Build the actual elements in the range callback: a measure and a paint can
+ask for the same row twice. Keep visible state in the window, not in a row that can scroll away.
+
+`chatPage` in `lib/rows.js` counts the first 100 **after** matching a tab; Show older adds 100 to that
+list only. The brain, search, unread transitions, run parents and work indicators still see the entire
+history. `indexChats` replaces one linear search per conversation and one per space with one pass per
+revision. Save unread once, only when it changed; the previous loop saved 5,000 times even on a rename.
+
+2026-12-12 · The fifth intro scene keeps the personal look and puts an invited relay beside Runs. The simulated meeting point changes without a network call. Device pairing is for another computer of your own; invitations go through connection management, without requiring model setup. Checked the first launch, pairing, relay update and model screen on fresh scratch homes.
+
+2026-12-12 · A personal desktop has no computer picker in the sidebar, onboarding or Devices. Pairing is distinct
+from membership; a connected space opens by local ID. Devices offers host selection only to clients already
+served by a paired computer. Old kernels get a recovery action only while away, not a new way to leave.
+Checked the full sidebar, rail, Devices and a private draft on a scratch Mac with connected and offline pairings.
+
+2026-12-12 · The standalone window loaded the optional management pages at import time. Load them only if installed. With the whole Shared directory absent, a separately staged client opened an existing entry and changed the same published ticket as the phone and Mac; with it present, Connections and the read-only draft preview also opened.

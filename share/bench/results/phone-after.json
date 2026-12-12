@@ -1,0 +1,310 @@
+{
+  "link": "https://localhost:16135/s/<room>#<secret>",
+  "network": "Fast 4G",
+  "cpu": 1,
+  "first": [
+    {
+      "browser": "Chrome/158.0.8127.108",
+      "viewport": [
+        390,
+        844,
+        1
+      ],
+      "visible": 1194,
+      "drawn": 8473,
+      "times": {
+        "share": 511,
+        "preview": 1194,
+        "renderer": 8020,
+        "files": 8023,
+        "drawn": 8473
+      },
+      "requests": 70,
+      "fromCache": 0,
+      "bytes": 7693860,
+      "top": [
+        "/w/0c47f1cddaa2526a.wasm 6853KB",
+        "/w/0c47f1cddaa2526a.fonts 306KB",
+        "/w/0c47f1cddaa2526apreview.wasm 195KB",
+        "/<room> 72KB"
+      ],
+      "logs": []
+    },
+    {
+      "browser": "Chrome/158.0.8127.108",
+      "viewport": [
+        390,
+        844,
+        1
+      ],
+      "visible": 1216,
+      "drawn": 8502,
+      "times": {
+        "share": 534,
+        "preview": 1216,
+        "renderer": 8063,
+        "files": 8065,
+        "drawn": 8502
+      },
+      "requests": 70,
+      "fromCache": 0,
+      "bytes": 7692125,
+      "top": [
+        "/w/0c47f1cddaa2526a.wasm 6853KB",
+        "/w/0c47f1cddaa2526a.fonts 306KB",
+        "/w/0c47f1cddaa2526apreview.wasm 195KB",
+        "/<room> 72KB"
+      ],
+      "logs": []
+    },
+    {
+      "browser": "Chrome/158.0.8127.108",
+      "viewport": [
+        390,
+        844,
+        1
+      ],
+      "visible": 1207,
+      "drawn": 8695,
+      "times": {
+        "share": 506,
+        "preview": 1207,
+        "renderer": 8151,
+        "files": 8156,
+        "drawn": 8695
+      },
+      "requests": 70,
+      "fromCache": 0,
+      "bytes": 7693079,
+      "top": [
+        "/w/0c47f1cddaa2526a.wasm 6853KB",
+        "/w/0c47f1cddaa2526a.fonts 306KB",
+        "/w/0c47f1cddaa2526apreview.wasm 195KB",
+        "/<room> 72KB"
+      ],
+      "logs": []
+    },
+    {
+      "browser": "Chrome/158.0.8127.108",
+      "viewport": [
+        390,
+        844,
+        1
+      ],
+      "visible": 1263,
+      "drawn": 8547,
+      "times": {
+        "share": 567,
+        "preview": 1263,
+        "renderer": 8073,
+        "files": 8076,
+        "drawn": 8547
+      },
+      "requests": 70,
+      "fromCache": 0,
+      "bytes": 7692972,
+      "top": [
+        "/w/0c47f1cddaa2526a.wasm 6853KB",
+        "/w/0c47f1cddaa2526a.fonts 306KB",
+        "/w/0c47f1cddaa2526apreview.wasm 195KB",
+        "/<room> 72KB"
+      ],
+      "logs": []
+    },
+    {
+      "browser": "Chrome/158.0.8127.108",
+      "viewport": [
+        390,
+        844,
+        1
+      ],
+      "visible": 1165,
+      "drawn": 8437,
+      "times": {
+        "share": 509,
+        "preview": 1165,
+        "renderer": 7978,
+        "files": 7981,
+        "drawn": 8437
+      },
+      "requests": 70,
+      "fromCache": 0,
+      "bytes": 7693956,
+      "top": [
+        "/w/0c47f1cddaa2526a.wasm 6853KB",
+        "/w/0c47f1cddaa2526a.fonts 306KB",
+        "/w/0c47f1cddaa2526apreview.wasm 195KB",
+        "/<room> 72KB"
+      ],
+      "logs": []
+    }
+  ],
+  "again": [
+    {
+      "browser": "Chrome/158.0.8127.108",
+      "viewport": [
+        390,
+        844,
+        1
+      ],
+      "visible": 688,
+      "drawn": 688,
+      "times": {
+        "share": 267,
+        "renderer": 499,
+        "files": 502,
+        "drawn": 688
+      },
+      "requests": 69,
+      "fromCache": 66,
+      "bytes": 73924,
+      "top": [
+        "/<room> 72KB",
+        "socket 0KB",
+        "/favicon.ico 0KB"
+      ],
+      "logs": []
+    },
+    {
+      "browser": "Chrome/158.0.8127.108",
+      "viewport": [
+        390,
+        844,
+        1
+      ],
+      "visible": 700,
+      "drawn": 700,
+      "times": {
+        "share": 266,
+        "renderer": 499,
+        "files": 501,
+        "drawn": 700
+      },
+      "requests": 69,
+      "fromCache": 66,
+      "bytes": 73937,
+      "top": [
+        "/<room> 72KB",
+        "socket 0KB",
+        "/favicon.ico 0KB"
+      ],
+      "logs": []
+    },
+    {
+      "browser": "Chrome/158.0.8127.108",
+      "viewport": [
+        390,
+        844,
+        1
+      ],
+      "visible": 771,
+      "drawn": 771,
+      "times": {
+        "share": 279,
+        "renderer": 555,
+        "files": 559,
+        "drawn": 771
+      },
+      "requests": 69,
+      "fromCache": 66,
+      "bytes": 73916,
+      "top": [
+        "/<room> 72KB",
+        "socket 0KB",
+        "/favicon.ico 0KB"
+      ],
+      "logs": []
+    },
+    {
+      "browser": "Chrome/158.0.8127.108",
+      "viewport": [
+        390,
+        844,
+        1
+      ],
+      "visible": 770,
+      "drawn": 770,
+      "times": {
+        "share": 275,
+        "renderer": 555,
+        "files": 558,
+        "drawn": 770
+      },
+      "requests": 69,
+      "fromCache": 66,
+      "bytes": 73947,
+      "top": [
+        "/<room> 72KB",
+        "socket 0KB",
+        "/favicon.ico 0KB"
+      ],
+      "logs": []
+    },
+    {
+      "browser": "Chrome/158.0.8127.108",
+      "viewport": [
+        390,
+        844,
+        1
+      ],
+      "visible": 735,
+      "drawn": 735,
+      "times": {
+        "share": 275,
+        "renderer": 530,
+        "files": 533,
+        "drawn": 735
+      },
+      "requests": 69,
+      "fromCache": 66,
+      "bytes": 73947,
+      "top": [
+        "/<room> 72KB",
+        "socket 0KB",
+        "/favicon.ico 0KB"
+      ],
+      "logs": []
+    }
+  ],
+  "median": {
+    "firstVisitMs": 8502,
+    "firstVisitKB": 7513,
+    "repeatVisitMs": 735,
+    "repeatVisitKB": 72
+  },
+  "biggest": {
+    "first": [
+      "/w/0c47f1cddaa2526a.wasm 6853KB",
+      "/w/0c47f1cddaa2526a.fonts 306KB",
+      "/w/0c47f1cddaa2526apreview.wasm 195KB",
+      "/<room> 72KB"
+    ],
+    "again": [
+      "/<room> 72KB",
+      "socket 0KB",
+      "/favicon.ico 0KB"
+    ]
+  },
+  "ms": {
+    "first": {
+      "visible": {
+        "median": 1207,
+        "worst": 1263
+      },
+      "drawn": {
+        "median": 8502,
+        "worst": 8695
+      }
+    },
+    "again": {
+      "visible": {
+        "median": 735,
+        "worst": 771
+      },
+      "drawn": {
+        "median": 735,
+        "worst": 771
+      }
+    }
+  }
+}

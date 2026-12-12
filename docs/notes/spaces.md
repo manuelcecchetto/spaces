@@ -156,3 +156,77 @@ something; put only a rule that holds every time in `AGENTS.md`.
   and one pasted both landed in Shared and drew live. Not tried on an iPhone.
 - `share/visitors.mjs` takes `OVERRIDE=<dir>` to serve the page's own files from a folder, to try a page change on a
   live room before deploying.
+
+## 2026-12-11: games over links
+
+A space shared as a Co-edit link can be a game where every visitor plays. What was missing: a visitor's `remote.me`
+id was the relay's connection id, new on every reload, so a reload lost a player's seat; the page now keeps an id
+per browser (`visitor-<uuid>` in `spaces-share-me`) and answers the visitor's animal too. `share.json` takes
+`"mode": "coedit"`, the mode Share… starts on and `shares.create` takes when given none. `seed/lib/players.js` seats
+the Mac, paired devices and visitors, with seats as an object by id so two joins at once both land. Tried with two
+headless visitors on a real link (share/visitors.mjs with OVERRIDE of the page): both joined, played hole 1 in turn,
+and read the same ball position after the shot. Lesson: a game must not import another space's file (it borrowed
+Slack's device list and its link carried `slack/channels`); read `shares.preview` before sharing a new space.
+Takes effect for visitors only once the relay is rebuilt and redeployed.
+
+
+## Explore v1 · 2026-12-11
+
+Explore makes **new local spaces**. A copy carries no team membership, grants or shared history. Configure its directory and publishing token separately from guest links: a private link relay is not consent to publish source there. Share… is still a private, live link; neither a room nor a subscription is a
+release. The design reference is [Executor’s publishing on ATProto](https://executor.sh/docs/concepts/publishing-on-atproto),
+with the [repository](https://atproto.com/specs/repository) and [sync](https://atproto.com/specs/sync) specs. Separate
+who signed a release from which service lists it, address an immutable bundle by content, and let another index
+rebuild the shelf. ATProto gives portable identity, a PDS, signed repos and a sync network, valuable if authors
+want handles and discovery across services. It also brings account setup, session handling, hosting and indexing
+that Spaces doesn’t have. This trial uses an explicitly selected HTTP origin, **not ATProto**, no company directory
+or required login. The share Worker is one optional implementation; see [wire contract and mirroring](../../share/relay/README.md#optional-explore-v1-a-public-catalogue-of-source-releases).
+The signing identity is one random Ed25519 key per home (`explore-key.pem`, owner-only). Back it up privately;
+losing it means a new identity. No name verification, rotation, moderation, automatic federation or silent updates.
+
+1. `seed/brain/explore.mjs` walks the **published** view's local import graph plus pages and settings. It omits
+   uploads, data, notes, web, commands and updaters; removes ordinary local paths and refuses common secret markers.
+   Never screenshot with `app.look`: `check-views --picture` paints only the redacted scripts with no brain and
+   disposable storage in a temporary directory. Review shows the files and picture; a one-use ticket pins those
+   bytes and the destination for 15 minutes. A hard-coded private string can still be private even if no pattern
+   spots it. This is a review aid, **not** an anonymizer.
+2. Opening Explore fetches only signed cards. Invalid listings are skipped, pictures bounded and cached like local
+   thumbnails. Get a copy rechecks the signature and source hash, not the relay’s word for them. The destination
+   is a fresh folder; literal `<space>/…` keys and ordinary self references are retargeted. The review shows the
+   exact changed files including `origin.json` (author, original slug and version). Check computed/cross-space keys
+   by hand. JS is not sandboxed: trust the publisher before even the first render. Never run downloaded code in a
+   catalogue or accept updaters, brain additions, commands or agent instructions from one.
+3. `space.install` is a host-only primitive, not a bypass: creation, check and commit of those paths alone under
+   the app's repository lock. No overwrite; rejected views leave no copy. Local edits and Undo work as usual.
+   `updates.ts` excludes host-only additions from an updater's `call` as well. Keep the release policy in the seed.
+
+Tests: `brain/test/explore.test.ts` (local files, review, tamper, fresh keys), `brain/test/checks.test.ts` (real
+repository gate with a stand-in renderer), `share/relay/test/relay.test.mjs` (local Worker including immutable
+versions and replay). To repeat manually, enable a local relay only, set `explore_relay` and `explore_token` in a
+scratch home, publish an example with records and a fake home path, inspect the packet, get a copy, add a record
+and compare the two lists. Do not publish real files as test data.
+
+In the scratch run, four releases contained one script each, no test records or private paths. The originals
+stayed unchanged after installing, adding an item and renaming the copy. All four pictures matched independent
+empty renders byte for byte. The first pictures missed the icons: `AppAssets` reads only the directory. For
+`--picture` use the kernel's built-in `AllAssets` alone (not the live upload resolver) and keep the component
+window root so inputs can draw. A normal view check still uses its own directory as before.
+
+### 2026-12-11 · Switching away from a web page
+
+A changed theme called evaluate_script during render, aborting layout before the native page could park. Send both adopted and changed themes after layout in lib/page.js. A render guard reproduced the old throw; checked replacement themes, adoption and all 24 views.
+
+## Shared workspaces (2026-12-11)
+
+Shared keeps its existing links and can now open a native workspace alongside them. The control surface is `seed/spaces/shared/pages/workspace.js`; a task uses a workspace/task id. Only the local view owns private draft inputs. Never put invitations, personal model keys or raw fixtures in space data. See [the walkthrough](../../seed/guide/connections.md).
+
+2026-12-11 · Shared portable spaces copy selected LIVE modules and exact owned keys, not a link export. Guest code runs in disposable WASM workers. Reconstruct only checked text, layout and actions in the native window. A write grant covers all selected records, independent of proposal and publication rights. Exercise all three roles with [the staged checks](../components.md).
+
+2026-12-12 · `spaces/shared/workflow.json` is a removable starter, never an import dependency. User workflows go in `spaces/shared/workflows/*.json`. Access selects one per connection. The native client and combined install use the same controls. Test both with `components-check.mjs --bare` as described in [components](../components.md).
+
+2026-12-12 · A connected space is an ordinary local view. Its initializer uses a variable for the source ID: a literal `space: "…"` denotes a local route to the publish checker. Keep ConnectedSpace independent of the optional setup UI. `scripts/components-check.mjs --placements` (scratch directory first) exercises placement, local rename, move and delete across two sources and the standalone window.
+
+2026-12-12 · The example connection page can require an exact draft and authorize an input distinct from the inference allowance. Previewing a portable program does not amount to inspecting its modules. The example directs that approval to the host API. Expiry in the view is derived from source time on poll, even if the room revision did not change. Verified on a scratch Mac with two competing document drafts and selected vs excluded evidence; see [native walkthrough](../../seed/guide/connections.md).
+
+2026-12-12 · Portable layout uses checked flow geometry in `connections/tree.ts` and explicit local GPUI calls in `lib/shared-document.js`. The optional editor must omit a missing draft field: the native bridge sent null and a published view failed its strict request check. The editor and ordinary placements now use the same host writability verdict. Tried a native edit in separate staged clients with and without `spaces/shared`, and a disabled draft click with an unused write credit.
+
+2026-12-12 · A tap in a connected ticket exposed the dark background while the next data revision was drawn. Keep the prior tree as a still only for a newer revision under the same grant, program and membership. Pass no press handler to that tree. Clear it if the replacement fails or access disappears. On a physical phone the selections stayed in view; the regression test in `brain/test/connected-refresh.test.ts` holds responses and completes them out of order.

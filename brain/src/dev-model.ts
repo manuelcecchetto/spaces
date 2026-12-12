@@ -3,7 +3,7 @@
 // "synthetic 200 3000" makes it work for 200 steps (thinking as long as `SPACES_DEV_THINK` says, see `thinking`), each some thinking, a sentence and a command whose output is
 // about 3000 characters, streamed at a few hundred tokens a second, and then answer. "synthetic pictures" reads a
 // picture of the app (its result is a picture) and answers with pictures in its text: two on their own line, one in
-// the middle of a sentence. "synthetic links <space>" answers with a link to that space. "synthetic blocks" answers with what answer.js draws (file and space rows, stats, charts, a diagram). "synthetic math" answers with formulas (math.js). "synthetic read <path>" reads that file and answers. "synthetic tool <name> {json}" calls any tool once. "synthetic fail <error>" fails on "synthetic" and answers on "synthetic-2". "synthetic compact 12 20000" works
+// the middle of a sentence. "synthetic links <space>" answers with a link to that space. "synthetic files <path>…" answers with a link to each file. "synthetic blocks" answers with what answer.js draws (file and space rows, stats, charts, a diagram). "synthetic math" answers with formulas (math.js). "synthetic read <path>" reads that file and answers. "synthetic tool <name> {json}" calls any tool once. "synthetic fail <error>" fails on "synthetic" and answers on "synthetic-2". "synthetic compact 12 20000" works
 // like "synthetic 12 20000" and calls `compact_context` halfway (`context-gc.ts`); as the summarizer of a compaction it
 // answers with a summary that repeats the checkpoint's "Completed phase" line, so a check can see the instructions
 // arrived. Anything else is answered at once. The commands are `seq`, run by the agent's own bash tool in the space's
@@ -94,6 +94,9 @@ export function loadDevModel(models: ModelRuntime): void {
 		}
 		const [, steps = "0", size = "1500"] = /synthetic\s+(\d+)(?:\s+(\d+))?/.exec(text) ?? [];
 		const done = messages.slice(asked + 1).filter((message) => message.role === "assistant").length;
+		// A fresh synthetic turn can demonstrate consumption of a separately selected observation.
+		const increment = /^synthetic increment (\d{1,8})$/.exec(text);
+		if (increment) return fauxAssistantMessage(fauxText(`Next: ${Number(increment[1]) + 1}`));
 		const reading = /synthetic\s+read\s+(\S+)/.exec(text)?.[1];
 		if (reading !== undefined)
 			return done === 0
@@ -114,6 +117,10 @@ export function loadDevModel(models: ModelRuntime): void {
 			const said = result?.role === "toolResult" ? result.content.map((part) => (part.type === "text" ? part.text : "")).join("") : "";
 			return fauxAssistantMessage(fauxText(`The tool answered: ${said}`));
 		}
+		// "synthetic files <path> <path>…" answers with a markdown link to each file, as an answer citing documents does.
+		const filing = /synthetic\s+files\s+(.+)/s.exec(text)?.[1];
+		if (filing !== undefined)
+			return fauxAssistantMessage(fauxText(filing.trim().split(/\s+/).map((path) => `- [${path.split("/").pop()}](${path})`).join("\n")));
 		const linking = /synthetic\s+links\s+(\S+)/.exec(text)?.[1];
 		if (linking !== undefined) return fauxAssistantMessage(fauxText(`Open [the space](space:${linking}), or [a page](https://example.com).`));
 		if (/synthetic\s+math/.test(text)) {

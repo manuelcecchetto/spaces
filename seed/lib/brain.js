@@ -271,18 +271,49 @@ const srcs = (files) => (files ?? []).map((file) => file.src);
 let signingHere = false;
 let pageOpened = "";
 
+/** Where a phone's attachment can come from, each the system's own picker (`host.photos`): as (id, words, SF Symbol). */
+export const SOURCES = [
+  { id: "library", title: "Photo library", symbol: "photo.on.rectangle" },
+  { id: "camera", title: "Take a photo", symbol: "camera" },
+  { id: "files", title: "Files", symbol: "folder" },
+];
+
+/**
+ * On a phone, where `files.pick` takes its files from: the system's menu of `SOURCES` at the finger, so a space's
+ * "add a file" reaches a PDF in Files as well as a photo. A phone app without that menu (before iOS 17.4, or an older
+ * build) gets the photo library, as before. Null when the person closed the menu.
+ * @returns {Promise<"library" | "camera" | "files" | null>}
+ */
+async function phoneSource() {
+  if (typeof host.menu !== "function") return "library";
+  /** @type {{ x: number, y: number }} */
+  let at = { x: 0, y: 0 };
+  try {
+    at = window.mouse_position();
+  } catch {}
+  try {
+    const chosen = await host.menu({ x: at.x - 18, y: at.y - 18, width: 36, height: 36 }, SOURCES);
+    return chosen === "library" || chosen === "camera" || chosen === "files" ? chosen : null;
+  } catch {
+    return "library";
+  }
+}
+
 /** Files from the person. Never ask them to type a path: open the dialog, or take what they drop on the window. */
 export const files = {
   /**
    * Opens the system's dialog for choosing files and resolves with what the person chose, already kept by the
    * app; with an empty list when they closed it. The dialog is the one of the device the person is at: on a window
-   * of another computer its own, the files chosen sent to the brain; on a phone, which has no files to show, its photo
-   * library (`files.photos`), so a space's "add a photo" works there as it is.
+   * of another computer its own, the files chosen sent to the brain; on a phone the system's menu at the finger, of
+   * its photo library, its camera and Files (`files.photos`), so a space's "add a file" takes a PDF there too.
    * @param {{ multiple?: boolean, prompt?: string }} [options] `prompt` is the word on the dialog's button.
    * @returns {Promise<Upload[]>}
    */
   pick: async (options) => {
-    if (phone() !== null) return files.photos("library");
+    if (phone() !== null) {
+      const source = await phoneSource();
+      return source === null ? [] : files.photos(source);
+    }
     if (!away() || typeof host.pick !== "function") return call("files.pick", options ?? {});
     const sent = await host.pick(options ?? {});
     return sent.length === 0 ? [] : call("files.receive", { files: sent });
@@ -346,6 +377,8 @@ function sentHere(sent) {
  * `{ used, window, model }` in tokens, `window` null when the model is not known.
  */
 export const chats = {
+  /** Borrow a turn for a personal transcript, never automatic conversation context. See guide/connections.md. */
+  borrow: (request) => call("chat.borrow", request),
   /**
    * Sends a message to a conversation, or starts a new one when `chat` is undefined. While the agent is working the
    * message steers the work instead of waiting for it.
@@ -613,7 +646,8 @@ export const app = {
   reveal: () => call("app.reveal", {}),
   /**
    * Draws a space, or a page of it, whole as a PDF in the Downloads of the device the person is at, named after
-   * `title`, and opens it there. Its text is in
+   * `title`, and opens it there; on a phone, which has no Downloads, it is offered in the system's share sheet
+   * (AirDrop, Mail, Save to Files) instead. Its text is in
    * pictures: it reads and prints, and is not selectable.
    * @param {{ space: string, title: string, page?: string, id?: string }} what
    * @returns {Promise<{ path: string, pages: number, cut: boolean }>}
@@ -622,12 +656,20 @@ export const app = {
     const made = await call("space.export", what);
     // A window of another device is sent the PDF itself: it goes to this device's Downloads and opens here.
     if (typeof made?.data !== "string") return made;
+    if (phone() !== null && typeof host.share === "function") {
+      const path = await host.save(made.name, made.data, "opened");
+      // Not awaited: the sheet stays open as long as the person likes, and the export is done once it shows.
+      void host.share({ files: [path] }).catch((error) => emit("action-error", { text: `The PDF was not shared: ${error?.message ?? error}` }));
+      return { path, pages: made.pages, cut: made.cut };
+    }
     const path = await host.save(made.name, made.data, "downloads");
     host.open(path);
     return { path, pages: made.pages, cut: made.cut };
   },
   /** Renames a space: the `name` its main.js exports, published. @param {string} space @param {string} name @returns {Promise<string>} */
   renameSpace: (space, name) => call("space.rename", { space, name }),
+  /** Runs trusted view scripts after review. @param {string} space @param {Record<string, string>} files */
+  installSpace: (space, files) => call("space.install", { space, files }),
   /** Moves a space into another, or to the top with `null`: its SPACE.md's `within`, published. @param {string} space @param {string | null} within */
   moveSpace: (space, within) => call("space.move", { space, within }),
   /**
@@ -740,6 +782,8 @@ export const agent = {
       ...(more?.id ? { id: more.id } : {}),
       ...(typeof more?.parent === "number" ? { parent: more.parent } : {}),
     }),
+  /** A local run borrowing only model turns. Start and release selected observations separately (guide/connections.md). */
+  borrow: (request) => call("agent.borrow", request),
   /** Stops a session `run` started with this `id`. @param {string} id @returns {Promise<{ stopped: boolean }>} */
   stop: (id) => call("agent.stop", { id }),
   /**
@@ -768,3 +812,8 @@ export const agent = {
    */
   ask: (prompt) => sentHere(actions.operation("chat.send", { text: prompt, here: windowHere })),
 };
+
+/** An explicit local action in Shared. The connections topic never includes invitations or member secrets. */
+export const connections = (command) => call("connections", command);
+/** Published content only. The brain checks the draw and write authority again for a press. */
+export const connectionView = (request) => call("connections.view", request);

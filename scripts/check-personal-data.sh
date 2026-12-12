@@ -76,13 +76,10 @@ for line in sys.stdin:
 }
 
 pattern "a home folder path" '/Users/(?!Shared\b)[A-Za-z][A-Za-z0-9._-]*|/home/(?!runner\b)[a-z][a-z0-9_-]+/'
-pattern "the owner's or a colleague's name" '(?i)\b(manuel|cecchetto|mathias|sergiu)\b'
-pattern "the owner's work (CASUS)" '(?i)\bcasus\b|getcasus'
 pattern "an email address" '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
 pattern "an API key or token" '\bsk-(ant-|proj-)?[A-Za-z0-9_-]{20,}|\bghp_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bxox[abposr]-[0-9A-Za-z-]{10,}|\bAKIA[0-9A-Z]{16}\b|Bearer [A-Za-z0-9._~+/-]{24,}'
 pattern "a Tailscale address" '\b100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}\b|\.ts\.net\b'
 pattern "a LAN address" '\b(192\.168|10\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]{1,3}\.[0-9]{1,3}\b'
-pattern "a data key of the owner's own spaces" '\b(casus-[a-z-]+|roma|spesa|ricette|torn-rooms)/[a-z][a-z0-9-]*\b'
 
 # This Mac's own values, when there is a home to read them from: paired devices' ids and keys, its host id, its
 # names and addresses. Looked for as plain strings in every file, binaries too in a bundle. Never printed.

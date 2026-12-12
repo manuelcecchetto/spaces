@@ -25,6 +25,24 @@ pub const ACCOUNT: &str = "seal-locked";
 /// Where the key was kept before it was kept readable while the phone is locked (moved once, `ios::key`).
 pub const OLD_ACCOUNT: &str = "seal";
 
+// The same optimized binary can be signed for either APNs service. Unknown is not production.
+#[cfg(any(test, target_os = "ios"))]
+fn sandbox(environment: &str) -> Option<bool> {
+    match environment {
+        "development" => Some(true),
+        "production" => Some(false),
+        _ => None,
+    }
+}
+
+#[test]
+fn push_service_follows_signing_not_optimization() {
+    assert_eq!(sandbox("development"), Some(true));
+    assert_eq!(sandbox("production"), Some(false));
+    assert_eq!(sandbox(""), None);
+    assert_eq!(sandbox("debug"), None);
+}
+
 #[cfg(target_os = "ios")]
 mod ios {
     use std::ffi::c_void;
@@ -36,6 +54,7 @@ mod ios {
         runtime::{Class, Object, Sel},
         sel, sel_impl,
     };
+    use objc2_foundation::{NSBundle, NSString};
     use security_framework::access_control::{ProtectionMode, SecAccessControl};
     use security_framework::passwords::{PasswordOptions, delete_generic_password_options, generic_password, set_generic_password_options};
     use serde_json::json;
@@ -76,7 +95,18 @@ mod ios {
         }
     }
 
+    // The signing step copies aps-environment into the signed app plist, then checks the final signature.
+    fn signed_environment() -> Option<bool> {
+        let info = NSBundle::mainBundle().infoDictionary()?;
+        let value = info.objectForKey(&NSString::from_str("SpacesPushEnvironment"))?;
+        super::sandbox(&value.downcast::<NSString>().ok()?.to_string())
+    }
+
     extern "C" fn registered(_: &Object, _: Sel, _app: *mut Object, token: *mut Object) {
+        let Some(sandbox) = signed_environment() else {
+            tracing::warn!("push: missing or invalid signed environment; not registering");
+            return;
+        };
         // SAFETY: an NSData the system hands for this call.
         let bytes = unsafe {
             let length: usize = msg_send![token, length];
@@ -86,7 +116,7 @@ mod ios {
         let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         tracing::info!("push: a token from Apple ({} bytes)", bytes.len());
         if TOKEN.set(hex).is_ok() {
-            std::thread::spawn(register_everywhere);
+            std::thread::spawn(move || register_everywhere(sandbox));
         }
     }
 
@@ -138,10 +168,8 @@ mod ios {
     }
 
     /// Tells each paired Mac where to push, now and after each new pairing comes up (a few tries while it connects).
-    fn register_everywhere() {
+    fn register_everywhere(sandbox: bool) {
         let (Some(token), Some(key)) = (TOKEN.get().cloned(), key()) else { return };
-        // A debug build is signed for development: Apple's sandbox gives and takes its tokens.
-        let sandbox = cfg!(debug_assertions);
         for attempt in 0..20 {
             let mut left = 0;
             for side in crate::sides::all().into_iter().filter(|side| !side.here) {

@@ -127,6 +127,14 @@ export const head = (): Promise<string> => git("rev-parse", "--short", "HEAD");
 
 /** The spaces of the published copy: what the window can show. */
 export const listSpaces = (): string[] => spacesIn(LIVE);
+/**
+ * The published spaces the person (or their agent) made: those the app ships (`seed/spaces/`, such as Shared) are in
+ * every new home, so they say nothing about whether it was used. Exported with its folders for the tests.
+ */
+export const ownSpaces = (live = LIVE, seed = SEED): string[] => {
+	const shipped = new Set(spacesIn(seed));
+	return spacesIn(live).filter((space) => !shipped.has(space));
+};
 
 /** The folder of a space's pages: one file each, `pages/<page>.js`, which a link of the space opens. */
 export const PAGES = "pages";
@@ -486,6 +494,34 @@ export const deleteSpace = (space: string): Promise<string[]> =>
 		}
 	});
 
+/** Install a reviewed set of view files, never a command, updater, agent instructions or a change to an
+ * existing space. The new directory and the check are one repository operation, just like Delete. */
+export const installSpace = (id: string, files: Json): Promise<string> => exclusive(async () => {
+	if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(id) || !files || typeof files !== "object" || Array.isArray(files)) throw new Error("Expected a new space and its scripts.");
+	if (typeof files[ENTRY] !== "string" || !/^export\s+default\s+class\s+\w*\s*extends\s+\w+/m.test(files[ENTRY])) throw new Error("The space needs a main view to check.");
+	const paths = Object.keys(files);
+	for (const path of paths) {
+		if ((!/^(pages\/)?[a-z0-9][a-z0-9-]{0,62}\.js$/.test(path) && path !== "origin.json") || path === UPDATER || typeof files[path] !== "string")
+			throw new Error("Only view scripts and origin.json can be installed.");
+	}
+	const parent = join(APP, "spaces");
+	const root = join(parent, id);
+	if (!lstatSync(parent).isDirectory() || listSpaces().includes(id) || existsSync(root) || (await git("ls-files", "--", `spaces/${id}`)))
+		throw new Error("That space already exists. Get a fresh copy instead.");
+	mkdirSync(root);
+	try {
+		if (paths.some((name) => name.startsWith("pages/"))) mkdirSync(join(root, "pages"));
+		for (const path of paths) writeFileSync(join(root, path), files[path] as string, { flag: "wx" });
+		const commit = await commitPaths(`Install the space ${id}`, paths.map((path) => `spaces/${id}/${path}`), true);
+		if (!commit) throw new Error("The copy was not installed.");
+		return commit;
+	} catch (error) {
+		// An error exporting a commit is not a failed check. Never remove the files if git already took them.
+		if (!(await git("ls-files", "--", `spaces/${id}`))) rmSync(root, { force: true, recursive: true });
+		throw error;
+	}
+});
+
 /** Refuses to change a space whose files the agent is changing now: publishing them would take its half-done work. */
 async function untouched(space: string): Promise<void> {
 	if (!listSpaces().includes(space)) throw new Error(`There is no space "${space}".`);
@@ -598,7 +634,7 @@ async function commitPaths(message: string, paths: readonly string[], references
 		const tree = await gitWithIndex(index, "write-tree");
 		if (tree === (await git("rev-parse", "HEAD^{tree}"))) return undefined;
 		const changed = (await git("diff-tree", "-r", "--name-only", "--no-renames", "HEAD", tree)).split("\n").filter(Boolean);
-		checked = await check(tree, changed, references, references ? await added(tree) : new Map(), true);
+		checked = await check(tree, changed, references, references ? await added(tree) : new Map(), { keep: true });
 		const commit = await git("commit-tree", tree, "-p", "HEAD", "-m", message, "-m", `${BY}: ${caller()}`);
 		await git("update-ref", "HEAD", commit);
 		// The shared index follows the commit, so `git status` shows what is changed and not yet published.
@@ -640,7 +676,10 @@ async function added(tree: string): Promise<Map<string, Set<number>>> {
  * Checks a tree in a scratch copy of its files, and throws a `PublishError` with what failed. With `keep`, a copy
  * that passed is left in place and its directory returned, for `goLive` to publish as it is.
  */
-async function check(tree: string, changed: readonly string[], references: boolean, fresh: ReadonlyMap<string, ReadonlySet<number>>, keep = false): Promise<string | undefined> {
+async function check(
+	tree: string, changed: readonly string[], references: boolean, fresh: ReadonlyMap<string, ReadonlySet<number>>,
+	{ keep, allViews }: { keep?: boolean; allViews?: boolean } = {},
+): Promise<string | undefined> {
 	const directory = join(CHECKS, `${process.pid}-${++scratch}`);
 	let passed = false;
 	try {
@@ -652,7 +691,7 @@ async function check(tree: string, changed: readonly string[], references: boole
 		} catch (error) {
 			throw new PublishError(`${MANIFEST} is not valid JSON: ${String(error)}`);
 		}
-		const failures = await checkViews(directory, viewsReached(directory, changed));
+		const failures = await checkViews(directory, allViews ? viewModules(directory) : viewsReached(directory, changed));
 		// Where a space works must exist, and what it is within must be a space, without a loop.
 		failures.push(...hintProblems(directory, spacesIn(directory)));
 		// What a space's buttons run must be declared in a shape that can run.
@@ -755,37 +794,79 @@ export const behindOriginal = (): string | undefined => behind;
  * The brain and the app ship together: a new brain can offer something only a new app file draws, such as the card
  * for a question the agent asks. But the app in a home was copied once and has been the person's and the agent's to
  * change since. So the original is kept on a branch of its own, each new version a commit on it, and merged like
- * any other line of work: what the person changed stays, what shipped arrives. A merge that conflicts, or whose
- * result does not pass the check, is taken back and left for the agent to do by hand.
- * Returns whether the app changed.
+ * any other line of work. Form the candidate off to the side: even a failed check or an interrupted start must
+ * not leave an unchecked commit, conflict markers or a merge in progress in the person's working tree.
  */
 async function takeInOriginal(): Promise<boolean> {
-	await recordOriginal();
-	if (await contains(ORIGINAL)) return false;
-	// Untracked files are left out: a space's generated files (thumbnails a build wrote) held every new original back,
-	// and with it `ask_question` (`original_app` in agent.ts), for as long as they were there (2026-11-19). A merge
-	// that would overwrite one is refused by git itself, and lands below as a merge that failed.
+	behind = undefined;
+	const original = await recordOriginal();
+	if (await contains(original)) return false;
+	// Generated, untracked files are fine. The final fast-forward refuses to overwrite one, even if ignored.
 	if ((await git("status", "--porcelain", "--untracked-files=no")) !== "") {
 		behind = "there were unpublished edits in the working tree when the app started";
 		return false;
 	}
 	const before = await git("rev-parse", "HEAD");
 	try {
-		await git("merge", "--quiet", "--no-edit", "-m", "Take in what changed in the original app", ORIGINAL);
-	} catch {
-		await git("merge", "--abort").catch(() => undefined);
-		behind = "the same lines were changed here and there";
-		return false;
-	}
-	try {
-		const changed = (await git("diff-tree", "-r", "--name-only", "--no-renames", before, "HEAD")).split("\n").filter(Boolean);
-		await check(await git("rev-parse", "HEAD^{tree}"), changed, false, new Map());
+		const { tree, repaired } = await mergeOriginal(before, original);
+		const changed = (await git("diff-tree", "-r", "--name-only", "--no-renames", before, tree)).split("\n").filter(Boolean);
+		await check(tree, changed, false, new Map(), { allViews: repaired });
+		const commit = await git("commit-tree", tree, "-p", before, "-p", original, "-m", "Take in what changed in the original app");
+		await git("merge", "--quiet", "--ff-only", "--no-overwrite-ignore", "--no-autostash", commit);
 	} catch (error) {
-		await git("reset", "--quiet", "--hard", before);
-		behind = `the merged app did not pass the check: ${error instanceof Error ? error.message.slice(0, 600) : String(error)}`;
+		// This sentence is shown in Settings. A failed checkout must not put a git command there.
+		behind = error instanceof PublishError ? error.message.slice(0, 600) : "the app's files could not be updated safely";
+		if (!(error instanceof PublishError)) console.error(error);
 		return false;
 	}
 	return true;
+}
+
+/** Git supplies the clean parts. Only ordinary three-sided script conflicts are eligible for a finer merge. */
+async function mergeOriginal(before: string, original: string): Promise<{ tree: string; repaired: boolean }> {
+	let stages: string[];
+	try {
+		const output = await git("merge-tree", "--write-tree", "-z", "--no-messages", before, original);
+		return { tree: output.split("\0")[0], repaired: false };
+	} catch (error) {
+		const failure = error as { code?: number; stdout?: string };
+		if (failure.code !== 1 || !failure.stdout) throw error;
+		stages = failure.stdout.split("\0").filter(Boolean);
+	}
+	const partial = stages.shift();
+	if (!partial || !stages.length || stages.length % 3 !== 0) throw new PublishError("a file was added, removed or moved on both sides");
+	// Only load the parser and diff engine on a conflict, never on a normal start.
+	const { mergeScript } = await import("./merge-script.ts");
+	const blob = async (id: string) => {
+		const { stdout } = await run("git", ["cat-file", "blob", id], { cwd: APP, encoding: "buffer", maxBuffer: 2 * 1024 * 1024 });
+		return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(stdout);
+	};
+	mkdirSync(CHECKS, { recursive: true });
+	const index = join(CHECKS, `merge-${process.pid}-${++scratch}`);
+	const file = `${index}.js`;
+	try {
+		await gitWithIndex(index, "read-tree", partial);
+		for (let i = 0; i < stages.length; i += 3) {
+			const group = stages.slice(i, i + 3).map((line) => /^100644 ([0-9a-f]+) ([123])\t([^\t\n]+\.js)$/.exec(line));
+			const path = group[0]?.[3];
+			if (!path || !group.every((entry, n) => entry?.[3] === path && Number(entry[2]) === n + 1))
+				throw new PublishError("the same file was changed in two different ways");
+			const [base, mine, next] = await Promise.all(group.map((stage) => blob(stage![1])));
+			let script: string;
+			try {
+				script = mergeScript(path, base, mine, next);
+			} catch {
+				throw new PublishError(`incompatible edits to ${path}`);
+			}
+			writeFileSync(file, script);
+			const merged = await git("hash-object", "-w", "--no-filters", file);
+			await gitWithIndex(index, "update-index", "--cacheinfo", "100644", merged, path);
+		}
+		return { tree: await gitWithIndex(index, "write-tree"), repaired: true };
+	} finally {
+		rmSync(file, { force: true });
+		rmSync(index, { force: true });
+	}
 }
 
 /** Whether the app's history already holds this commit. */
@@ -883,7 +964,7 @@ export const revert = (commit: string): Promise<string> =>
 		const changed = (await git("diff-tree", "-r", "--name-only", "--no-renames", "HEAD", tree)).split("\n").filter(Boolean);
 		if ((await git("status", "--porcelain", "--", ...changed)) !== "")
 			throw new Error("The agent is changing files this would take back. Try again when it is done.");
-		const checked = await check(tree, changed, true, await added(tree), true);
+		const checked = await check(tree, changed, true, await added(tree), { keep: true });
 		try {
 			const next = await git("commit-tree", tree, "-p", "HEAD", "-m", `Take back "${subject}"`, "-m", `${BY}: ${caller()}`);
 			await git("update-ref", "HEAD", next);

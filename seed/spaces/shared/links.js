@@ -33,3 +33,13 @@ export async function keep(url, about = {}) {
   await data.add("shared/links", link);
   return link;
 }
+
+/** @param {string} url @param {string[]} spaces */
+export async function destination(url, spaces) {
+  const list = await data.get("shares/list");
+  const canonical = (/** @type {string} */ value) => value.replace("/#", "#");
+  const own = Array.isArray(list) && list.find((row) => typeof row?.url === "string" && canonical(row.url) === canonical(url) && spaces.includes(row.space));
+  if (own) return own.page ? { space: own.space, page: own.page, id: own.pageId, title: own.title ?? own.name } : own.space;
+  const link = await keep(url);
+  return { space: "shared", page: "link", id: link.id, title: link.name };
+}

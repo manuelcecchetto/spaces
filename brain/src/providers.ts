@@ -11,7 +11,9 @@ import { dirname, join } from "node:path";
 import type { AuthEvent, AuthInteraction, AuthPrompt, AuthType } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createJiti } from "jiti";
+import { LOCAL, onDevice } from "./on-device.ts";
 import { cwdOf } from "./claude-cwd.ts";
+import { cut, providerMessage } from "./chat.ts";
 import { expand, tilde } from "./hints.ts";
 import { type Account, HOME, readConfig, writeConfig } from "./home.ts";
 import type { Json } from "./rpc.ts";
@@ -54,6 +56,13 @@ export async function loadProviders(models: ModelRuntime): Promise<void> {
 		} catch (error) {
 			console.error(`could not load the provider of ${name}: ${error instanceof Error ? error.message : String(error)}`);
 		}
+	}
+	// Run the time-limited probe apart from jiti's cold, synchronous compilation of providers.
+	const apple = await onDevice();
+	if (apple) {
+		models.registerNativeProvider(apple);
+		// Ambient providers are configured asynchronously. Don't let a first settings snapshot miss this one.
+		await models.refresh({ providers: [LOCAL], allowNetwork: false });
 	}
 	// ChatGPT is pi's own provider; more accounts are copies of it under ids of their own, so pi keeps each one's login
 	// apart in its auth.json (one credential per provider id). Its stream takes the account from the login's token.
@@ -669,8 +678,9 @@ export async function tryKey(host: Pick<LoginHost, "models">, provider: string):
 	}
 	if (reply.stopReason !== "error" || !REFUSED.test(reply.errorMessage ?? "")) return;
 	await host.models.logout(provider).catch(() => undefined);
-	const said = (reply.errorMessage ?? "").split("\n")[0].slice(0, 200);
-	throw new Error(`The key was refused (${said}). Copy it again from the provider's site, whole, and add it again.`);
+	// The provider's own words, out of its JSON: Gemini's first line alone was fifteen lines of escaped JSON.
+	const said = providerMessage(reply.errorMessage ?? "").split("\n")[0];
+	throw new Error(`The key was refused (${cut(said, 200)}). Copy it again from the provider's site, whole, and add it again.`);
 }
 
 /**

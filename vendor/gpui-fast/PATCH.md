@@ -162,3 +162,11 @@ down and up are only sent together when the finger lifts, so before this nothing
 iOS: every press answered on release, the "website" feel (2026-12-04, UI polish). A pan past the slop clears it.
 
 Remove it when gpui-fast sends a touch's press when the finger lands.
+
+## Draw time and live nodes for a scratch window
+
+With test-support, `SPACES_FRAME_LOG` asks `Window::draw` (`src/window.rs`, `src/fast/stats.rs`) for a CSV
+line per frame: Unix µs at end, window, total draw µs, live nodes, build/prepaint/paint µs, views built. Time
+includes retained draws, not presenting to the display or writing the line. No reset of telemetry counters;
+do not enable the separate aggregate render log in the same run (it can reset them during a frame). Drop
+when upstream exposes a completed-frame callback with these timings and node count.

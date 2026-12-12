@@ -176,7 +176,7 @@ async function until<T>(what: string, check: () => T | undefined | false, ms = 1
 }
 const docs = () => mcp.servers().find((one) => one.name === "docs");
 const tool = (name: string) => [...installed.values()].flatMap((one) => one.tools ?? []).find((one) => one.name === name);
-const api = (said: string[]) => ({ output: (chunk: string) => void said.push(String(chunk)) });
+const api = (said: string[]) => ({ callId: "ordinary", output: (chunk: string) => void said.push(String(chunk)) });
 const context = { abortSignal: new AbortController().signal };
 const text = (result: Record<string, unknown>) => (result.output as { type: string; text?: string }[]).map((part) => part.text ?? "").join("\n");
 
@@ -257,6 +257,22 @@ test("tools/list_changed lists the server's tools again, and every notification 
 	assert.equal(docs()?.tools, 2);
 	const heard = current("mcp-notifications").value as { n: number; recent: { server: string; method: string }[] };
 	assert.deepEqual(heard.recent.map((one) => `${one.server} ${one.method}`), ["docs notifications/tools/list_changed"]);
+});
+
+test("a reassigned normalized MCP name does not inherit the original action binding", async () => {
+	const bump = async (label:string) => {
+		const before = tool("mcp__docs__a_b");
+		send(stream as ServerResponse, { jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+		await until(label, () => tool("mcp__docs__a_b") !== before);
+		return mcp.bindings().get("mcp__docs__a_b");
+	};
+	const base = tools[0];
+	tools = [{...base,name:"a-b"},{...base,name:"a_b"}];
+	const first = await bump("collision");
+	assert(first);
+	assert.equal(await bump("same raw target"), first);
+	tools.reverse();
+	assert.notEqual(await bump("reassigned name"), first);
 });
 
 test("mcp.signOut forgets the tokens", async () => {

@@ -9,12 +9,12 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
 import { Spinner } from "gpui-component";
-import { follow, providers } from "./lib/brain.js";
+import { follow, providers, settings } from "./lib/brain.js";
 import { emit } from "./lib/bus.js";
 import { picker, pickerState } from "./parts.js";
 import { depth, mono, radius, space, tone, type } from "./theme.js";
 import { button, icon, pill, pressed, rule, setting } from "./ui.js";
-import { providerMark } from "./marks.js";
+import { LOCAL_MODEL, LOCAL_PROVIDER, providerMark } from "./marks.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /**
@@ -46,10 +46,13 @@ const KNOWN = [
 const logo = (name, size) => svg(`assets/logos/${name}.svg`).w(size).h(size).flex_none();
 
 export default class Connect extends View {
-  /** @param {{ tiles?: boolean, steps?: boolean } | undefined} props @param {Context} cx */
+  /** @param {{ tiles?: boolean, steps?: boolean, welcome?: boolean } | undefined} props @param {Context} cx */
   init(props, cx) {
     /** Drawn as tiles with the providers' marks, for the introduction, rather than as rows. */
     this.tiles = props?.tiles === true;
+    this.welcome = props?.welcome === true;
+    this.usingLocal = false;
+    if (this.tiles) follow(cx, "settings", (value) => (this.usingLocal = value?.model === LOCAL_MODEL));
     /** Only the steps of the sign-in under way, for a view that draws its own rows (Settings › Models' accounts). */
     this.onlySteps = props?.steps === true;
     /** @type {Provider[]} */
@@ -67,16 +70,24 @@ export default class Connect extends View {
     this.copied = null;
     /** Which step the field was last made ready for. */
     this.asked = "";
+    /**
+     * Just before the field in the Tab order: a new step that asks for a key or a code puts the keyboard here, then one
+     * stop on, in the field, so a pasted key lands in it. Before, the field waited for a click and ⌘V after "Add a key"
+     * went nowhere (stranger's first run, 2026-12-11).
+     */
+    this.lead = cx.focus_handle();
+    /** The step whose field this view drew last: only a view that draws it takes the keyboard (several follow `login`). */
+    this.drawn = "";
     // More accounts of a provider are added and signed in to in Settings › Models, not here.
     follow(cx, "providers", (/** @type {Provider[] | null} */ list) => {
       this.list = (list ?? []).filter((one) => !one.account);
       this.underWay();
     });
-    follow(cx, "login", (login, cx) => (providers.openPage(login, cx), this.follow(login)));
+    follow(cx, "login", (login, cx) => (providers.openPage(login, cx), this.follow(login, cx)));
   }
 
-  /** @param {Login | null} login */
-  follow(login) {
+  /** @param {Login | null} login @param {Context} cx */
+  follow(login, cx) {
     this.login = login;
     if (login?.done) {
       // Connected: it is listed with the others, and nothing is left to show.
@@ -89,6 +100,13 @@ export default class Connect extends View {
       this.asked = asked;
       this.field.set_value("");
       this.field.set_masked(step?.type === "secret");
+      // Once the field is drawn under its provider.
+      if (asked !== "" && step?.type !== "select")
+        cx.timer.after(40, () => {
+          if (this.drawn !== asked) return;
+          this.lead.focus();
+          window.focus_next();
+        });
     }
   }
 
@@ -145,6 +163,7 @@ export default class Connect extends View {
             .child(cancel),
         );
     if (step.kind === "prompt") {
+      this.drawn = `${login.n}:${step.message}`;
       const typed = this.field.value().trim() !== "";
       return box
         .child(line(step.message ?? "", colors.fg))
@@ -152,6 +171,7 @@ export default class Connect extends View {
           h_flex()
             .w_full()
             .gap(space.sm)
+            .child(div().id(`login-${login.n}-lead`).absolute().size(0).track_focus(this.lead).tab_index(0))
             .child(
               Input.new(this.field)
                 .flex_1()
@@ -203,6 +223,20 @@ export default class Connect extends View {
     return waiting(step.message ?? "Working…");
   }
 
+  /** No account or key: the model being available is not consent to choose it. @param {Provider} provider @param {Context} cx */
+  localRow(provider, cx) {
+    const use = () => settings.set({ model: LOCAL_MODEL }).catch((error) => emit("action-error", { text: `Model not changed: ${error.message}` }));
+    const control = this.usingLocal
+      ? h_flex().gap(6).items_center().text_color(tone(cx).ok).child(icon("check", 14)).child("Selected")
+      : button({ id: "choose-local", label: "Use offline", onClick: use }, cx);
+    return setting({
+      leading: providerMark(provider, null, cx),
+      title: provider.name,
+      words: "Apple’s small model answers text questions for free, without a key. It can’t build spaces.",
+      control,
+    }, cx);
+  }
+
   /** The buttons that connect a provider, the way it allows. All are plain: the choices are equal. @param {Provider} provider @param {Context} cx */
   ways(provider, cx) {
     const busy = this.login !== null && this.login.error === null && !this.login.done;
@@ -251,8 +285,10 @@ export default class Connect extends View {
     const tiles = FEATURED.map(tile).filter((one) => one !== null);
     const rows = [];
     for (let at = 0; at < tiles.length; at += 2) rows.push(h_flex().w_full().gap(space.md).children(tiles.slice(at, at + 2)));
+    const local = this.list.find((one) => one.id === LOCAL_PROVIDER);
+    if (local) rows.push(v_flex().w_full().rounded(radius.box).bg(colors.panel).shadow(shadows.card).child(this.localRow(local, cx)));
     const known = KNOWN.filter((one) => this.list.some((other) => other.id === one.id));
-    const rest = this.list.filter((one) => !FEATURED.some((featured) => featured.id === one.id) && !KNOWN.some((other) => other.id === one.id));
+    const rest = this.list.filter((one) => one.id !== LOCAL_PROVIDER && !FEATURED.some((featured) => featured.id === one.id) && !KNOWN.some((other) => other.id === one.id));
     const chosen = this.list.find((one) => one.id === this.chosen);
     const choose = (/** @type {string} */ id) => {
       this.chosen = id;
@@ -337,7 +373,8 @@ export default class Connect extends View {
   render(cx) {
     if (this.onlySteps) return this.steps(this.login?.provider ?? "", cx) ?? div();
     if (this.tiles) return this.grid(cx);
-    const others = this.list.filter((one) => !one.connected);
+    const local = this.welcome && this.list.find((one) => one.id === LOCAL_PROVIDER);
+    const others = this.list.filter((one) => !one.connected && one.id !== LOCAL_PROVIDER);
     const featured = FEATURED.flatMap((one) => {
       const provider = others.find((other) => other.id === one.id);
       return provider === undefined ? [] : [{ ...one, provider }];
@@ -348,6 +385,7 @@ export default class Connect extends View {
       ...featured.map(({ title, words, provider }) =>
         setting({ leading: providerMark(provider, null, cx), title, words, control: this.ways(provider, cx), below: this.steps(provider.id, cx) }, cx),
       ),
+      ...(local ? [this.localRow(local, cx)] : []),
       setting(
         {
           // A tile like the providers' marks, so the rows line up.

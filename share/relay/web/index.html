@@ -4,10 +4,35 @@
 <meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
 <title>Spaces</title>
+<!-- Start the renderer and modules before even the first bytes of the sealed snapshot below. If a room is too
+     large to embed, the fallback requests after the marker still overlap the renderer. -->
+<link rel="modulepreload" href="/v/__V__/client.js">
+<link rel="modulepreload" href="/v/__V__/spaces_web.js">
+<link rel="modulepreload" href="/v/__V__/crypto.js">
+<link rel="modulepreload" href="/v/__V__/frame.js">
+<link rel="modulepreload" href="/v/__V__/preview.js">
+<link rel="modulepreload" href="/v/__V__/preview-worker.js">
+<script>
+  (() => {
+    const early = window.spacesEarly = {
+      // Queue the small interpreter alongside the scripts, before the large renderer fills the connection.
+      preview: fetch("/w/__V__preview.wasm", { priority: "high" }),
+      renderer: fetch("/w/__V__.wasm"),
+      icons: fetch("/v/__V__/icons.json"),
+      fonts: fetch("/w/__V__.fonts"),
+    };
+    for (const one of [early.preview, early.renderer, early.icons, early.fonts]) one.catch(() => {});
+  })();
+</script>
 <style>
   :root { --bg: #141414; --fg: #f2f2f2; --muted: #9a9a9a; --panel: rgba(30, 30, 30, .92); --edge: rgba(255, 255, 255, .1); --accent: #5b8cff; color-scheme: dark; }
   @media (prefers-color-scheme: light) { :root { --bg: #fff; --fg: #1a1a1a; --muted: #6b6b6b; --panel: rgba(255, 255, 255, .94); --edge: rgba(0, 0, 0, .1); color-scheme: light; } }
   html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; font: 13px/1.3 -apple-system, "Inter", system-ui, sans-serif; color: var(--fg); }
+  #preview { position: fixed; inset: 0; z-index: 5; overflow: hidden; background: var(--bg); line-height: 1.5; }
+  #preview div { box-sizing: border-box; border: 0 solid transparent; min-width: 0; overflow-wrap: anywhere; }
+  #preview .checked::after { content: ""; display: block; width: 4px; height: 8px; border: solid currentColor; border-width: 0 2px 2px 0; transform: translate(4px, 1px) rotate(45deg); }
+  #preview .plus::after { content: "+"; display: block; font-size: 19px; line-height: 14px; text-align: center; }
+  #preview > span { position: absolute; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); border: 1px solid var(--edge); border-radius: 999px; padding: 8px 12px; background: var(--panel); color: var(--muted); font-size: 12px; }
   /* The space takes the whole window; the bar floats over its corner, small until hovered or tapped. */
   /* A space that is a web page of its own: the page in a frame, the whole window above the bar's strip. */
   body.framed canvas { display: none; }
@@ -71,4 +96,16 @@
   .gone img { width: 96px; height: 96px; border-radius: 24px; }
 </style>
 <div id="ui"><div id="pins"></div><div id="cursors"></div><div id="bar"></div></div>
-<script type="module" src="/client.js"></script>
+<!--room-->
+<script>
+  (() => {
+    const early = window.spacesEarly;
+    const room = location.pathname.split("/")[2] ?? "";
+    const inline = window.spacesRoom;
+    const bytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    if (inline?.snapshot) Object.assign(early, { snapshot: Promise.resolve(new Response(bytes(inline.snapshot))), meta: Promise.resolve(new Response(JSON.stringify(inline.meta))) });
+    else if (/^[A-Za-z0-9_-]{16,64}$/.test(room)) Object.assign(early, { snapshot: fetch(`/r/${room}`), meta: fetch(`/r/${room}/meta`) });
+    for (const one of [early.snapshot, early.meta]) one?.catch(() => {});
+  })();
+</script>
+<script type="module" src="/v/__V__/client.js"></script>

@@ -55,7 +55,7 @@ async function open(name, port) {
     await send("Fetch.enable", { patterns: [{ urlPattern: "*share.usespaces.app/*.js*" }, { urlPattern: "*share.usespaces.app/s/*" }] });
     overrides.set(ws, async (params) => {
       const path = new URL(params.request.url).pathname;
-      const file = path.startsWith("/s/") ? "index.html" : path.slice(1);
+      const file = path.startsWith("/s/") ? "index.html" : path.split("/").pop(); // /v/<version>/client.js too
       try {
         const body = Buffer.from(readFileSync(join(process.env.OVERRIDE, file))).toString("base64");
         const type = file.endsWith(".html") ? "text/html" : "text/javascript";

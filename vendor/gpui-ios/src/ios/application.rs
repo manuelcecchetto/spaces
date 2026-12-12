@@ -159,7 +159,16 @@ impl IosApplicationState {
         }
         let urls = contexts
             .iter()
-            .filter_map(|context| context.URL().absoluteString().map(|url| url.to_string()))
+            .filter_map(|context| {
+                let url = context.URL();
+                // A file another app handed over (its share sheet, Files' "Open in") may be the other app's own,
+                // readable only while its security scope is open: opened here, for the app to copy it in, and left
+                // open (the process ends it). A copy in the app's Inbox needs none, and this is then a no-op.
+                if url.isFileURL() {
+                    let _ = unsafe { url.startAccessingSecurityScopedResource() };
+                }
+                url.absoluteString().map(|url| url.to_string())
+            })
             .collect();
         self.open_urls.with(|callback| callback(urls));
     }

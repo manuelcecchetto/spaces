@@ -167,7 +167,7 @@ fn brain(share: Value) -> HostModule {
                 }
                 "share.what" => serde_json::json!({
                     "space": share["space"], "within": share["within"], "name": share["name"],
-                    "page": share["page"], "id": share["id"], "title": share["title"],
+                    "page": share["page"], "id": share["id"], "title": share["title"], "previewed": share["previewed"],
                 }),
                 "share.drawn" => {
                     mark(params["what"].as_str().unwrap_or("drawn"));

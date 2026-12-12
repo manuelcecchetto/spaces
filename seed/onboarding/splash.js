@@ -50,12 +50,10 @@ const ground = (color) =>
     .shadow([{ blur: 140, spread: 30, color }]);
 
 /**
- * The splash. `onNext` goes on to the spaces; Enter and → do too (`onboarding.js`). `onJoin`, on a computer that can be
- * a window of another one's Spaces (a desktop), is the quiet way under it to do that instead.
+ * The splash. `onNext` goes on to the spaces; Enter and → do too (`onboarding.js`).
  * @param {Context} cx @param {(event: unknown, cx: Context) => void} onNext
- * @param {((event: unknown, cx: Context) => void) | null} [onJoin]
  */
-export function splash(cx, onNext, onJoin = null) {
+export function splash(cx, onNext) {
   const shades = tone(cx);
   const drawn = tween("splash-ring", 1, cx, { duration: DRAW, delay: 300 });
   const words = (/** @type {number} */ order) => ({ delay: WORDS + order * 140, rise: 12 });
@@ -93,7 +91,7 @@ export function splash(cx, onNext, onJoin = null) {
         .line_height(1.5)
         .text_color(shades.faint)
         .map(enter("splash-words", cx, words(2)))
-        .child("Describe what you need, and it becomes part of the app: a tracker, a dashboard, a diary. It starts empty, and it is yours."),
+        .child("Ask for a tracker, a dashboard or a diary. Work on your own, or add a space someone invites you to."),
     )
     .child(
       div()
@@ -118,26 +116,5 @@ export function splash(cx, onNext, onJoin = null) {
             .child("Show me")
             .child(icon("arrow-right", 16)),
         ),
-    )
-    .when(onJoin !== null, (el) =>
-      el.child(
-        div()
-          .pt(space.lg)
-          .map(enter("splash-join", cx, words(4)))
-          .child(
-            div()
-              .id("splash-join")
-              .px(space.md)
-              .py(space.xs)
-              .rounded_full()
-              .text_size(type.ui)
-              .text_color(shades.muted)
-              .cursor_pointer()
-              .hover((style) => style.text_color(shades.fg))
-              .active((style) => style.opacity(0.62))
-              .on_click((event, cx) => onJoin?.(event, cx))
-              .child("I have Spaces on another computer"),
-          ),
-      ),
     );
 }

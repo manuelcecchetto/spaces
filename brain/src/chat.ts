@@ -283,6 +283,19 @@ function addAssistant(
  * taken, and a refused key or an exhausted plan says where to go next.
  */
 export function plainError(text: string): string {
+	const message = providerMessage(text);
+	const all = text.toLowerCase();
+	if (/api[_ ]?key[_ ]?(not valid|invalid)|invalid[_ ]api[_ ]key|incorrect api key|unauthori[sz]ed|\b401\b|authentication/.test(all))
+		return `The provider refused the key or sign-in: ${message} Check it in Settings › Models.`;
+	if (/quota|rate limit|usage limit|\b429\b|insufficient|billing|credit/.test(all)) return `The provider says the plan or key has run out for now: ${message}`;
+	return message === text ? text : `The model request failed: ${message}`;
+}
+
+/**
+ * The words a provider's error says, out of the JSON it is wrapped in (Gemini nests JSON inside a JSON string), on
+ * one line and at most 300 characters; the text as it is when it holds no message.
+ */
+export function providerMessage(text: string): string {
 	/** The deepest `message` of a value, opening JSON kept inside strings as it goes. */
 	const deepest = (value: unknown, depth: number): string | undefined => {
 		if (depth > 6) return undefined;
@@ -304,14 +317,10 @@ export function plainError(text: string): string {
 		}
 		return own;
 	};
-	let message = deepest(text, 0) ?? text;
-	message = message.replace(/\s+/g, " ").trim();
-	if (message.length > 300) message = `${message.slice(0, 297)}…`;
-	const all = text.toLowerCase();
-	if (/api[_ ]?key[_ ]?(not valid|invalid)|invalid[_ ]api[_ ]key|incorrect api key|unauthori[sz]ed|\b401\b|authentication/.test(all))
-		return `The provider refused the key or sign-in: ${message} Check it in Settings › Models.`;
-	if (/quota|rate limit|usage limit|\b429\b|insufficient|billing|credit/.test(all)) return `The provider says the plan or key has run out for now: ${message}`;
-	return message === text ? text : `The model request failed: ${message}`;
+	const found = deepest(text, 0);
+	if (found === undefined) return text;
+	const message = found.replace(/\s+/g, " ").trim();
+	return message.length > 300 ? `${cut(message, 297)}…` : message;
 }
 
 const FAILURES: Record<string, string> = {
@@ -429,15 +438,30 @@ export function reduce(view: View, waiting: readonly (Said & { readonly at?: num
 		if (committed) spoken.set(turn, nth + 1);
 		return `${turn.id}.${nth}`;
 	};
+	// A display-only answer can arrive between two steps of an ordinary run.
+	// Never attach that run's generation, tools, usage or errors to the note.
+	let ordinaryIndex = -1;
+	const ordinary = (): Turn | undefined => turns[ordinaryIndex];
 	const open = (id: string, text: string, at: number, files: readonly Shown[] = [], by?: string): Turn => {
 		const turn: Turn = { id, text, files, at, steps: [], live: false, ...(by === undefined ? {} : { by }) };
 		turns.push(turn);
+		ordinaryIndex = turns.length - 1;
 		return turn;
 	};
 	for (const entry of entries) {
+		if (entry.kind === "app.borrowed") {
+			const data = entry.data as { input?: unknown; text?: unknown; at?: unknown } | undefined;
+			if (typeof data?.input === "string" && typeof data.text === "string") {
+				const id = `borrowed:${entry.id}`;
+				const at = typeof data.at === "number" ? data.at : 0;
+				turns.push({ id, text: data.input, at, endedAt: at, files: [], steps: [], live: false,
+					answer: { id: `${id}.0`, text: data.text } });
+			}
+			continue;
+		}
 		const message = entry.model?.[0];
 		const mine = said(entry);
-		const last = turns.at(-1);
+		const last = ordinary();
 		if (mine !== undefined && message?.role === "user") {
 			// A message that steered work is part of that work: the turn goes on, and so does its clock.
 			if (mine.steer === true && last !== undefined && last.answer === undefined && last.error === undefined)
@@ -449,14 +473,14 @@ export function reduce(view: View, waiting: readonly (Said & { readonly at?: num
 			// Conversations from before messages had an entry of their own.
 			open(String(entry.id), userText(message).replace(FROM_SPACE, ""), message.timestamp);
 		else if (AssistantEntry.is(entry) && message?.role === "assistant") {
-			const turn = turns.at(-1) ?? open(String(entry.id), "", message.timestamp);
+			const turn = ordinary() ?? open(String(entry.id), "", message.timestamp);
 			addAssistant(turn, naming(turn, true), message, results, busy, slots);
 			turn.endedAt = message.timestamp;
 			count(turn, message);
 			if (message.usage !== undefined && message.usage.totalTokens > 0) context = contextOf(message, windowOf);
 		} else if (CompactionEntry.is(entry)) {
 			// Where the context was compacted: a mark in the work of the turn it happened in.
-			const turn = turns.at(-1) ?? open(String(entry.id), "", (message as { timestamp?: number } | undefined)?.timestamp ?? 0);
+			const turn = ordinary() ?? open(String(entry.id), "", (message as { timestamp?: number } | undefined)?.timestamp ?? 0);
 			const at = (message as { timestamp?: number } | undefined)?.timestamp;
 			(turn.compacted ??= []).push({ id: `compaction:${entry.id}`, reason: String((entry.data as { reason?: string } | undefined)?.reason ?? "manual"), ...(at === undefined ? {} : { at }), step: turn.steps.length });
 			// The context is smaller from now on, but no reply has said by how much yet: until the next one does, it is
@@ -466,12 +490,12 @@ export function reduce(view: View, waiting: readonly (Said & { readonly at?: num
 			if (before !== null) context = { used: compactedSize(entries, entry), window: before.window, model: before.model };
 		} else if (ToolResultEntry.is(entry) && message !== undefined) {
 			// A turn that was stopped ends with a tool's result, not with words.
-			const turn = turns.at(-1);
+			const turn = ordinary();
 			if (turn !== undefined) turn.endedAt = message.timestamp;
 		}
 	}
 
-	const last = turns.at(-1);
+	const last = ordinary();
 	if (last !== undefined) {
 		const partial = live.generation?.message as AssistantMessage | undefined;
 		if (partial !== undefined) addAssistant(last, naming(last, false), partial, undefined, true);
@@ -497,7 +521,8 @@ export function reduce(view: View, waiting: readonly (Said & { readonly at?: num
 			open(next.ref.startsWith("ui:") ? `said:${next.ref}` : `queued:${next.ref}`, next.text, next.at ?? last?.at ?? 0, shown(next.files), next.by).queued = true;
 	for (const turn of turns) {
 		turn.steps = turn.steps.map((step) => (step.kind === "text" ? withPictures(step) : step));
-		if (turn.answer !== undefined) turn.answer = withPictures(turn.answer);
+		// An external answer cannot request reads of pictures on this computer.
+		if (turn.answer !== undefined && !turn.id.startsWith("borrowed:")) turn.answer = withPictures(turn.answer);
 	}
 	return { busy, turns, context, compacting, run: live.run ? runName(live.run) : null };
 }

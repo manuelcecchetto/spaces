@@ -67,7 +67,7 @@ test("Devices shows the current computer’s connection, without disabling the o
 	const labels: string[] = [];
 	const row = { gap: () => row, child: () => row, when: (show: boolean, add: (r: unknown) => unknown) => show ? add(row) : row };
 	const Devices = view("settings/phone", { View: class {}, computers: () => ({ showing: "a", list: [current, other] }),
-		phone: () => ({}), host: {}, h_flex: () => row, space: {}, setting: same, settingsGroup: (_: string, rows: unknown[]) => rows,
+		away: () => true, phone: () => ({}), host: {}, h_flex: () => row, space: {}, setting: same, settingsGroup: (_: string, rows: unknown[]) => rows,
 		button: ({ label }: { label: string }) => labels.push(label) });
 	const rows = () => new Devices().computers({});
 	assert.equal(rows()[0].words, "Reconnecting…");
@@ -76,6 +76,23 @@ test("Devices shows the current computer’s connection, without disabling the o
 	assert.match(rows()[0].words, /Shown in this window now/);
 	current.paired = false;
 	assert.match(rows()[0].words, /Pair it again/);
+});
+
+test("a personal desktop manages pairings without offering to replace the home", () => {
+	for (const personal of [true, undefined]) {
+		const labels: string[] = [];
+		const row = { gap: () => row, child: () => row, when: (show: boolean, add: (r: unknown) => unknown) => show ? add(row) : row };
+		const computers = () => ({ personal, showing: "here", list: [
+			{ id: "here", kind: "here" }, { id: "paired", kind: "there", paired: true, connected: false },
+		] });
+		const Devices = view("settings/phone", { View: class {}, computers, away: () => false, phone: () => null,
+			host: { spaces: computers }, h_flex: () => row, space: {}, setting: same, settingsGroup: (_: string, rows: unknown[]) => rows,
+			button: ({ label }: { label: string }) => labels.push(label) });
+		const rows = new Devices().computers({});
+		assert.equal(rows.length, personal ? 2 : 1, "old hosts must not offer to paste a link that replaces the desktop");
+		assert.ok(labels.includes("Forget"));
+		assert.ok(!labels.includes("Show"));
+	}
 });
 
 // Record text handed to the native builders, not screenshots or simulated socket traffic.

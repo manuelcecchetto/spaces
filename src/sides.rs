@@ -1,4 +1,4 @@
-//! The sides of a window: every Spaces it can show, and swaps between in place (`docs/seamless-switch.md`).
+//! A personal desktop stays on its own home. A device without a home can select a paired host.
 //!
 //! One is this computer's own ("here", on a desktop), with its brain a child of this program. Each of the others is a
 //! computer this device was paired with, reached over its sealed link, with a copy of that computer's app kept in a
@@ -43,6 +43,8 @@ pub struct Side {
     pub bus: Arc<Bus>,
     /// The published copy of this computer's own app, once its brain said where it is.
     live: Mutex<Option<PathBuf>>,
+    // Cold notification clicks wait for this side's window, not any other ready copy.
+    pending: Mutex<Option<Vec<(String, serde_json::Value)>>>,
 }
 
 impl Side {
@@ -54,9 +56,36 @@ impl Side {
         let bus = Arc::<Bus>::default();
         if !here {
             let events = bus.clone();
-            brain.on_link(Box::new(move |up| events.post("link".into(), serde_json::json!({"up":up}))));
+            brain.on_link(Box::new(move |up| {
+                events.post("link".into(), serde_json::json!({"up":up}));
+                // Settings on the personal desktop does not subscribe to the paired app's bus.
+                if let Some(own) = shown().filter(|side| side.here) {
+                    own.bus.post("computers".into(), serde_json::Value::Null);
+                }
+            }));
         }
-        Arc::new(Self { id, home, data, device, here, brain, bus, live: Mutex::new(None) })
+        Arc::new(Self { id, home, data, device, here, brain, bus, live: Mutex::new(None), pending: Mutex::new(Some(Vec::new())) })
+    }
+
+    #[cfg(target_vendor = "apple")]
+    pub fn navigate(&self, name: &str, value: serde_json::Value) {
+        let mut pending = self.pending.lock().unwrap();
+        if let Some(queue) = pending.as_mut() {
+            if queue.len() < 32 { queue.push((name.into(), value)); }
+        } else {
+            self.bus.post(name.into(), value);
+        }
+    }
+
+    pub fn listening(&self) {
+        if let Some(queue) = self.pending.lock().unwrap().take() {
+            for (name, value) in queue { self.bus.post(name, value); }
+        }
+    }
+
+    /// A legacy show request can still select a host on a thin client, never replace a personal home.
+    pub fn can_open(&self, destination: &Side) -> bool {
+        !self.here || destination.here
     }
 
     /// The copy of its app to load, when there is one: a paired side's is mirrored into its home.
@@ -171,23 +200,11 @@ fn known(home: &Path) -> Option<Pairing> {
     Pairing::read(&home.join("pairing.json")).or_else(|_| Pairing::read(&home.join("pairing.forgotten.json"))).ok()
 }
 
-/// Takes in a pairing link left in the home by the installer, once: it becomes the pairing the connection reads.
-fn take_pairing_link(home: &Path) {
-    let link = home.join("pairing.link");
-    let Ok(text) = std::fs::read_to_string(&link) else { return };
-    match Pairing::from_link(text.trim()) {
-        Some(pairing) => match pairing.write(&home.join("pairing.json")) {
-            Ok(()) => {
-                let _ = std::fs::remove_file(home.join("pairing.forgotten.json"));
-                let _ = std::fs::remove_file(&link);
-            }
-            Err(error) => eprintln!("could not keep the pairing: {error:#}"),
-        },
-        None => {
-            eprintln!("the pairing link given at install is not one");
-            let _ = std::fs::rename(&link, home.join("pairing.forgotten.json"));
-        }
-    }
+/// An installer link is not a credential. Match the destination after loading all the existing
+/// pairings, including ones numbered after the slot where the installer put its link.
+fn vacant(home: &Path) -> bool {
+    ["pairing.json", "pairing.forgotten.json", "data", "device-data", "live", "mirror", "uploads"]
+        .iter().all(|file| home.join(file).try_exists().is_ok_and(|exists| !exists))
 }
 
 fn id_of(home: &Path) -> String {
@@ -218,8 +235,8 @@ fn hold(home: &Path) -> bool {
 }
 
 /// Finds the sides at start: this computer's own on a desktop, and every paired home. Each home is held for this
-/// program (`home_lock.rs`); one another program holds is left out. Returns the side to open with: the one shown
-/// last, else, as before there were several, the paired computer when there is one.
+/// program (`home_lock.rs`); one another program holds is left out. A desktop with a personal home always
+/// opens there. A phone or a paired-only installation without a personal home retains its device selection.
 pub fn open() -> anyhow::Result<Arc<Side>> {
     let own = own_home();
     let mut sides = Vec::new();
@@ -228,20 +245,34 @@ pub fn open() -> anyhow::Result<Arc<Side>> {
         anyhow::ensure!(hold(&own), "Spaces is already open on {}", own.display());
         sides.push(Side::new(HERE.to_owned(), own.clone(), true));
     }
+    let mut last = std::fs::read_to_string(own.join(SHOWING)).ok().map(|id| id.trim().to_owned());
+    let mut installers = Vec::new();
+    let mut unavailable = false;
     for n in 1..=MOST {
         let home = paired_home(n);
-        take_pairing_link(&home);
         // A phone always has its first side, which says how to pair while it has no pairing.
         let first = n == 1 && !crate::DESKTOP;
         if !first && !has_pairing(&home) {
             continue;
         }
         if crate::DESKTOP && !hold(&home) {
+            unavailable = true;
             eprintln!("Spaces is already open on {}: that computer is left out here", home.display());
             continue;
         }
         // Upgrade the local store only for a pairing already kept here, never for a new occupant.
-        if let Some(pairing) = known(&home) { move_data(&home.join("data"), &data_home(&home, &pairing))?; }
+        if let Some(pairing) = known(&home)
+            && let Err(error) = move_data(&home.join("data"), &data_home(&home, &pairing))
+        {
+            // Never mount an empty replacement store. Reserve the existing slot for recovery.
+            unavailable = true;
+            eprintln!("could not upgrade a paired store; leaving the pairing untouched: {error}");
+            continue;
+        }
+        if home.join("pairing.link").is_file() {
+            installers.push(home.join("pairing.link"));
+            if known(&home).is_none() { continue; }
+        }
         crate::mirror::discard_stages(&home);
         sides.push(Side::new(id_of(&home), home, false));
     }
@@ -249,22 +280,65 @@ pub fn open() -> anyhow::Result<Arc<Side>> {
     if !crate::DESKTOP && sides.len() > 1 && !has_pairing(&sides[0].home) {
         sides.remove(0);
     }
-    let last = std::fs::read_to_string(own.join(SHOWING)).ok().map(|id| id.trim().to_owned());
-    let first_paired = sides.iter().find(|side| !side.here).cloned();
-    let chosen = last
-        .and_then(|id| sides.iter().find(|side| side.id == id).cloned())
-        // An older Spaces opened on the paired computer unless the window was switched back (`ASIDE`).
-        .or_else(|| first_paired.filter(|side| !side.home.join(ASIDE).is_file()))
-        .or_else(|| sides.first().cloned())
-        .ok_or_else(|| anyhow::anyhow!("no Spaces to show"))?;
+    // Older client deployments left an installer link or opened a numbered client home before.
+    let was_client = !installers.is_empty() || last.as_ref().is_some_and(|id| (1..=MOST).map(paired_home).any(|h| id_of(&h) == *id));
+    let client = !crate::DESKTOP || client_only(&own, was_client);
+    if !installers.is_empty() {
+        *SIDES.lock().unwrap() = sides;
+        for link in installers {
+            let Ok(text) = std::fs::read_to_string(&link) else { unavailable = true; continue };
+            let Some(pairing) = Pairing::from_link(text.trim()) else { unavailable = true; continue };
+            match keep(&pairing, link.parent().filter(|home| vacant(home))) {
+                Ok((side, _)) => {
+                    last = Some(side.id.clone());
+                    let _ = std::fs::remove_file(link);
+                }
+                Err(error) => {
+                    unavailable = true;
+                    eprintln!("could not keep installer pairing: {error}");
+                }
+            }
+        }
+        sides = all();
+    }
+    // No readable pairing: show pairing setup in a free slot, never a broken store or a new personal brain.
+    if client && (unavailable || crate::DESKTOP) && !sides.iter().any(|s| !s.here) {
+        let home = (1..=MOST).map(paired_home).find(|h| vacant(h) && !has_pairing(h) && (!crate::DESKTOP || hold(h)))
+            .ok_or_else(|| anyhow::anyhow!("No available client store"))?;
+        sides.push(Side::new(id_of(&home), home, false));
+    }
+    // A client-only desktop cannot fall back to a new personal home on disconnect or Forget.
+    if client { sides.retain(|side| !side.here); }
+    let chosen = initial(&sides, last.as_deref()).ok_or_else(|| anyhow::anyhow!("no Spaces to show"))?;
     *SIDES.lock().unwrap() = sides;
     Ok(chosen)
+}
+
+fn has_personal_home(home: &Path) -> bool {
+    home.join("app").is_dir() || home.join("brain.sqlite").is_file()
+}
+
+/// Pairing credentials alone are not a deployment choice. A real home always takes precedence.
+fn client_only(home: &Path, legacy: bool) -> bool {
+    if has_personal_home(home) { return false; }
+    match std::fs::read_to_string(home.join("desktop-role")) {
+        Ok(role) => role.trim() == "client",
+        Err(_) => legacy,
+    }
+}
+
+fn initial(sides: &[Arc<Side>], last: Option<&str>) -> Option<Arc<Side>> {
+    sides.iter().find(|s| s.here)
+        .or_else(|| sides.iter().find(|s| Some(s.id.as_str()) == last))
+        .or_else(|| sides.first()).cloned()
 }
 
 /// Says which side the window shows: what the kernel posts goes to its views, script errors to its brain, and the next
 /// start opens with it.
 pub fn show(side: &Arc<Side>) {
-    *SHOWN.lock().unwrap() = Some(side.clone());
+    if let Some(old) = SHOWN.lock().unwrap().replace(side.clone()) && !Arc::ptr_eq(&old, side) {
+        *old.pending.lock().unwrap() = Some(Vec::new());
+    }
     crate::bus::show(side.bus.clone());
     crate::log::route(Some(side.brain.clone()));
     let own = own_home();
@@ -285,18 +359,21 @@ pub fn show(side: &Arc<Side>) {
     });
 }
 
-/// Addresses are routes, not identities. Only a legacy saved pairing needs the address fallback.
+/// Addresses are routes, not identities. A legacy credential needs an exact match, not a shared address.
 fn same_computer(a: &Pairing, b: &Pairing) -> bool {
     match (&a.host, &b.host) {
         (Some(a), Some(b)) => a == b,
-        (Some(_), None) => a.id == b.id,
-        (None, _) => a.id == b.id || (a.port == b.port && a.hosts.iter().any(|host| b.hosts.contains(host))),
+        _ => a.id == b.id && a.key == b.key,
     }
 }
 
 /// Keeps a pairing: one of a computer already known replaces that side's, any other gets a side of its own (a phone's
 /// first side while it has no pairing, else the next free home). Returns the side, and whether it is new.
 pub fn add(pairing: &Pairing) -> anyhow::Result<(Arc<Side>, bool)> {
+    keep(pairing, None)
+}
+
+fn keep(pairing: &Pairing, installer: Option<&Path>) -> anyhow::Result<(Arc<Side>, bool)> {
     let sides = all();
     let paired: Vec<&Arc<Side>> = sides.iter().filter(|side| !side.here).collect();
     let found = paired.iter()
@@ -310,22 +387,28 @@ pub fn add(pairing: &Pairing) -> anyhow::Result<(Arc<Side>, bool)> {
     }
     let home = if let Some(side) = &found {
         side.home.clone()
+    } else if let Some(home) = installer {
+        home.to_owned()
     } else {
-        let home = (1..=MOST).map(paired_home).find(|home| !sides.iter().any(|side| side.home == *home))
+        let home = (1..=MOST).map(paired_home).find(|home| vacant(home) && !has_pairing(home) && !sides.iter().any(|side| side.home == *home))
             .ok_or_else(|| anyhow::anyhow!("too many paired computers"))?;
         anyhow::ensure!(!crate::DESKTOP || hold(&home), "Spaces is already open on {}", home.display());
         clear(&home)?;
         home
     };
-    // No old waiter, writer, or notification cursor may follow the replacement credential.
-    if let Some(old) = &found {
-        retire(old);
-        if !has_pairing(&home) { clear(&home)?; }
-        else if let Some(prior) = known(&home) { move_data(&data_home(&home, &prior), &data_home(&home, pairing))?; }
+    // Do not disable the running client if the new credential cannot be saved. A legacy data
+    // directory is moved only for the same credential, and restored if persistence fails.
+    let prior = known(&home);
+    let migration = prior.as_ref().map(|old| (data_home(&home, old), data_home(&home, pairing)))
+        .filter(|(from, to)| from != to && from.is_dir() && !to.exists());
+    if let Some((from, to)) = &migration { move_data(from, to)?; }
+    if let Err(error) = pairing.write(&home.join("pairing.json")) {
+        if let Some((from, to)) = &migration { move_data(to, from)?; }
+        return Err(error);
     }
-    pairing.write(&home.join("pairing.json"))?;
+    if let Some(old) = &found { retire(old); }
     let _ = std::fs::remove_file(home.join("pairing.forgotten.json"));
-    let _ = std::fs::remove_file(home.join("pairing.link"));
+    // Only the caller consumes its own installer link. This slot may contain a different pending one.
     let side = Side::new(id_of(&home), home, false);
     let mut list = SIDES.lock().unwrap();
     if let Some(slot) = list.iter_mut().find(|one| one.id == side.id) { *slot = side.clone(); }
@@ -347,6 +430,7 @@ fn clear(home: &Path) -> std::io::Result<()> {
 
 fn retire(side: &Side) {
     crate::mirror::retire(&side.brain);
+    crate::theme::retire(side);
     POLICIES.with_borrow_mut(|policies| policies.remove(&side.id));
 }
 
@@ -448,9 +532,60 @@ mod tests {
     }
 
     #[test]
+    fn a_personal_home_precedes_old_selections_but_a_paired_only_client_stays_a_client() {
+        let root = std::env::temp_dir().join(format!("spaces-first-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let here = Side::new(HERE.into(), root.join("own"), true);
+        let one = Side::new("one".into(), root.join("first"), false);
+        let two = Side::new("two".into(), root.join("second"), false);
+        let all = [here.clone(), one, two];
+        assert_eq!(initial(&all[..1], None).unwrap().id, HERE);
+        std::fs::create_dir(&all[1].home).unwrap();
+        std::fs::write(all[1].home.join(ASIDE), "").unwrap();
+        assert!(!client_only(&here.home, false));
+        assert_eq!(initial(&all, None).unwrap().id, HERE);
+        assert!(client_only(&here.home, true));
+        std::fs::create_dir(&here.home).unwrap();
+        std::fs::write(here.home.join("desktop-role"), "personal").unwrap();
+        assert!(!client_only(&here.home, true));
+        std::fs::write(here.home.join("desktop-role"), "client").unwrap();
+        assert!(client_only(&here.home, false));
+        assert_eq!(initial(&all[1..], Some(HERE)).unwrap().id, "one");
+        assert_eq!(initial(&all[1..], Some("two")).unwrap().id, "two");
+        assert!(!here.brain.awake());
+        assert!(!here.can_open(&all[1]));
+        assert!(all[1].can_open(&all[2]));
+        std::fs::create_dir_all(here.home.join("app")).unwrap();
+        assert!(!client_only(&here.home, true));
+        for last in [None, Some("one"), Some("two"), Some("removed")] {
+            assert_eq!(initial(&all, last).unwrap().id, HERE);
+        }
+        assert_eq!(initial(&all[1..], Some("two")).unwrap().id, "two");
+        assert_eq!(initial(&all[1..2], None).unwrap().id, "one");
+        for side in &all[1..] { retire(side); }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn a_cold_click_waits_for_its_own_listener_once() {
+        let here = Side::new(HERE.into(), PathBuf::new(), true);
+        let other = Side::new("other".into(), PathBuf::new(), true);
+        here.navigate("visit", serde_json::json!({"chat":7}));
+        other.listening();
+        assert_eq!(here.pending.lock().unwrap().as_ref().unwrap().len(), 1);
+        here.listening();
+        here.listening();
+        assert!(here.pending.lock().unwrap().is_none());
+    }
+
+    #[test]
     fn a_new_link_of_a_known_computer_is_told_from_another_computers() {
         let kept = pairing("a", &["10.0.0.2", "mac.local"], 47823);
-        assert!(same_computer(&kept, &pairing("b", &["mac.local"], 47823)), "an address in common");
+        assert!(!same_computer(&kept, &pairing("b", &["mac.local"], 47823)), "an address is not an identity");
+        let mut replacement = pairing("a", &["mac.local"], 47823);
+        replacement.key = "different".into();
+        assert!(!same_computer(&kept, &replacement));
         assert!(same_computer(&kept, &pairing("a", &["10.9.9.9"], 47823)), "the same device id");
         assert!(!same_computer(&kept, &pairing("b", &["10.0.0.3"], 47823)), "another computer");
         assert!(!same_computer(&kept, &pairing("b", &["10.0.0.2"], 47900)), "another Spaces on the same computer");

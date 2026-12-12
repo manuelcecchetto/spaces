@@ -216,6 +216,10 @@ fn save(asked: &str, bytes: &[u8]) -> Result<Value, String> {
     }
     let path = crate::local::download(asked, bytes).map_err(|error| format!("the file could not be saved: {error}"))?;
     SAVED.lock().unwrap().push(path.clone());
+    // A phone's Downloads is the app's folder in Files, which nobody looks in: what a page saves is offered in the
+    // share sheet at once (AirDrop, Mail, Save to Files), as "reveal" offers it (`local.rs`).
+    #[cfg(target_os = "ios")]
+    crate::local::reveal(path.clone());
     Ok(json!(path.to_string_lossy()))
 }
 

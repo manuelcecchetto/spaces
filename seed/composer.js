@@ -11,7 +11,7 @@ import { emit, on } from "./lib/bus.js";
 import { depth, dim, radius, space, tone, type } from "./theme.js";
 import { phone } from "host";
 import { attachments, icon, iconButton, menu, menuItem, menuLabel, photoMenu, pressed } from "./ui.js";
-import { providerLogo } from "./marks.js";
+import { LOCAL_MODEL, providerLogo } from "./marks.js";
 import { THINKING } from "./layout.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
@@ -48,6 +48,7 @@ const picks = new Map();
 export function takePicked(place) {
   const picked = picks.get(place) ?? {};
   picks.delete(place);
+  if (place === "home") emit("home-model", null);
   return picked;
 }
 
@@ -106,7 +107,7 @@ export default class Composer extends View {
       });
     });
 
-    this.draft = TextareaState.new({ placeholder: props?.hint ?? "Ask anything, or describe something to build", suggestions: true });
+    this.draft = TextareaState.new({ placeholder: props?.hint ?? "Ask anything", suggestions: true });
     this.draft.set_auto_grow(TOUCH ? 1 : 2, 12);
     this.draft.set_submit_on_enter(true);
     this.draft.on("submit", (event, cx) => {
@@ -189,6 +190,7 @@ export default class Composer extends View {
   set pending(picked) {
     if (Object.keys(picked).length === 0) picks.delete(this.place);
     else picks.set(this.place, picked);
+    if (this.place === "home") emit("home-model", picked.model ?? null);
   }
 
   /** Keeps what is attached with the words, for the copy of the app a publish loads. */
@@ -225,6 +227,10 @@ export default class Composer extends View {
     const message = this.draft.value().trim();
     const attached = this.files;
     if (message === "" && attached.length === 0) return;
+    if (attached.length && this.inForce() === LOCAL_MODEL) {
+      emit("action-error", { text: "On this Mac only reads text. Remove the files and paste the words, or pick another model." });
+      return;
+    }
     this.draft.set_value("");
     window.sessionStorage.removeItem(`draft:${this.place}`);
     this.files = [];
@@ -268,7 +274,7 @@ export default class Composer extends View {
         // one of them puts the keyboard in it.
         Textarea.new(this.draft)
           .w_full()
-          .pl(line ? BUTTON + 10 : 18)
+          .pl(line && this.inForce() !== LOCAL_MODEL ? BUTTON + 10 : 18)
           .pr(line ? BUTTON + 18 : 18)
           .pt(attached ? 82 : TOUCH ? 13 : 14)
           .pb(line ? 13 : BUTTON + (TOUCH ? 20 : 20))
@@ -308,7 +314,7 @@ export default class Composer extends View {
           .bottom(TOUCH ? 7 : 10)
           .gap(2)
           .items_center()
-          .child(this.plus(cx))
+          .when(this.inForce() !== LOCAL_MODEL, (el) => el.child(this.plus(cx)))
           .when(!line, (el) => el.child(this.chooser(cx))),
       )
       .child(
@@ -403,14 +409,14 @@ export default class Composer extends View {
           .when(this.choosing, (el) => el.bg(colors.raised))
           .hover((style) => style.bg(colors.raised))
           .active(pressed)
-          .when(gone && !this.choosing, (el) => el.tooltip(`${id} cannot be used now. Pick another model, or the next answer comes from the default.`))
+          .when(gone && !this.choosing, (el) => el.tooltip(id === LOCAL_MODEL ? "Check Apple Intelligence or pick another model." : `${id} cannot be used now. Pick another model, or the next answer comes from the default.`))
           .when(model?.provider !== undefined, (el) =>
             el.child(providerLogo({ id: model?.provider ?? "", name: model?.providerName ?? "" }, 14, cx)),
           )
           .when(gone, (el) => el.child(icon("triangle-alert", 13).text_color(colors.warn)))
           .child(model === undefined ? "No model" : shortName(model))
           // A phone's field has no room for the level of thinking beside the model; the menu says it.
-          .when(phone() === null, (el) => el.child(div().text_color(colors.faint).child(THINKING[this.thinkingInForce()] ?? this.thinkingInForce())))
+          .when(phone() === null && id !== LOCAL_MODEL, (el) => el.child(div().text_color(colors.faint).child(THINKING[this.thinkingInForce()] ?? this.thinkingInForce())))
           .child(icon("chevron-down", 13).text_color(colors.faint)),
       )
       .content(this.choices(cx));
@@ -463,6 +469,11 @@ export default class Composer extends View {
         choice(`model-${model.id}`, shortName(model), model.id === current, () => this.pick({ model: model.id })),
       );
     }
+    if (current === LOCAL_MODEL) return menu(cx, { id: "prompt-model", open: this.choosing, above: true })
+      .w(272)
+      .mb(space.sm)
+      .child(v_flex().id("prompt-models").w_full().max_h(220).overflow_y_scrollbar().children(models))
+      .child(div().px(space.sm).py(space.xs).text_size(type.small).text_color(colors.muted).child("Offline text answers only. Choose another model to build spaces."));
     // A phone has no room for two columns: the models, then the levels of thinking as a row of chips under them.
     if (TOUCH)
       return menu(cx, { id: "prompt-model", open: this.choosing, above: true })

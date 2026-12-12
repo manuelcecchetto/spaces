@@ -8,6 +8,10 @@
 //!
 //! A link that opens the app arrives before the app's scripts listen. Links are kept until the window's copy says it
 //! is ready (`host.ready("window")`), then posted in the order they came.
+//!
+//! A `file://` address is a file another app handed over: on a phone, "Spaces" in another app's share sheet or Files'
+//! "Open in" (the document types in `ios/Info.plist`). It is kept as a dropped file is (`files::hand_over`), so it
+//! lands in the prompt field in sight, to be sent or not by the person; nothing is sent for them.
 
 use std::sync::Mutex;
 
@@ -23,6 +27,8 @@ pub enum Opened {
     Pairing(crate::remote::Pairing),
     /// Any other link of the scheme, the app's to route.
     Link(String),
+    /// A file of this device another app handed over, to attach as a dropped one.
+    File(std::path::PathBuf),
     /// Not a link of Spaces, or too long, or holding control characters: dropped.
     Foreign,
 }
@@ -30,6 +36,9 @@ pub enum Opened {
 /// Sorts a link opened from outside.
 pub fn classify(link: &str) -> Opened {
     let link = link.trim();
+    if let Some(path) = file_path(link) {
+        return Opened::File(path);
+    }
     if let Some(pairing) = crate::remote::Pairing::from_link(link) {
         return Opened::Pairing(pairing);
     }
@@ -40,6 +49,14 @@ pub fn classify(link: &str) -> Opened {
         return Opened::Foreign;
     }
     Opened::Link(link.to_owned())
+}
+
+/// The path of a `file://` address (`file:///a/b%20c.pdf`, or with `localhost`), when it is one.
+fn file_path(link: &str) -> Option<std::path::PathBuf> {
+    let rest = link.get(..7).filter(|start| start.eq_ignore_ascii_case("file://")).map(|_| &link[7..])?;
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    let path = crate::remote::unescape(rest.split(['?', '#']).next().unwrap_or_default())?;
+    (path.starts_with('/') && !path.chars().any(char::is_control)).then(|| path.into())
 }
 
 struct Waiting {
@@ -74,7 +91,24 @@ pub fn ready() {
 }
 
 fn post(link: &str, from: &str) {
+    if let Some(path) = file_path(link) {
+        return attach(path);
+    }
     crate::bus::post("link".into(), json!({ "url": link, "from": from }));
+}
+
+/// Keeps a file handed over by another app on the Spaces in sight, as a dropped file: the field in sight shows it.
+fn attach(path: std::path::PathBuf) {
+    let Some(side) = crate::sides::shown() else {
+        return eprintln!("a file was handed over before any Spaces was shown");
+    };
+    std::thread::spawn(move || {
+        pollster::block_on(crate::files::hand_over(&side, std::slice::from_ref(&path)));
+        // A copy iOS made for the app (Documents/Inbox) is the app's own and was only for this: gone once sent.
+        if path.parent().and_then(|folder| folder.file_name()).is_some_and(|name| name == "Inbox") {
+            drop(std::fs::remove_file(&path));
+        }
+    });
 }
 
 /// Sorts what the system opened: a pairing goes to `pairing`, any other link of Spaces to the app.
@@ -82,6 +116,7 @@ pub fn opened(link: &str, from: &'static str, pairing: impl FnOnce(crate::remote
     match classify(link) {
         Opened::Pairing(found) => pairing(found),
         Opened::Link(link) => receive(link, from),
+        Opened::File(_) => receive(link.trim().to_owned(), from),
         Opened::Foreign => eprintln!("not a link of Spaces: {}", link.split(['#', '?']).next().unwrap_or_default()),
     }
 }
@@ -100,6 +135,15 @@ mod tests {
         assert_eq!(classify("spaces://pair#p=1"), Opened::Foreign);
         assert_eq!(classify("spaces://space/diet\u{0}x"), Opened::Foreign);
         assert_eq!(classify(&format!("spaces://clip?text={}", "a".repeat(LONGEST))), Opened::Foreign);
+    }
+
+    #[test]
+    fn a_file_another_app_handed_over_is_a_file_to_attach() {
+        assert_eq!(classify("file:///private/var/Documents/Inbox/Q3%20report.pdf"), Opened::File("/private/var/Documents/Inbox/Q3 report.pdf".into()));
+        assert_eq!(classify("FILE://localhost/tmp/a.png"), Opened::File("/tmp/a.png".into()));
+        assert_eq!(classify("file://relative/a.png"), Opened::Foreign);
+        assert_eq!(classify("file:///tmp/a%00b"), Opened::Foreign);
+        assert_eq!(classify("file:///tmp/%zz"), Opened::Foreign);
     }
 
     #[test]

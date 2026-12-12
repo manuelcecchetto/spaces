@@ -1,7 +1,7 @@
 // The phone's notification extension: opens a push sealed by the Mac (seed/brain/push.mjs) and shows its words.
 //
 // Apple and the push gateway see only "Spaces · Something new" and `s`: base64url of a 12-byte nonce, then the
-// AES-256-GCM sealed JSON { title, subtitle, body, space?, chat?, thread? } with its 16-byte tag. The key is the one
+// AES-256-GCM sealed JSON { device, title, subtitle, body, space?, chat?, thread? } with its 16-byte tag. The key is the one
 // the app made and keeps in the keychain group they share (src/push.rs: service app.usespaces.push, account seal-locked).
 // If anything is missing, the notification stays as Apple brought it.
 //
@@ -65,7 +65,7 @@ final class NotificationService: UNNotificationServiceExtension {
       if !text("thread").isEmpty { content.threadIdentifier = text("thread") }
       // What a press opens, as the app's own notifications carry it (src/notify.rs).
       let chat = (words["chat"] as? NSNumber)?.stringValue ?? ""
-      content.userInfo = ["space": text("space"), "chat": chat, "tag": "", "side": ""]
+      content.userInfo = ["space": text("space"), "chat": chat, "tag": "", "side": "push/" + text("device")]
     }
     handler(content)
   }

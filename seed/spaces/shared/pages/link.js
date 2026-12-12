@@ -10,7 +10,8 @@ import { WebView, WebViewState } from "gpui-component";
 import { data } from "../../../lib/brain.js";
 import { space, tone, type } from "../../../theme.js";
 import { button, dockFoot } from "../../../ui.js";
-import { PHONE_TOP } from "../../../lib/page.js";
+import { COVERS, PHONE_TOP } from "../../../lib/page.js";
+import { on } from "../../../lib/bus.js";
 import { phone } from "host";
 import { keep } from "../links.js";
 
@@ -30,6 +31,15 @@ export default class SharedLink extends View {
     this.looked = false;
     /** @type {any} */
     this.state = undefined;
+    /** On a phone, what the app draws over the page now (a tab's list, the notch), which it steps aside for. @type {Set<string>} */
+    this.covered = new Set();
+    if (phone() !== null)
+      for (const name of COVERS)
+        on(cx, name, (open, cx) => {
+          if (open === true) this.covered.add(name);
+          else this.covered.delete(name);
+          cx.notify();
+        });
     data.follow(cx, "shared/links", (value) => {
       this.looked = true;
       const found = Array.isArray(value) ? value.find((one) => one?.id === this.id) : undefined;
@@ -68,7 +78,9 @@ export default class SharedLink extends View {
     if (this.state === undefined) this.state = WebViewState(link.url);
     const state = this.state;
     // On a phone the native page stops under the menu button and above the bar of tabs, which it would cover, as a
-    // space's own page does (lib/page.js).
+    // space's own page does (lib/page.js). It is a native view over everything the app draws: while a tab's list or
+    // the notch is drawn over it, it is put out of its own bounds, where it hides and keeps its page.
+    const aside = this.covered.size > 0;
     return div()
       .absolute()
       .inset_0()
@@ -78,8 +90,8 @@ export default class SharedLink extends View {
           .absolute()
           .left_0()
           .right_0()
-          .top(phone() === null ? 0 : PHONE_TOP)
-          .bottom(phone() === null ? 0 : dockFoot().lift)
+          .when(aside, (el) => el.h_full().top(100_000))
+          .when(!aside, (el) => el.top(phone() === null ? 0 : PHONE_TOP).bottom(phone() === null ? 0 : dockFoot().lift))
           .child(
             WebView.new(state)
               .size_full()

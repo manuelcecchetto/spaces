@@ -31,3 +31,13 @@ page logged only what was typed while it was clicked. Remove when gpui-webview h
 the Mac's surface (`composition.rs`) has, so the crate did not build for Linux (2026-11-28, Spaces' Linux port). On
 Linux the window's zoom is already part of its scale factor, which `linux::match_scale_factor` hands WebKitGTK, so the
 Linux branch only passes the scale factor on. Remove it with the zoom patch of gpui-fast.
+
+## Windows: input after leaving a page
+
+Keep this patch together with gpui-fast's composition and page_input modules.
+WebView2 surfaces can survive an omitted element. Only accept pointer input
+when the final frame contains the surface's nonempty hitbox, including a
+cached replay. Parked views must not take focus. After vendor updates run
+`cargo build --release --locked` and `node tests/webview-input/run.cjs` on
+an interactive Windows desktop with brain dependencies installed. The two
+clicks behind the omitted and zero-sized views must reach the native space.

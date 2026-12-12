@@ -119,7 +119,11 @@ handle("brain.shown", () => {
 	return null;
 }, "What the window says once it is shown at start: the brain loads the rest of itself after it.");
 
-const closed = serve();
+// An explicit headless home keeps serving its private socket after the launching shell exits.
+const closed = process.env.SPACES_HEADLESS === "1" ? new Promise<void>((resolve) => {
+ process.once("SIGINT", () => resolve());
+ process.once("SIGTERM", () => resolve());
+}) : serve();
 // The window's `ready` is answered before the rest starts to load, which keeps this process busy for long stretches:
 // it was answered half a second later when it arrived in the middle of that. A client that never asks is not waited for.
 await Promise.race([firstAsked, new Promise((resolve) => setTimeout(resolve, 200))]);

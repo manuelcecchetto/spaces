@@ -86,8 +86,13 @@ conflicts is taken back, and the agent can merge it by hand when asked.
 
 **Every window is a Spaces of its own.** A phone, another computer or a PC paired with yours is a window served by
 your computer's brain: the state is shared, and what you press happens on the device you pressed it on. The iPhone
-connects directly over the local network or Tailscale, with no relay. A window can switch between several paired
-computers in place.
+connects directly over the local network or Tailscale, with no relay.
+
+**Collaboration (beta).** An invitation connects two independent homes. It does not pair devices or replace
+anyone’s home. Use a separate connection for each audience: ordinary members can read the entire common
+record, including drafts, history and future additions. Showing one space in your sidebar does not limit
+that access. Try non-sensitive material first. The host must be reachable, and revoking access cannot take
+back anything already read. See the [walkthrough](seed/guide/connections.md) and [limits](docs/architecture-status.md).
 
 **The agent is extensible from the app.** A file in `brain/` of your app can add methods, topics, tools, standing
 instructions, and hooks before and after tool calls, model replies and runs: an approval gate for `git push`, a
@@ -103,6 +108,10 @@ On first start an introduction shows what Spaces is, then asks you to connect a 
 Copilot, or an API key from any provider pi supports. Sign-ins are pi's own (`~/.pi/agent`), so if pi in your
 terminal is signed in, Spaces already is.
 
+On an Apple silicon Mac with macOS 26 or later and Apple Intelligence already available, choose **On this Mac**
+for offline text answers and chat titles without an account or API key. This small model cannot read files, use
+tools or build spaces. For those, choose a connected model instead.
+
 The iPhone app is a public beta: [join it in TestFlight](https://testflight.apple.com/join/6hcm8bTD), then pair it in
 Settings › Devices on your computer.
 
@@ -112,6 +121,7 @@ Building needs Rust and Node 24. The built app carries its own Node, so once ins
 
 ```sh
 npm --prefix brain install
+sh scripts/on-device.sh      # optional for a dev window: Apple silicon, macOS 26 SDK or newer
 cargo run                    # run from the repository, with its own home (Spaces-dev)
 scripts/install.sh           # macOS: build Spaces.app and put it in /Applications
 scripts/dmg.sh               # macOS: a disk image (signed and notarized with SPACES_SIGN_IDENTITY)
@@ -145,3 +155,7 @@ Spaces is under the [Apache License 2.0](LICENSE). The libraries under `vendor/`
 licences, each with a `PATCH.md` that says what was changed; [NOTICE](NOTICE) lists what else is not ours. A built
 app carries the licences of everything inside it in `THIRD-PARTY-LICENSES.txt` (`scripts/licenses.mjs`). The name
 and the ring icon are not part of the licence: [TRADEMARKS.md](TRADEMARKS.md).
+
+## Separate installations
+
+[Install the native client, headless brain, or both](docs/components.md).

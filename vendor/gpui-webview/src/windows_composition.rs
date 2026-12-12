@@ -52,7 +52,7 @@ const WHEEL_DELTA: f32 = 120.;
 
 /// Where a page is drawn in the window's composition, and what it needs to take the pointer.
 pub(super) struct NativeWebViewSurface {
-    surface: WindowCompositionSurface,
+    pub(super) surface: WindowCompositionSurface,
     /// The page's top left corner in window points, which pointer positions are taken from.
     origin: Rc<Cell<Point<Pixels>>>,
     scale_factor: Rc<Cell<f32>>,
@@ -65,6 +65,7 @@ impl NativeWebViewSurface {
     pub(super) fn new(window: &Window, cx: &gpui::App) -> Result<(Self, WryUnknown)> {
         let composition = window.enable_window_composition()?;
         let surface = composition.create_native_surface()?;
+        window.page_input_hitbox(surface.id(), None);
         let visual = (|| {
             let handle = surface.platform_surface()?.platform_handle()?;
             let visual = handle

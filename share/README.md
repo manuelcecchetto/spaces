@@ -6,6 +6,46 @@ That is `relay/` (the Worker and the visitor's page, [relay/README.md](relay/REA
 (the Mac's side) and `seed/share.js` (the dialog). Notifications for a phone that is away go through the one push
 gateway Spaces runs, `push/` at the repository's root ([push/README.md](../push/README.md)).
 
+## First open on Fast 4G
+
+**A new visitor could read the shared grocery list in 1.21 s instead of 8.64 s.** All five first visits showed
+both sections and the actual items in under 1.27 s. This is a read-only preview; editing still needs the full
+renderer. Its median first frame was 137 ms earlier, but the slowest first frame was 34 ms later. On repeat visits
+the median was 27 ms later. Five pairs on a busy machine do not establish a small speedup or a general guarantee.
+
+| Live share, time from tap (ms) | First median | First worst | Repeat median | Repeat worst |
+| --- | ---: | ---: | ---: | ---: |
+| [Before](bench/results/phone-before.json) · readable and full frame | 8,639 | 8,661 | 708 | 765 |
+| [After](bench/results/phone-after.json) · readable | **1,207** | **1,263** | 735 | 771 |
+| After · full frame | 8,502 | 8,695 | 735 | 771 |
+
+**How measured (2026-12-11).** [Local relay and benchmark](bench/README.md), HTTP/2 over TLS, Chrome
+158.0.8127.108 headless, 390×844 touch viewport at ×1, iPhone user agent, 165 ms latency, 8.1 Mbit/s down,
+CPU ×1. Same Groceries example, eight invented items, 11 scripts and 70,296-byte sealed snapshot. Five fresh
+profiles per build, each reopened in another browser process with its cache intact, no discarded trials. Final
+run order: candidate `78ac081`, then original `30d19ee`, both with the `8276e11` harness. Readable means a visible
+preview checked for headings and names after two animation frames or the full frame if earlier. The original
+`spacesTimes.drawn` marker still measures the full frame. In a separate check, pressing the first checkbox after
+handoff moved Oat milk into the basket locally in Watch mode; a wrong key showed no list or canvas. A single
+additional CPU ×4 check showed the preview at 1,254 ms and the full frame at 9,782 ms. These are not measurements
+on physical phones, in Safari, or against a production relay or a waking Durable Object.
+
+**What changed.** The page decrypts the snapshot, connects and fetches files while the renderer downloads. A
+small QuickJS worker runs the shared view once in isolation. The browser paints its text and boxes, not arbitrary
+HTML or a dump of the shared data. The renderer takes over without replaying the entrance animation. A quick
+cached start skips the worker. Packing the same three Inter files together (313,447 bytes Brotli) makes room for
+the second interpreter (199,016 bytes Brotli) and worker. The full renderer still costs 7,013,111 bytes Brotli;
+median total transfer went from 7,525 to 7,513 KiB cold and 73 to 72 KiB warm. Locally the HTML was `no-store`;
+the versioned WASM and font responses were Brotli, immutable for a year. No keys or unsealed values went to the
+relay.
+
+**Limits.** This preview is one reading of the snapshot plus changes received by then. It can be out of date until
+handoff. It approximates layout and omits images, most glyphs and custom drawing. Unsupported views, workers that
+fail or time out, and large or complicated shares may still need the full renderer to show meaningful content.
+Spaces with a web page of their own go straight to their sandboxed frame. The static export below is unchanged.
+
+## Static export
+
 What follows is the static export this started as. One command exports a space of the published app as a static,
 read-only web page. The page draws the space with
 the app's own renderer and script runtime compiled to WebAssembly, so it looks as the app draws it, with the data as

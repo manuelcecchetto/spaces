@@ -16,6 +16,7 @@ import { writeFileSync } from "node:fs";
 import type { Message } from "@earendil-works/pi-ai";
 import {
 	type ContextEdit,
+	AgentDoc,
 	type AgentChange,
 	type CompactionSettings,
 	type Conversation,
@@ -37,6 +38,7 @@ import { type Asked, type Choice, deliverAnswer } from "./calls.ts";
 import { forModel, pictureAt, type Upload, upload } from "./files.ts";
 import { CHATS_KEPT, type Config } from "./home.ts";
 import { REPLAY_LIMIT } from "./data.ts";
+import { LOCAL_MODEL } from "./on-device.ts";
 import { caller, type Json } from "./rpc.ts";
 import { Ledger, type Patch, type Viewed } from "./patches.ts";
 import { current, has, publish, seed } from "./topics.ts";
@@ -331,6 +333,13 @@ export class ChatStore {
 		return JSON.parse(JSON.stringify({ items: page.items, next: page.next ?? null })) as Json;
 	}
 
+	// A borrowed run has local-only observations. Its durable model reference is
+	// also its fence after restart or eviction from the recent runs list.
+	private async ordinary(id:number) {
+		if (this.metas.some(m => m.id === id)) return;
+		const agent = await this.harness.snapshot(AgentDoc,id as ConversationId,this.context);
+		if (agent?.model?.provider === 'spaces-borrowed') throw Error('Use agent.borrow for this run');
+	}
 	private async conversation(id: number): Promise<Conversation> {
 		const conversation = await this.harness.conversation(id as ConversationId, this.context);
 		if (conversation === undefined || !(this.metas.some((meta) => meta.id === id) || this.isRun(id))) throw new Error(`there is no chat ${id}`);
@@ -408,7 +417,8 @@ export class ChatStore {
 					this.touch(id);
 					// What the turn wrote goes into the index in one batch, now that it is whole.
 					this.recall?.catchUp();
-					const last = next.turns.at(-1);
+					// A display-only borrowed answer may have landed while this run was busy.
+					const last = next.turns.findLast(turn => !turn.id.startsWith("borrowed:"));
 					const stopped = this.stopping.delete(id);
 					// A run of `agent.run` ends where its caller waits for it, as before it could be followed.
 					if (!this.isRun(id)) runEnded(id, { answer: last?.answer?.text ?? null, error: last?.error ?? null, stopped });
@@ -587,11 +597,13 @@ export class ChatStore {
 			if (choice === "new") id = undefined;
 			else if (choice !== undefined) id = choice;
 		} else if (id !== undefined) space = this.metas.find((meta) => meta.id === id)?.space;
+		if (id !== undefined) await this.ordinary(id);
 		if (id !== undefined && pickedNow) this.keepPick(id, pick);
 		// Work from a space runs where the space works, with what it keeps to there.
-		let agent = await this.agent(space, id);
+		// Resolve once, with the pick: the default may be unavailable even when the picked model is usable.
+		const agent = await this.agent(space, id, id === undefined && pickedNow ? pick : undefined);
+		if (attached.length && modelName(agent) === LOCAL_MODEL) throw new Error("On this Mac only reads text. Paste the words or choose another model.");
 		if (id === undefined) {
-			if (pickedNow) agent = await this.agent(space, undefined, pick);
 			conversation = await this.harness.createConversation({ ownership: { kind: "ownerless" }, agent: asChange(agent) }, this.context);
 			id = conversation.id as number;
 			const title = (await titleFor({ chat: id, space: space ?? null, text: shown ?? text, files: attached.map((file) => file.name), fork: null }))?.slice(0, 80);
@@ -815,7 +827,9 @@ export class ChatStore {
 	chosenOf(id: number): Picked | undefined {
 		const meta = this.metas.find((meta) => meta.id === id);
 		if (meta === undefined) return undefined;
-		return { ...(meta.chosen === undefined ? {} : { model: meta.chosen }), ...(meta.thinking === undefined ? {} : { thinkingLevel: meta.thinking }) };
+		// A local transcript stays local when the default changes. Only a pick in this chat can move it off the Mac.
+		const model = meta.chosen ?? (meta.model === LOCAL_MODEL ? LOCAL_MODEL : undefined);
+		return { ...(model === undefined ? {} : { model }), ...(meta.thinking === undefined ? {} : { thinkingLevel: meta.thinking }) };
 	}
 
 	private keepPick(id: number, pick: Picked): void {
@@ -845,6 +859,7 @@ export class ChatStore {
 
 	/** Sets what the engine keeps for one conversation beside its agent: its compaction settings and turn limit. */
 	async tune(id: number, change: { compaction?: CompactionSettings | null; maxTurns?: number | null }): Promise<void> {
+		await this.ordinary(id);
 		await (await this.conversation(id)).configure(change, this.context);
 	}
 
@@ -923,6 +938,7 @@ export class ChatStore {
 
 	/** Starts a run on the conversation as it is, as after a failure: what it would have done next. Only while it is idle. */
 	async goOn(id: number): Promise<void> {
+		await this.ordinary(id);
 		if (this.watched.get(id)?.busy) throw new Error(`chat ${id} is working`);
 		await this.open(id);
 		await (await this.conversation(id)).submit({ type: "continue" }, this.context);
@@ -930,11 +946,13 @@ export class ChatStore {
 
 	/** Starts the conversation's context anew; `handoff` is what it carries over, as a message. While it works, at its next step. */
 	async reset(id: number, handoff?: string): Promise<void> {
+		await this.ordinary(id);
 		await (await this.conversation(id)).reset(handoff, this.context);
 	}
 
 	/** Compacts the conversation's context now, with `instructions` for the summary. */
 	async compact(id: number, instructions?: string): Promise<void> {
+		await this.ordinary(id);
 		await (await this.conversation(id)).compact(instructions, this.context);
 	}
 
@@ -951,6 +969,7 @@ export class ChatStore {
 	 * prompt cache after the first edited entry is lost.
 	 */
 	async note(id: number, kind: string, data: Json, edits?: Json): Promise<number> {
+		await this.ordinary(id);
 		if (!reservedFree(kind)) throw new Error(`"${kind}" is not a kind of note: name it <name>.<what>, not pi. or app.`);
 		const conversation = await this.conversation(id);
 		const checked = edits === undefined || edits === null ? undefined : await this.checkEdits(conversation, edits);
@@ -958,6 +977,36 @@ export class ChatStore {
 		const done = await submission.wait(this.context);
 		if (done.entry === undefined) throw new Error(`the note was not written to chat ${id}`);
 		return done.entry as number;
+	}
+
+	// Pin the actual personal conversation and its space. Never accept a background
+	// run, or redirect a late answer to whichever chat is now selected.
+	borrowTarget(id: number | null, input: string) {
+		const meta = this.metas.find(one => one.id === id);
+		const space = meta?.space;
+		const valid = () => {
+			if (id !== null && (!meta || !this.metas.includes(meta) || meta.archived !== undefined || meta.space !== space))
+				throw Error("Expected an active personal chat in its original space");
+		};
+		valid();
+		return { chat: id, space, valid, commit: async (text: string, fence: () => void) => {
+			const conversation = id === null
+				? await this.harness.createConversation({ ownership: { kind: "ownerless" } }, this.context)
+				: await this.conversation(id);
+			valid();
+			fence();
+			// Reserved kind: ordinary chat.note cannot impersonate a confirmed answer.
+			// No model messages, edits, tool results or run on this conversation.
+			const submission = await conversation.submit({ type: "write", entry: { kind: "app.borrowed", data: { input, text, at: Date.now() } } }, this.context);
+			const done = await submission.wait(this.context);
+			if (done.entry === undefined) throw Error("Borrowed answer was not recorded");
+			valid();
+			const chat = Number(conversation.id);
+			if (!meta) this.metas.push({ id: chat, title: "New chat", createdAt: Date.now(), updatedAt: Date.now() });
+			else meta.updatedAt = Date.now();
+			await this.save();
+			return { status: "done", chat, entry: Number(done.entry), text };
+		} };
 	}
 
 	/** Edits of a note, checked: each names an entry of this conversation, and a replacement is plain messages. */

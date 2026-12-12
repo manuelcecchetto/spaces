@@ -280,6 +280,9 @@ test("tool options reach the engine, and a tool runs its own run and calls a too
 	assert.ok(count.structuredOutputSchema);
 	assert.equal(typeof count.prepareArguments, "function");
 	assert.equal(agent.tools.find((tool) => tool.name === "tools_hold")?.replay, "safe");
+	const look = agent.tools.find((tool) => tool.name === "look");
+	assert.ok(look);
+	assert.notEqual(look.replay, "safe", "native stage clicks can write and cannot be replayed automatically");
 
 	answers.setResponses([call([fauxToolCall("tools_ask_child", {})]), fauxAssistantMessage("hi from the child"), fauxAssistantMessage("Done.")]);
 	const chat = await chats.send(undefined, "Ask the child.");

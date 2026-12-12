@@ -199,7 +199,7 @@ something; put only a rule that holds every time in `AGENTS.md`.
   to the system; `"window":"client"` on a `dev.input` plays it only there): a picture and a file link opened the
   client's copies, ⌘P put Spending.pdf in the client's Downloads and none in the host's, a folder link was refused
   with its sentence. Not tried: the file dialog and a web page's save (nothing can press a system dialog here), a
-  sign-in on a client, Windows, and a phone, which still cannot open a file (`open_with_system` does nothing on iOS).
+  sign-in on a client and Windows. (A phone opens files since 2026-11-28: QuickLook, `src/phone.rs`; see 2026-12-11 below.)
 - A desktop is paired with another computer's Spaces by its link (2026-11-22): `spaces://pair#…` reaches it through
   `on_open_urls` (Mac, `CFBundleURLTypes` in `bundle.sh`) or as the program's argument (Windows, the installer's
   `HKCU\Software\Classes\spaces`; `hand_over_link`), or from the clipboard (the Spaces menu, Settings › Devices
@@ -446,3 +446,69 @@ something; put only a rule that holds every time in `AGENTS.md`.
   in sight, and `shown_changed` puts the shown side's bar back (or takes it away when that side never asked for one,
   so its drawn bar shows). Checked: `cargo check` for the desktop and `aarch64-apple-ios`, `cargo test --bin spaces`;
   not yet tried on the device.
+- Shared link page over the tab lists (2026-12-11): on the iPhone a link opened in the Shared space stayed on top of
+  everything after pressing a tab (Spaces, Projects…): the tab's list is drawn over the sheet, and a native web page
+  stands over all the app draws. `lib/page.js` already steps aside for `drawer-shown`/`notch-shown` (`COVERS`);
+  `spaces/shared/pages/link.js` had its own WebView and did not. It now follows the same messages and moves its page
+  out of its bounds while one is open. Not yet tried on a device.
+- Any file link opens on the iPhone, readable (2026-12-11, branch `pulse-phone-open-any-file`). The brief assumed the
+  phone could not open a file; it already could since 2026-11-28 (`openHere` in `seed/lib/bus.js`: `files.read` over
+  the paired link, `host.save(…, "opened")`, `host.open`, which on iOS is `phone::preview`, QLPreviewController with
+  Share and Save to Files, or the share sheet for what QuickLook cannot show). Tried first, unchanged, in the iPhone 17
+  simulator against a scratch brain: a PDF, a PNG and a .docx linked in an answer each opened in QuickLook. What was
+  wrong: QuickLook on iOS shows a Markdown file as its source flush against the screen's edge, code and JSON the same
+  in a proportional font, and takes `.ts` for a video (it offered "Save Video" in the share sheet). Now `local::readable`
+  turns such a file into a page first (`<name>.html` among the opened copies): Markdown rendered with markdown-rs
+  (GFM, already in the build through gpui-base; raw HTML written out as text), JSON indented, other text escaped in a
+  monospaced `<pre>`, light or dark as the phone is. By extension (`TEXT`), or no extension; not over 4 MB, not when
+  it is not UTF-8 or holds a NUL: those go to QuickLook as they are. The desktop is unchanged (it hands the file to
+  its own app). `local::tests::markdown_is_shown_rendered_and_other_files_as_they_are` (fails with `readable` returning
+  the path); `cargo test --bin spaces` 67 passed. Pictures, before and after: `screens/phone-open-any-file/`.
+  `preview_show` and the preview column are not in the seed (the owner's own `preview.js`/`brain/preview.mjs`); in
+  the product an answer's file link already goes to `openFile`. Dev model: "synthetic files <path>…" answers with a
+  link to each file. Not tried on a device.
+
+- Files in and out on the iPhone (2026-12-11, branch `pulse-phone-files-and-share-sheet`). Before, `files.pick()` on a
+  phone opened only the photo library, so a space's "add a file" could never take a PDF; Export as PDF was not offered on
+  a phone (it had no Downloads); a web page's save landed in the app's Documents, where nobody looks; and Spaces was
+  not among the apps another app's share sheet offers. Now: `files.pick()` on a phone opens the system's menu at the
+  finger (`host.menu`, the same Photo library / Take a photo / Files as the field's "+", `SOURCES` in
+  `seed/lib/brain.js`) and falls back to the library on an app or iOS without that menu; `app.exportPdf` on a phone
+  keeps the PDF as an `opened` copy and opens the share sheet (`host.share`), and the row menu says "Share as PDF"
+  there; a page's `files.save` on a phone opens the share sheet as well (`pages_proxy.rs`). Getting files in:
+  `ios/Info.plist` declares `CFBundleDocumentTypes` (any `public.item`, rank Alternate), so Spaces shows in another app's
+  share sheet and Files' "Open in"; iOS opens the app with a `file://` URL, `src/links.rs` sorts it as `Opened::File`
+  and hands it over as a dropped file (`files::hand_over`), so it lands in the prompt field in sight, and nothing is
+  sent for the person; the Inbox copy iOS made is deleted once kept. `vendor/gpui-ios` opens the URL's security scope
+  first (PATCH.md), for a file opened in place. Tried in the iPhone 18 Pro simulator against a scratch Mac window
+  (`SPACES_REMOTE_PORT=47840`, a `filetest` space with two buttons): the menu came up from `files.pick()`, Share as
+  PDF of Reading showed the share sheet with "Reading · PDF Document · 263 KB" (with Spaces itself among the apps), and
+  `simctl openurl file://…/Documents/Inbox/Q3%20notes.txt` put "Q3 notes.txt" in home's field and in the Mac's
+  `uploads/` (`docs/notes/screens/phone-files/`). Control: an app built from main logged "not a link of Spaces" for
+  the same URL and kept nothing. `brain/test/seed-follow.test.ts` covers the pick and the export (both fail on
+  main's seed), `links::tests` the `file://` sorting. Traps: `space.export` needs a Mac window to draw the PDF, so a bare
+  scratch brain answers "no window answered" (start the scratch host as a window); `simctl openurl` takes only a file
+  inside the app's container; a space with no `extends View` draws nothing and logs nothing on the phone.
+  Not done here, and why: a real Share extension (an `.appex` like `ios/notify`, so "Spaces" appears for a web link or
+  text from Safari, and for a space chosen in the sheet) needs its own bundle id, App Store profile and an App Group or
+  keychain hand-off to the app, since an extension cannot hold the paired link itself; the document types cover files
+  (Mail attachments, Files, Photos as files) without any of that. A link from Safari is not taken yet. Not tried on a
+  device: the system's picker and share sheet need a real press, and Photos' share sheet lists Spaces only for files.
+
+2026-12-12 · Supersedes the November window-switch design. A desktop with an app or store is personal. A fresh
+one defaults to personal; `desktop-role` can request a dedicated client. Preserve older installer links and prior
+paired selections on client-only machines. Device credentials do not place spaces. Match installer links only
+after enumerating locked slots. An unrelated host does not inherit legacy data by reusing an address.
+Desktop pairing errors use the app bus: a direct root notification during its own update panicked. Failed a
+scratch credential write, confirmed the previous connection still worked and retried without losing a draft.
+A push tap may navigate only on its displayed, matching origin. Older pushes without an origin still display
+but do not navigate. Checks: scratch Mac with loopback-only pairings, Rust tests, iOS cargo check and Swift
+type check. No real notification delivery, camera or physical phone test.
+
+2026-12-12 · The phone could watch connections but could not even draw a portable view: the full dispatcher is host-only. Keep that dispatcher closed. Verified the narrow view method over real paired transport on a fresh iOS simulator and a loopback-only scratch Mac, not the socket shortcut. The mirrored renderer wrapped the same ticket and print brief as desktop. Touch, scroll, return after relaunch and revocation while the personal brain was stopped worked. The previous screen remained visible while disconnected. No physical sleep, push, camera pairing or offline execution proof.
+
+2026-12-12 · A development-signed optimized iPhone build received a sandbox token but registered for
+production. The APNs service follows the signed environment, not Rust's debug assertions. Pass the app's
+entitlements to `ios/push-environment.sh prepare` before signing and run `verify` afterwards, also on
+development builds (see `push/README.md`). Without the marker the phone skips registration. The Mac already
+replaces a cached handle when the environment changes. Local signing and routing tests are not push delivery.

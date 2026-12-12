@@ -12,10 +12,11 @@ import { RAIL } from "./layout.js";
 import { rowActions } from "./lib/rows.js";
 import Settings, { spaceSection } from "./settings.js";
 import { openShare } from "./share.js";
+import { reviewRelease } from "./explore.js";
 import { app, chats, commands } from "./lib/brain.js";
 import { away, emit, on } from "./lib/bus.js";
 import { phone } from "host";
-import { motion } from "./motion.js";
+import { arrived, motion } from "./motion.js";
 import { depth, frame, radius, space, tone, type } from "./theme.js";
 import { ROW, button, dialog, dialogActions, dialogButton, icon, menu, menuItem, pressed, rule } from "./ui.js";
 import { INDENT, MENU, same } from "./chrome.js";
@@ -215,6 +216,7 @@ export const RowMenus = (Base) =>
         this.menuFor = undefined;
         cx.notify();
       };
+      if (this.menuFor !== chat.id) arrived(`chat-${chat.id}-menu`, cx, { shown: false });
       return Popover.new(`chat-menu-${chat.id}`)
         .open(this.menuFor === chat.id)
         .on_open_change((open, cx) => {
@@ -234,8 +236,8 @@ export const RowMenus = (Base) =>
             .hover((style) => style.bg(colors.raised).text_color(colors.fg))
             .child(icon("ellipsis", 15)),
         )
-        .content(
-          menu(cx, { id: `chat-${chat.id}`, open: this.menuFor === chat.id })
+        .when(this.menuFor === chat.id, (el) => el.content(
+          menu(cx, { id: `chat-${chat.id}`, open: true })
             .w(168)
             .mt(space.xs)
             .child(
@@ -256,7 +258,7 @@ export const RowMenus = (Base) =>
                 cx,
               ),
             ),
-        );
+        ));
     }
 
     /**
@@ -316,8 +318,14 @@ export const RowMenus = (Base) =>
           : []),
         // A link anyone can open (share.js): made on this Mac, which keeps it live, so not offered from another device.
         ...(!away() ? [menuItem({ id: `space-share-${entry.id}`, glyph: "share-2", label: "Share…", onClick: then((cx) => this.share(entry, cx)) }, cx)] : []),
-        // The PDF is kept and opened on the device the person is at; a phone has no Downloads to put it in.
-        ...(phone() === null ? [menuItem({ id: `space-export-${entry.id}`, glyph: "file-down", label: "Export as PDF", onClick: then((cx) => this.exportPdf(cx, entry.id)) }, cx)] : []),
+        ...(!away() && entry.id !== "explore" && entry.id !== "shared"
+          ? [menuItem({ id: `publish-${entry.id}`, glyph: "globe", label: "Publish to Explore…", onClick: then((cx) => reviewRelease(entry, cx)) }, cx)]
+          : []),
+        // The PDF is kept and opened on the device the person is at; a phone has no Downloads, so it is offered in
+        // the system's share sheet there (`app.exportPdf`).
+        phone() === null
+          ? menuItem({ id: `space-export-${entry.id}`, glyph: "file-down", label: "Export as PDF", onClick: then((cx) => this.exportPdf(cx, entry.id)) }, cx)
+          : menuItem({ id: `space-export-${entry.id}`, glyph: "share", label: "Share as PDF", onClick: then((cx) => this.exportPdf(cx, entry.id)) }, cx),
       ];
     }
 

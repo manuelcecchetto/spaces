@@ -7,7 +7,7 @@ import { test } from "node:test";
 
 const stubs: Record<string, string> = {
 	brain: "export const call = (...args) => globalThis.testCall(...args)",
-	host: "export const phone = () => ({}), photos = () => globalThis.testPhotos()",
+	host: "export const phone = () => ({}), photos = (s) => globalThis.testPhotos(s), menu = (...a) => globalThis.testMenu(...a), share = (...a) => globalThis.testShare(...a), save = (...a) => globalThis.testSave(...a), open = () => {}",
 	"./bus.js": "export const on = () => ({ cancel() {} }), emit = () => {}, away = () => true, openFile = () => {}, windowHere = undefined",
 };
 const hooks = registerHooks({ resolve(specifier, context, next) {
@@ -160,4 +160,40 @@ test("the phone attachment menu distinguishes cancel from a lost reply and offer
 	calls[1].resolve([{ src: "uploads/kept.jpg" }]); await turn();
 	draw(); assert.equal(picks, 1); assert.deepEqual(picked, [{ src: "uploads/kept.jpg" }]);
 	assert.equal(presses.has("field-retry"), false);
+});
+
+
+test("files.pick on a phone asks where from, and Files reaches a document; closing the menu picks nothing", async () => {
+	const calls = requests();
+	const asked: string[] = [];
+	host.testPhotos = (source: string) => (asked.push(source), [{ name: "contract.pdf", data: "JVBERi0=" }]);
+	host.testMenu = async (_at: unknown, items: { id: string }[]) => (assert.deepEqual(items.map((i) => i.id), ["library", "camera", "files"]), "files");
+	const picked = seed.files.pick();
+	await turn();
+	assert.deepEqual(asked, ["files"]);
+	assert.equal(calls[0].method, "files.receive");
+	assert.equal(calls[0].args.files[0].name, "contract.pdf");
+	calls[0].resolve([{ src: "uploads/contract.pdf" }]);
+	assert.deepEqual(await picked, [{ src: "uploads/contract.pdf" }]);
+	host.testMenu = async () => null;
+	assert.deepEqual(await seed.files.pick(), []);
+	assert.deepEqual(asked, ["files"], "a closed menu opens no picker");
+	// A phone app without the system's menu keeps the old behaviour: the photo library.
+	host.testMenu = () => { throw new Error("the system's menu needs iOS 17.4"); };
+	host.testPhotos = (source: string) => (asked.push(source), []);
+	assert.deepEqual(await seed.files.pick(), []);
+	assert.deepEqual(asked, ["files", "library"]);
+});
+
+test("app.exportPdf on a phone offers the PDF in the share sheet instead of Downloads", async () => {
+	const calls = requests();
+	const saved: unknown[][] = [];
+	const shared: unknown[] = [];
+	host.testSave = async (...args: unknown[]) => (saved.push(args), "/phone/opened/1/Reading.pdf");
+	host.testShare = async (what: unknown) => (shared.push(what), { done: true, activity: null });
+	const made = seed.app.exportPdf({ space: "reading", title: "Reading" });
+	calls[0].resolve({ name: "Reading.pdf", data: "JVBERi0=", pages: 2, cut: false });
+	assert.deepEqual(await made, { path: "/phone/opened/1/Reading.pdf", pages: 2, cut: false });
+	assert.deepEqual(saved, [["Reading.pdf", "JVBERi0=", "opened"]], "a copy to share, not a file left in Downloads");
+	assert.deepEqual(shared, [{ files: ["/phone/opened/1/Reading.pdf"] }]);
 });

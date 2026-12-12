@@ -26,8 +26,9 @@ GET    /health                                       → { ok, apns }
 
 `seed/brain/push.mjs` follows the notifications. Those aimed at a phone that is registered and not connected go
 through the gateway, sealed. Its keys are `push/phones` (each phone's handle, sender key and sealing key) and
-Settings › Spaces › Keys `push_gateway`, to point at another gateway. A phone registers with
-`push.register { handle, send, key }` over its paired link.
+Settings › Spaces › Keys `push_gateway`, to point at another gateway. A paired phone normally registers with
+`push.register { token, sandbox, key }`. The Mac only reuses a handle for the same token **and** environment.
+It can also take a handle the phone obtained itself (`{ handle, send, key }`).
 
 ## Deploy (Spaces only)
 
@@ -48,13 +49,25 @@ Apple (`APNS_URL=http://127.0.0.1:8799` in `.dev.vars`), as on 2026-12-10.
 
 - `src/push.rs`: at each start the app asks Apple for its token (the callback is added to gpui-ios's app delegate at
   run time), makes a 32-byte sealing key once and keeps it in the keychain group `SZZ5WBV4PY.app.usespaces.shared`,
-  and calls `push.register { token, sandbox, key }` on its paired Mac, which registers the token here. A debug build
-  is signed for development, so its token is Apple's sandbox's.
-- `ios/notify/`: the Notification Service Extension (Objective-C, built with clang by `ios/notify/build.sh` into
+  and calls `push.register { token, sandbox, key }` on its paired Mac, which registers the token here.
+  A token belongs to the service specified by the app signature, independent of compiler optimization.
+- `ios/notify/`: the Notification Service Extension (Swift, built by `ios/notify/build.sh` into
   `PlugIns/SpacesNotify.appex`, bundle `app.usespaces.phone.notify`). It opens `s` with the key and shows the title,
   subtitle and body; a press opens `spaces://space/<id>`, which waits for the window when the press started the app.
 - Signing: the app's profile needs Push Notifications (`aps-environment`), the extension a profile of its own, and
-  both the shared keychain group.
+  both the shared keychain group. For an iPhone development build use the following two checks, with the **app's**
+  entitlements file. Run the first **before** signing the app, the second **after the last signature**:
+
+  ```sh
+  ios/push-environment.sh prepare "$APP" "$ENTITLEMENTS" development
+  # Sign the extension and the application as usual.
+  ios/push-environment.sh verify "$APP"
+  ```
+
+  `scripts/ipa.sh` does this for production. The first step stamps `SpacesPushEnvironment` in the signed
+  Info.plist. The second rejects a mismatch with the actual signature, including a stale value after re-signing.
+  The phone does not need to parse a profile at runtime. Missing or unknown values skip registration rather
+  than guessing. Run `ios/test-push-environment.sh` on macOS to check both routes without using Apple services.
 
 Tried 2026-12-11 on an iPhone 17 Pro with the app closed: a sealed push through push.usespaces.app showed its real
 words, and a tap opened its space.

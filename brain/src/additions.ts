@@ -29,7 +29,7 @@ import { ADDITIONS, HOME, LIVE } from "./home.ts";
 import { device, onlyHere } from "./device.ts";
 import { getSecret } from "./secrets.ts";
 import { as, invoke, isHandled, handle, type Json, unhandle } from "./rpc.ts";
-import { current, publish, seed, wait } from "./topics.ts";
+import { current, follow, publish, seed } from "./topics.ts";
 import { Wake } from "./calls.ts";
 
 /** The folder of the app that holds them. */
@@ -862,7 +862,8 @@ export function addition(
 			void (async () => {
 				let rev = 0;
 				while (!stopped) {
-					const next = await wait(topic, rev);
+					// Like a window, load stored topics before waiting: a bare wait creates a null first value.
+					const next = await follow(topic, rev);
 					if (stopped) return;
 					rev = next.rev;
 					try {
@@ -871,7 +872,9 @@ export function addition(
 						console.error(`${name}.mjs, following ${topic}: ${String(error)}`);
 					}
 				}
-			})();
+			})().catch((error) => {
+				if (!stopped) console.error(`${name}.mjs, following ${topic}: ${String(error)}`);
+			});
 		},
 		every(ms, work) {
 			if (!live) return;
@@ -1139,7 +1142,7 @@ export function startAdditions(
 						if (!failed) run.moves = 0;
 						for (const one of files) {
 							const said = await ask(one, "afterResponse", "after a reply", reply);
-							if (!failed || !isObject(said) || typeof said.model !== "string" || said.model === reply.model) continue;
+							if (message.provider === "spaces-borrowed" || !failed || !isObject(said) || typeof said.model !== "string" || said.model === reply.model) continue;
 							if (run.moves >= SWITCHES) {
 								console.error(`${one.report.file} asked to move chat ${at.chat} to ${said.model}, but it moved ${SWITCHES} times in a row without a good reply; it stays`);
 								return;

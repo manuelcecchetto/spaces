@@ -12,7 +12,8 @@ import { h_flex, v_flex } from "gpui-base";
 import Composer, { takePicked } from "./composer.js";
 import Connect from "./connect.js";
 import { chats, follow } from "./lib/brain.js";
-import { emit } from "./lib/bus.js";
+import { emit, on } from "./lib/bus.js";
+import { LOCAL_MODEL } from "./marks.js";
 import { enter } from "./motion.js";
 import { ring } from "./ring.js";
 import { radius, space, tone, type } from "./theme.js";
@@ -69,13 +70,25 @@ const IDEAS = [
 export default class Home extends View {
   /** @param {{} | undefined} _props @param {Context} cx */
   init(_props, cx) {
-    // A phone's field is narrow: the long hint would be cut off.
-    this.composer = cx.new(Composer, { place: "home", ...(phone() === null ? {} : { hint: "Ask anything, or describe a tool" }) });
+    this.composer = cx.new(Composer, { place: "home" });
     /** The model conversations run with: null while none is connected, undefined until the brain has said. @type {string | null | undefined} */
     this.model = undefined;
     // Views are made here, never while drawing: the welcome's is ready for when it is shown.
-    this.connect = cx.new(Connect, {});
+    this.connect = cx.new(Connect, { welcome: true });
+    this.picked = null;
+    on(cx, "home-model", (model) => (this.picked = model));
     follow(cx, "settings", (settings) => (this.model = settings?.model ?? null));
+  }
+
+  get offline() {
+    return (this.picked ?? this.model) === LOCAL_MODEL;
+  }
+
+  get words() {
+    if (!this.offline) return "Ask anything, or describe a tool and it becomes part of this app.";
+    return phone() === null
+      ? "Apple Intelligence answers offline. To build spaces, connect another model in Settings."
+      : "Apple Intelligence answers on your Mac. To build spaces, connect another model in Settings.";
   }
 
   /** Starts the conversation that builds an idea, and shows it. @param {string} prompt @param {Context} cx */
@@ -153,7 +166,7 @@ export default class Home extends View {
               .font_medium()
               .text_color(colors.fg)
               .map(enter("home-question", cx))
-              .child("What should we build?"),
+              .child(this.offline ? "What would you like to know?" : "What should we build?"),
           )
           .child(
             div()
@@ -163,10 +176,10 @@ export default class Home extends View {
               .text_color(colors.muted)
               .text_center()
               .map(enter("home-words", cx))
-              .child("Ask anything, or describe a tool and it becomes part of this app."),
+              .child(this.words),
           )
           .child(div().w_full().map(enter("home-prompt", cx)).child(this.composer))
-          .child(
+          .when(!this.offline, (el) => el.child(
             v_flex()
               .w_full()
               .pt(space.md)
@@ -185,7 +198,7 @@ export default class Home extends View {
                   cx,
                 ),
               ),
-          ),
+          )),
       );
   }
 
@@ -246,7 +259,7 @@ export default class Home extends View {
               .text_color(colors.fg)
               .text_center()
               .map(enter("home-question", cx))
-              .child("What should we build?"),
+              .child(this.offline ? "What would you like to know?" : "What should we build?"),
           )
           .when(!typing, (el) =>
             el
@@ -258,9 +271,9 @@ export default class Home extends View {
                   .text_color(colors.muted)
                   .text_center()
                   .map(enter("home-words", cx))
-                  .child("Ask anything, or describe a tool and it becomes part of this app."),
+                  .child(this.words),
               )
-              .child(
+              .when(!this.offline, (el) => el.child(
                 v_flex()
                   .w_full()
                   .gap(space.md)
@@ -278,7 +291,7 @@ export default class Home extends View {
                       cx,
                     ),
                   ),
-              ),
+              )),
           ),
       )
       // Above the home bar, as ChatGPT's and Gemini's field.

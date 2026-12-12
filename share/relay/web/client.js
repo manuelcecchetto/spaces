@@ -8,13 +8,21 @@
 //     list; "own": each visitor's own (which design is open), kept in this browser and never sent
 //   rules.mode: "watch" | "collect" | "review" | "coedit"
 // In Watch a change stays in this browser ("only you see this"): the link feels like an artifact, not a broken page.
-import init, { answer, push, put_file, run } from "/spaces_web.js";
-import { decryptBytes, decryptJson, encryptJson, keysOf, topicId } from "/crypto.js";
-import { showPage } from "/frame.js";
+import init, { answer, push, put_file, run } from "./spaces_web.js";
+import { decryptBytes, decryptJson, encryptJson, keysOf, topicId } from "./crypto.js";
+import { showPage } from "./frame.js";
+import { preview } from "./preview.js";
+
+/** A file of this build (fonts, icons): beside this script, under /v/<version>/, kept by the browser for a year. */
+const asset = (path) => new URL(path, import.meta.url).href;
 
 const times = (window.spacesTimes = {});
 const at = (name) => (times[name] = Math.round(performance.now()));
-window.spacesMark = at;
+let removePreview;
+window.spacesMark = (name) => {
+  if (name === "drawn") removePreview?.();
+  at(name);
+};
 
 const room = location.pathname.split("/")[2] ?? "";
 const secret = location.hash.slice(1);
@@ -34,9 +42,13 @@ const fresh = () => {
 let me = (() => {
   try {
     const kept = JSON.parse(localStorage.getItem("spaces-share-me") ?? "null");
-    if (kept && typeof kept.name === "string" && ANIMALS.includes(kept.animal)) return kept;
+    if (kept && typeof kept.name === "string" && ANIMALS.includes(kept.animal)) {
+      // Visitors from before ids were kept get one now, and keep it.
+      if (typeof kept.id !== "string") localStorage.setItem("spaces-share-me", JSON.stringify(Object.assign(kept, { id: crypto.randomUUID() })));
+      return kept;
+    }
   } catch {}
-  const made = fresh();
+  const made = { id: crypto.randomUUID(), ...fresh() };
   localStorage.setItem("spaces-share-me", JSON.stringify(made));
   return made;
 })();
@@ -45,6 +57,9 @@ const avatar = (animal) => `/people/${ANIMALS.includes(animal) ? animal : "otter
 // ---- State: the Mac's values, the changes not yet in them, who is here.
 let keys;
 let share;
+let mounted = false;
+let framed = false;
+let closed = false;
 let socket = null;
 let myId = null;
 let meta = { mode: "watch", owner: false, visitors: 0 };
@@ -102,10 +117,11 @@ const shown = (key) => {
   for (const one of local) if (one.key === key) value = apply(value, one.op);
   return value;
 };
+const dataKeys = () => new Set([...base.keys()].map(topic => topic.slice(5)).concat(local.map(o => o.key), pending.map(o => o.key)));
 /** Who follows a key besides the renderer: a framed web page of the space (frame.js). */
 const followers = new Map(); // key → [onValue]
 const redraw = (key) => {
-  push(`data/${key}`, JSON.stringify(shown(key)));
+  if (mounted && !framed) push(`data/${key}`, JSON.stringify(shown(key)));
   for (const onValue of followers.get(key) ?? []) onValue(clone(shown(key)));
 };
 
@@ -121,7 +137,9 @@ window.spacesCall = async (n, method, text) => {
   answer(n, JSON.stringify(result ?? null));
 };
 async function call(method, params) {
-  if (method === "remote.me") return { id: myId ?? "visitor", name: me.name, profile: { photo: avatar(me.animal), colour: me.colour } };
+  // The same id on every visit from this browser, so a game keeps a visitor's seat and turn across reloads (the
+  // relay's id is the connection's, new each time); `animal` lets a space draw the face from its own copy of the set.
+  if (method === "remote.me") return { id: `visitor-${me.id}`, name: me.name, profile: { photo: avatar(me.animal), animal: me.animal, colour: me.colour } };
   if (method === "share.people") return [...people.entries()].map(([id, one]) => ({ id, ...(one.profile ?? {}) }));
   if (method === "data.get") return clone(shown(String(params.key ?? "")));
   if (method === "data.add" || method === "data.edit" || method === "data.set") {
@@ -175,12 +193,14 @@ async function send(head, body, refNo) {
 
 // ---- The room's socket.
 function connect() {
+  if (closed) return;
   const url = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/r/${room}`;
   socket = new WebSocket(url);
   socket.onopen = async () => socket.send(JSON.stringify({ t: "hello", role: "visitor", profile: await encryptJson(keys.box, me) }));
   socket.onmessage = (event) => void receive(JSON.parse(event.data));
   socket.onclose = (event) => {
     socket = null;
+    if (closed) return;
     if (event.code === 4410) return gone("This link was taken back by its owner.");
     if (event.code === 4423) return gone("This link is paused by its owner.");
     status();
@@ -277,11 +297,11 @@ async function takeWrite(message) {
 const MODE_WORDS = { watch: ["Watching", "eye"], collect: ["Form", "inbox"], review: ["Review", "message-square"], coedit: ["Editing together", "users"] };
 let commenting = false;
 /** A Lucide icon from the relay's set, drawn in the text's colour (a CSS mask), never an emoji. */
-const ic = (name) => `<i class="ic" style="--ic:url(/icons/${name}.svg)"></i>`;
+const ic = (name) => `<i class="ic" style="--ic:url(${asset(`icons/${name}.svg`)})"></i>`;
 
 function status() {
   const bar = document.getElementById("bar");
-  if (!bar || !share) return;
+  if (!bar || !share || !mounted) return;
   bubble();
   const words = MODE_WORDS[meta.mode] ?? MODE_WORDS.watch;
   const here = [...people.entries()].filter(([id, one]) => id !== myId && one.profile && meta.mode !== "collect").slice(0, 5);
@@ -394,6 +414,10 @@ function toast(text, action) {
 }
 
 function gone(text) {
+  closed = true;
+  removePreview?.();
+  socket?.close();
+  document.getElementById("page")?.remove();
   document.querySelector("canvas")?.remove();
   document.body.classList.add("bare");
   ui.innerHTML = `<div class="gone"><img src="/people/sloth.png"><p>${esc(text)}</p></div>`;
@@ -499,7 +523,7 @@ document.addEventListener(
 );
 function pins() {
   const layer = document.getElementById("pins");
-  if (!layer) return;
+  if (!layer || !mounted) return;
   layer.innerHTML = (meta.mode === "review" ? comments.filter((one) => !one.resolved) : [])
     .map((one, i) => `<button class="pin" data-i="${i}" style="left:${one.x * innerWidth}px;top:${one.y}px;border-color:${one.who?.colour ?? "#888"}"><img src="${avatar(one.who?.animal)}"></button>`)
     .join("");
@@ -517,58 +541,58 @@ const ago = (when) => {
 };
 const esc = (text) => String(text ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
+/** The opened snapshot: gzipped JSON from a Mac that knows this relay unpacks it (shares.mjs), plain JSON before. */
+async function unpack(bytes) {
+  if (bytes[0] === 0x1f && bytes[1] === 0x8b) bytes = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
 // ---- Start: the renderer and the snapshot side by side, then the pictures, then draw.
 async function start() {
   if (!/^[A-Za-z0-9_-]{16,64}$/.test(room) || secret.length < 20) return gone("This link is not whole: ask for it again.");
-  keys = await keysOf(secret);
-  const wasm = fetch("/spaces_web_bg.wasm.gz").then((r) => new Response(r.body.pipeThrough(new DecompressionStream("gzip")), { headers: { "content-type": "application/wasm" } }));
-  const [, sealed, metaNow] = await Promise.all([
-    init({ module_or_path: wasm }).then(() => at("renderer")),
-    fetch(`/r/${room}`).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(r.status))),
-    fetch(`/r/${room}/meta`).then((r) => r.json()).catch(() => ({})),
-  ]).catch((status) => [null, null, { failed: status }]);
+  // What index.html started before this script arrived (the renderer, the snapshot, the room's state); fetched here
+  // only when the page is older than this script. The renderer comes brotli-compressed as application/wasm, so the
+  // browser compiles it while it downloads and keeps the compiled code for the next link.
+  const early = window.spacesEarly ?? {};
+  const icons = (early.icons ?? fetch(asset("icons.json"))).then((r) => r.json()).catch(() => []);
+  const version = new URL(import.meta.url).pathname.split("/")[2];
+  const rendererFile = early.renderer ?? fetch(`/w/${version}.wasm`);
+  rendererFile.catch(() => {});
+  const [sealed, metaNow] = await Promise.all([
+    (early.snapshot ?? fetch(`/r/${room}`)).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(r.status))),
+    (early.meta ?? fetch(`/r/${room}/meta`)).then((r) => r.json()).catch(() => ({})),
+  ]).catch((status) => [null, { failed: status }]);
   if (!sealed) return gone(metaNow?.failed === 410 ? "This link was taken back by its owner." : metaNow?.failed === 423 ? "This link is paused by its owner." : "This link could not be opened.");
   meta = { ...meta, ...metaNow };
   try {
-    share = await decryptJson(keys.box, sealed);
+    keys = await keysOf(secret);
+    share = await unpack(await decryptBytes(keys.box, sealed));
   } catch {
     return gone("This link's key does not open it: ask for the link again.");
   }
   at("share");
   document.title = share.title ?? share.name ?? share.space;
-  // The pictures (each encrypted on its own), the fonts and the icons the scripts name (the same for everyone).
-  await Promise.all([
-    ...Object.entries(share.binary ?? {}).filter(([path]) => !path.startsWith("/web/")).map(([path, n]) =>
-      fetch(`/r/${room}/file/${n}`).then((r) => r.arrayBuffer()).then((b) => decryptBytes(keys.box, b)).then((b) => put_file(path, b)).catch(() => {}),
-    ),
-    // Inter, which the renderer falls back to; a share's own fonts come with its pictures.
-    ...["Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf"].map((name) => fetch(`/fonts/${name}`).then((r) => r.arrayBuffer()).then((b) => put_file(`/fonts/${name}`, new Uint8Array(b)))),
-    fetch("/icons.json").then((r) => r.json()).then((have) => {
-      const set = new Set(have);
-      return Promise.all((share.icons ?? []).filter((name) => set.has(name)).map((name) => fetch(`/icons/${name}.svg`).then((r) => r.arrayBuffer()).then((b) => put_file(`/app/icons/${name}.svg`, new Uint8Array(b)))));
-    }),
-  ]);
-  at("files");
-  for (const [topic, value] of Object.entries(share.topics ?? {})) {
-    if (topic.startsWith("data/")) base.set(topic, value);
-    else push(topic, JSON.stringify(value));
-  }
+  // Subscribe now: the snapshot may be days old. While the renderer starts, updates change only the values
+  // the first frame will see; never call a wasm export before init has completed.
+  for (const [topic, value] of Object.entries(share.topics ?? {})) if (topic.startsWith("data/")) base.set(topic, value);
   try {
     local.push(...(JSON.parse(localStorage.getItem(LOCAL_KEY) ?? "[]") ?? []).filter((one) => typeof one?.key === "string"));
   } catch {}
-  for (const topic of new Set([...base.keys(), ...local.map((one) => `data/${one.key}`)])) redraw(topic.slice(5));
-  for (const [path, text] of Object.entries(share.files)) put_file(`/app/${path}`, new TextEncoder().encode(text));
-  share.files = {};
-  status();
   connect();
-  toldApp();
-  // A space whose screen is its own web page (Design): that page in a frame, its data calls answered here.
-  if (Array.isArray(share.web) && share.web.includes("index.html")) {
+  // A space that brings a web page draws itself. Cancel the speculative download and use only its own files.
+  framed = Array.isArray(share.web) && share.web.includes("index.html");
+  if (framed) {
+    for (const file of [rendererFile, early.preview, early.fonts]) void file?.then(r => r.body?.cancel()).catch(() => {});
     const web = {};
     await Promise.all(share.web.map((rel) => {
       const n = share.binary?.[`/web/${rel}`];
       return n === undefined ? null : fetch(`/r/${room}/file/${n}`).then((r) => r.arrayBuffer()).then((b) => decryptBytes(keys.box, b)).then((b) => (web[rel] = new Uint8Array(b))).catch(() => {});
     }));
+    if (closed) return;
+    mounted = true;
+    status();
+    pins();
+    toldApp();
     showPage(share.space, web, {
       call: (method, params) => call(method, params),
       follow: (key, onValue) => followers.set(key, [...(followers.get(key) ?? []), onValue]),
@@ -576,7 +600,60 @@ async function start() {
     at("drawn");
     return;
   }
-  run(JSON.stringify({ space: share.space, within: share.within, name: share.name, page: share.page, id: share.id, title: share.title }));
+  const renderer = init({ module_or_path: rendererFile }).then(() => {
+    at("renderer");
+    // Don't flash a late preview during a fast, cached start. If already visible, keep it until the canvas draws.
+    if (times.preview === undefined) removePreview?.();
+  });
+  // Give the cached renderer a head start. Sample the current values (including this visitor's local changes
+  // and any updates in the welcome) when the small interpreter is ready, not when the share was created.
+  setTimeout(() => {
+    if (closed || times.renderer !== undefined) return;
+    removePreview = preview(() => {
+      const topics = { ...share.topics };
+      for (const key of dataKeys()) topics[`data/${key}`] = shown(key);
+      return { space: share.space, page: share.page, id: share.id, files: share.files, topics };
+    }, early.preview ?? fetch(`/w/${version}preview.wasm`), () => at("preview"));
+  }, 300);
+  // Fetch and decrypt while the renderer streams. Only installing the bytes into its memory needs it.
+  const install = async (path, bytes) => {
+    await renderer;
+    if (!closed) put_file(path, bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+  };
+  await Promise.all([
+    renderer,
+    ...Object.entries(share.binary ?? {}).filter(([path]) => !path.startsWith("/web/")).map(async ([path, n]) => {
+      const bytes = await fetch(`/r/${room}/file/${n}`).then(r => r.arrayBuffer()).then(b => decryptBytes(keys.box, b)).catch(() => null);
+      if (bytes) await install(path, bytes);
+    }),
+    (early.fonts ?? fetch(`/w/${version}.fonts`)).then(async (response) => {
+      const pack = new DataView(await response.arrayBuffer());
+      let offset = 0;
+      for (const weight of ["Regular", "Medium", "SemiBold"]) {
+        const length = pack.getUint32(offset, true);
+        await install(`/fonts/Inter-${weight}.ttf`, new Uint8Array(pack.buffer, offset + 4, length));
+        offset += 4 + length;
+      }
+    }),
+    icons.then((have) => {
+      const set = new Set(have);
+      return Promise.all((share.icons ?? []).filter(name => set.has(name)).map(async name => {
+        const path = `icons/${name}.svg`;
+        await install(`/app/${path}`, await (await fetch(asset(path))).arrayBuffer());
+      }));
+    }),
+  ]);
+  if (closed) return;
+  at("files");
+  mounted = true;
+  for (const [topic, value] of Object.entries(share.topics ?? {})) if (!topic.startsWith("data/")) push(topic, JSON.stringify(value));
+  for (const key of dataKeys()) redraw(key);
+  for (const [path, text] of Object.entries(share.files)) put_file(`/app/${path}`, new TextEncoder().encode(text));
+  share.files = {};
+  status();
+  pins();
+  toldApp();
+  run(JSON.stringify({ space: share.space, within: share.within, name: share.name, page: share.page, id: share.id, title: share.title, previewed: times.preview !== undefined }));
 }
 
-void start();
+void start().catch(() => { if (!closed) gone("This link could not be opened."); });

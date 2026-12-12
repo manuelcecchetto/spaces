@@ -51,7 +51,7 @@ pub fn follow(cx: &mut App) {
                 // file in QuickLook, and "reveal" offers the share sheet, where Save to Files is (`phone.rs`).
                 #[cfg(target_os = "ios")]
                 Ask::Open(path) => {
-                    if let Err(error) = crate::phone::preview(path) {
+                    if let Err(error) = crate::phone::preview(readable(path)) {
                         tracing::warn!("could not show the file: {error}");
                     }
                 }
@@ -150,6 +150,90 @@ pub fn keep(name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
+/// Source and plain text a phone shows as a page of its own (`readable`), by extension: QuickLook on iOS takes `.ts` for
+/// a video and offers to share it, and shows the rest flush against the screen's edge in a proportional font.
+const TEXT: [&str; 52] = [
+    "txt", "log", "json", "jsonc", "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "rs", "py", "rb", "go", "java", "kt", "swift", "c",
+    "h", "cc", "cpp", "hpp", "m", "cs", "php", "lua", "sql", "sh", "zsh", "bash", "fish", "toml", "yaml", "yml", "ini", "conf", "cfg", "env",
+    "css", "scss", "less", "vue", "svelte", "gradle", "proto", "graphql", "diff", "patch", "dockerfile", "lock",
+];
+
+/// The most of a text file turned into a page; a larger one is shown as QuickLook shows it.
+const PAGE_LIMIT: u64 = 4 * 1024 * 1024;
+
+/// How a phone shows a file that QuickLook shows badly: Markdown rendered, text as text. None for the rest.
+#[derive(Debug, PartialEq)]
+enum Shown {
+    Markdown,
+    Text,
+}
+
+fn shown_as(path: &Path) -> Option<Shown> {
+    let extension = path.extension().and_then(|extension| extension.to_str()).map(str::to_ascii_lowercase);
+    match extension.as_deref() {
+        Some("md" | "markdown" | "mdx") => Some(Shown::Markdown),
+        Some(extension) if TEXT.contains(&extension) => Some(Shown::Text),
+        // A file with no extension (a Makefile, a README, a LICENSE) is text when it reads as text.
+        None => Some(Shown::Text),
+        Some(_) => None,
+    }
+}
+
+/// What a phone shows for a file: QuickLook on iOS shows a Markdown file as its source, code with no margins in a
+/// proportional font, and some code not at all (`.ts` is a video to it). So such a file is first turned into a page
+/// (kept beside the other copies, under its own name with `.html`), and that is what is shown: Markdown rendered,
+/// JSON indented, other text as it is in a monospaced font. Any other file, one that cannot be read as UTF-8 text or
+/// is larger than `PAGE_LIMIT`, is shown as it is. Raw HTML in a note is written out as text (markdown-rs's safe
+/// defaults) and text is escaped, so a document cannot run anything in the preview.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn readable(path: PathBuf) -> PathBuf {
+    let Some(kind) = shown_as(&path) else { return path };
+    if !path.metadata().is_ok_and(|file| file.is_file() && file.len() <= PAGE_LIMIT) {
+        return path;
+    }
+    let Ok(source) = std::fs::read_to_string(&path) else { return path };
+    if source.contains('\0') {
+        return path;
+    }
+    let body = match kind {
+        Shown::Markdown => {
+            let options = markdown::Options { parse: markdown::ParseOptions::gfm(), compile: markdown::CompileOptions::gfm() };
+            let Ok(body) = markdown::to_html_with_options(&source, &options) else { return path };
+            body
+        }
+        Shown::Text => {
+            let json = path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
+            let text = json.then(|| serde_json::from_str::<serde_json::Value>(&source).ok().and_then(|value| serde_json::to_string_pretty(&value).ok())).flatten().unwrap_or(source);
+            format!("<pre class=\"text\">{}</pre>", escape(&text))
+        }
+    };
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+    let stem = if kind == Shown::Markdown { path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_else(|| name.clone()) } else { name };
+    keep(&format!("{stem}.html"), page(&stem, &body).as_bytes()).unwrap_or(path)
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// A file turned into a page that reads well on a phone, light or dark as the phone is.
+fn page(title: &str, body: &str) -> String {
+    let title = escape(title);
+    format!(
+        r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>{title}</title><style>
+body {{ font: -apple-system-body; font-family: -apple-system, system-ui, sans-serif; line-height: 1.55; margin: 0; padding: 20px 20px 48px; word-wrap: break-word; }}
+h1, h2, h3 {{ line-height: 1.25; margin: 1.2em 0 .5em; }} h1:first-child, h2:first-child {{ margin-top: .2em; }}
+pre, code {{ font-family: ui-monospace, Menlo, monospace; font-size: .88em; }}
+code {{ background: rgba(127,127,127,.15); border-radius: 4px; padding: .1em .3em; }}
+pre {{ background: rgba(127,127,127,.12); border-radius: 8px; padding: 12px; overflow-x: auto; }} pre code {{ background: none; padding: 0; }}
+table {{ border-collapse: collapse; display: block; overflow-x: auto; }} th, td {{ border: 1px solid rgba(127,127,127,.35); padding: 6px 10px; text-align: left; }}
+blockquote {{ margin: 0; padding-left: 14px; border-left: 3px solid rgba(127,127,127,.4); opacity: .85; }}
+pre.text {{ background: none; padding: 0; white-space: pre-wrap; font-size: 13px; line-height: 1.5; }}
+img {{ max-width: 100%; }} a {{ color: #0a84ff; }} hr {{ border: none; border-top: 1px solid rgba(127,127,127,.3); }}
+</style></head><body>{body}</body></html>"#
+    )
+}
+
 /// What a double-click would run rather than show, by its extension, as the brain's `RUNS` (`brain/src/open.ts`).
 const RUNS: [&str; 26] = [
     "app", "command", "tool", "terminal", "pkg", "mpkg", "workflow", "scpt", "applescript", "action", "dmg", "jar", "fileloc", "webloc",
@@ -229,6 +313,39 @@ mod tests {
         assert_eq!(free(&folder, "a.pdf"), folder.join("a 3.pdf"));
         assert_eq!(free(&folder, "notes"), folder.join("notes"));
         assert_eq!(std::fs::read(folder.join("a.pdf")).unwrap(), b"1");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn markdown_is_shown_rendered_and_other_files_as_they_are() {
+        let folder = std::env::temp_dir().join(format!("spaces-readable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        write(&folder.join("Trip notes.md"), b"# Trip\n\n- **tent**\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n<script>alert(1)</script>\n").unwrap();
+        write(&folder.join("Report.pdf"), b"%PDF").unwrap();
+        let shown = readable(folder.join("Trip notes.md"));
+        assert_eq!(shown.file_name().unwrap(), "Trip notes.html");
+        let html = std::fs::read_to_string(&shown).unwrap();
+        assert!(html.contains("<h1>Trip</h1>") && html.contains("<strong>tent</strong>") && html.contains("<td>1</td>"), "{html}");
+        assert!(!html.contains("<script>"), "raw HTML in a note must not reach the preview: {html}");
+        assert!(html.contains("<title>Trip notes</title>"));
+        assert_eq!(readable(folder.join("Report.pdf")), folder.join("Report.pdf"));
+        // Code and text become a page of escaped, monospaced text; JSON indented. `.ts` is not a video here.
+        write(&folder.join("sum.ts"), b"const a = 1 < 2 && f<T>();\n").unwrap();
+        let code = std::fs::read_to_string(readable(folder.join("sum.ts"))).unwrap();
+        assert!(code.contains("<pre class=\"text\">const a = 1 &lt; 2 &amp;&amp; f&lt;T&gt;();") && code.contains("<title>sum.ts</title>"), "{code}");
+        write(&folder.join("config.json"), br#"{"a":[1,2]}"#).unwrap();
+        let json = std::fs::read_to_string(readable(folder.join("config.json"))).unwrap();
+        assert!(json.contains("{\n  &quot;a&quot;") || json.contains("{\n  \"a\": [\n    1,"), "{json}");
+        write(&folder.join("Makefile"), b"all:\n\tcargo build\n").unwrap();
+        assert!(readable(folder.join("Makefile")).to_string_lossy().ends_with("Makefile.html"));
+        // Bytes that are not text, under a text name, are left to QuickLook.
+        write(&folder.join("blob.log"), b"\xff\xfe\x00\x01").unwrap();
+        assert_eq!(readable(folder.join("blob.log")), folder.join("blob.log"));
+        write(&folder.join("Garden.png"), b"\x89PNG").unwrap();
+        assert_eq!(readable(folder.join("Garden.png")), folder.join("Garden.png"));
+        // One that cannot be read is shown as it is (QuickLook says what it can).
+        assert_eq!(readable(folder.join("gone.md")), folder.join("gone.md"));
+        let _ = std::fs::remove_dir_all(shown.parent().unwrap());
         let _ = std::fs::remove_dir_all(&folder);
     }
 

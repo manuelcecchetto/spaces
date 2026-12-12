@@ -61,13 +61,29 @@ const FRAME = 24;
 /** How many of a cascade wait their turn; the rest come with the last. */
 const CASCADE = 6;
 
+// A render has its own cx. Wake that view once per interval, whether one row or a thousand arrived.
+// A global timer would wake only the first view; a timer per row exhausted the runtime's task budget.
+/** @type {WeakMap<Context, Set<number>>} */
+const pending = new WeakMap();
+/** @param {Context} cx @param {number} ms */
+function redraw(cx, ms) {
+  const waits = pending.get(cx) ?? new Set();
+  if (waits.has(ms)) return;
+  waits.add(ms);
+  pending.set(cx, waits);
+  cx.timer.after(ms, (next) => {
+    waits.delete(ms);
+    next.notify();
+  });
+}
+
 /** What the sheet shows, counted: what came in under another number comes in again. */
 let scene = 0;
 /** What has been drawn, when it first was, and its turn among what came with it. @type {Map<string, { scene: number | null, at: number, order: number }>} */
 const seen = new Map();
 /** What is first drawn within the same frame comes in as a cascade, in the order it is drawn. */
 const burst = { at: 0, next: 0 };
-/** @type {Map<string, { from: number, to: number, at: number, span: number, scene: number | null, armed: number }>} */
+/** @type {Map<string, { from: number, to: number, at: number, span: number, scene: number | null }>} */
 const tweens = new Map();
 
 /** The sheet shows something else: what is drawn from now on comes in afresh. The window calls this. */
@@ -133,7 +149,7 @@ function sight(id, cx, options) {
   // One that says its own turn does not take one of the cascade's.
   const order = options?.order ?? burst.next++;
   seen.set(id, { scene: options?.keep ? null : scene, at: now, order });
-  cx.timer.after(FRAME, (cx) => cx.notify());
+  redraw(cx, FRAME);
   return { here: false, order };
 }
 
@@ -188,7 +204,7 @@ export function moving(id, state, ms, cx) {
   if (known === undefined) return void moved.set(id, { state, at: 0 }), false;
   if (known.state !== state) {
     moved.set(id, { state, at: now });
-    cx.timer.after(ms + FRAME, (cx) => cx.notify());
+    redraw(cx, ms + FRAME);
     return true;
   }
   return now - known.at < ms;
@@ -220,7 +236,6 @@ export function tween(id, target, cx, options) {
       at: now + (options?.delay ?? 0),
       span: options?.duration ?? motion.grow,
       scene: options?.keep ? null : scene,
-      armed: 0,
     };
     tweens.set(id, known);
   } else if (known.to !== target) {
@@ -229,15 +244,8 @@ export function tween(id, target, cx, options) {
     known.at = now;
     known.span = motion.follow;
   }
-  const state = known;
-  if (now < state.at + state.span && now - state.armed > 100) {
-    state.armed = now;
-    cx.timer.after(16, (cx) => {
-      state.armed = 0;
-      cx.notify();
-    });
-  }
-  return value(state, now);
+  if (now < known.at + known.span && known.from !== known.to) redraw(cx, 16);
+  return value(known, now);
 }
 
 /**

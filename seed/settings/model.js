@@ -6,6 +6,7 @@ import { follow, settings } from "../lib/brain.js";
 import { picker, pickerState } from "../parts.js";
 import { page, setting, settingsGroup } from "../ui.js";
 import Accounts from "./providers.js";
+import { LOCAL_MODEL } from "../marks.js";
 import { THINKING } from "../layout.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
@@ -33,6 +34,7 @@ export default class ModelSettings extends View {
     const models = [...this.settings.models]
       .sort((a, b) => group(a).localeCompare(group(b)))
       .map((model) => ({ id: model.id, label: model.name, group: group(model) }));
+    const offline = this.settings.model === LOCAL_MODEL;
     const levels = this.settings.thinkingLevels.map((level) => ({ id: level, label: THINKING[level] ?? level }));
     return page(name, "What Spaces thinks with, and the accounts it signs in to.", cx).child(
       settingsGroup(
@@ -41,7 +43,9 @@ export default class ModelSettings extends View {
           setting(
             {
               title: "Model",
-              words: "What new conversations, spaces and their buttons start on. The menu under the prompt changes one conversation.",
+              words: offline
+                ? "Offline text answers only. To read files or build spaces, choose another model."
+                : "What new conversations, spaces and their buttons start on. The menu under the prompt changes one conversation.",
               control: picker("settings-model", this.which, models, this.settings.model, (id) => settings.set({ model: id }), cx, {
                 placeholder: "No model",
                 width: 300,
@@ -49,7 +53,7 @@ export default class ModelSettings extends View {
             },
             cx,
           ),
-          setting(
+          ...(offline ? [] : [setting(
             {
               title: "Thinking",
               words: "How long it thinks before it answers, unless a conversation picked its own. Longer is better at hard work, and slower.",
@@ -58,7 +62,7 @@ export default class ModelSettings extends View {
               }),
             },
             cx,
-          ),
+          )]),
         ],
         cx,
       ),

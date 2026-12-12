@@ -1,0 +1,33 @@
+{
+  "title": "Investigations",
+  "attention": "blocker",
+  "events": [
+    {
+      "id": "finding",
+      "label": "Finding"
+    },
+    {
+      "id": "decision",
+      "label": "Decision"
+    },
+    {
+      "id": "blocker",
+      "label": "Blocker"
+    }
+  ],
+  "checks": [
+    {
+      "id": "compare",
+      "label": "Compare rows",
+      "hint": "Paste a JSON array of string pairs. Only counts and the first mismatch number are posted.",
+      "source": "source=>{let rows;\n\ttry {\n\t\trows = JSON.parse(source);\n\t} catch {\n\t\tthrow Error(\"Use JSON pairs of expected and observed text\");\n\t}\n\tif (\n\t\t!Array.isArray(rows) ||\n\t\t!rows.length ||\n\t\trows.length > 200 ||\n\t\trows.some((r) => !Array.isArray(r) || r.length !== 2 || !r.every((x) => typeof x === \"string\"))\n\t)\n\t\tthrow Error(\"Use pairs of expected and observed text\");\n\tconst failed = rows.flatMap(([a, b], i) => (a === b ? [] : [i + 1]));\n\treturn `Compared ${rows.length} ${rows.length === 1 ? \"pair\" : \"pairs\"}. ${failed.length} differed.${failed.length ? ` First mismatch: row ${failed[0]}.` : \"\"}`;\n}\n"
+    },
+    {
+      "id": "tap",
+      "label": "Test report",
+      "hint": "Paste a TAP report. Only test counts are posted.",
+      "source": "source=>{\n\t\tconst cases = source.split(\"\\n\").filter((line) => /^(not )?ok(?: |$)/.test(line));\n\t\tif (!cases.length) throw Error(\"Paste a TAP report with top-level test results\");\n\t\treturn `TAP report: ${cases.length} ${cases.length === 1 ? \"test\" : \"tests\"}, ${cases.filter((line) => line.startsWith(\"not \")).length} reported not ok.`;}"
+    }
+  ],
+  "feed": "({title,values})=>{\n const [a,n,b,m]=values;\n if(values.length!==4||!values.every(x=>Number.isSafeInteger(x)&&x>=0&&x<=1e9)||!n||!m||a>n||b>m)throw Error('Invalid counts');\n const delta=Math.round((b/m-a/n)*1000)/10,small=Math.min(n,m)<20;\n const text=`${title}: ${a}/${n} → ${b}/${m} (${delta} percentage points)${small?' · small sample':''}`;\n return {text,open:delta<0||small?'Check '+text:''};\n}"
+}

@@ -5,10 +5,8 @@
 // phone shows this Mac's spaces and talks to its agent, over the Wi-Fi or Tailscale, while Spaces is open here. The
 // code goes away once its phone connected. Each phone paired can be forgotten, which cuts it off at once.
 //
-// Another computer is paired with the same link, copied instead of scanned: opened there (from a message, a note, the
-// browser's address bar), it opens Spaces, which asks and then shows this computer's spaces. Its installer on Windows
-// takes it too. A device keeps any number of such pairings and swaps between them in place (the sidebar's menu);
-// this section lists them, shows or forgets one, and adds another, on whichever of them the window shows.
+// A computer pairs with a link instead. Devices manages trusted pairings; it does not place spaces or
+// grant workspace membership. Only a client using a paired brain needs to choose its host.
 //
 // Each device can be renamed, so two iPhones can be told apart. Every request the brain gets knows which device sent
 // it, and its `profile` holds whatever the app keeps about it (`remote.profile`); nothing here draws more than the name.
@@ -73,6 +71,8 @@ export default class PhoneSettings extends View {
     this.failed = null;
     /** A computer's link was just copied: the device it pairs, until it connects. @type {string | null} */
     this.copied = null;
+    /** @type {string | null} */
+    this.copyError = null;
     /** The field of the rename dialog. */
     this.name = InputState.new({ placeholder: "Name" });
     /** What Enter in the field does: the open dialog's save. */
@@ -106,7 +106,9 @@ export default class PhoneSettings extends View {
 
   /** Pairs another computer: its link goes on the clipboard, to open there. @param {Context} cx */
   pairComputer(cx) {
-    this.failed = null;
+    this.copied = null;
+    this.copyError = null;
+    cx.notify();
     cx.spawn(async (cx) => {
       try {
         const pairing = await call("remote.pair", { name: "Computer" });
@@ -114,7 +116,7 @@ export default class PhoneSettings extends View {
         this.copied = pairing.id;
         this.shown = null;
       } catch (error) {
-        this.failed = String(error?.message ?? error);
+        this.copyError = String(error?.message ?? error);
       }
       cx.notify();
     });
@@ -156,18 +158,18 @@ export default class PhoneSettings extends View {
   }
 
   /**
-   * The computers this window is paired with and swaps between (the sidebar's menu), each with a way to show it and
-   * to forget it, and the way to add one: a link copied on that computer, or on a phone its code. Shown on every
-   * side, since the pairings are this device's own.
+   * Paired computers. Older hosts replace the desktop window when a link is pasted: do not offer that here.
    * @param {Context} cx
    */
   computers(cx) {
     const all = computers();
     const others = (all?.list ?? []).filter((one) => one.kind === "there");
     const onPhone = phone() !== null;
+    const client = away();
+    const canAdd = onPhone || (typeof host.spaces === "function" && (client || host.spaces().personal));
     const add = setting(
       {
-        title: others.length > 0 ? "Add another computer" : "Show another computer's spaces here",
+        title: others.length > 0 ? "Add another computer" : "Pair a computer",
         words: onPhone
           ? "On that computer, open Spaces, then Settings › Devices, and choose Pair iPhone. Scan the code it shows."
           : "On that computer, open Spaces, then Settings › Devices, and choose Copy link. Then press Paste link here.",
@@ -189,13 +191,14 @@ export default class PhoneSettings extends View {
               : one.id === all?.showing ? "Shown in this window now" : "Connected",
           control: h_flex()
             .gap(space.sm)
-            .when(one.id !== all?.showing, (el) => el.child(button({ id: `computer-show-${index}`, label: "Show", onClick: () => all?.show(one.id) }, cx)))
+            .when(client && one.id !== all?.showing, (el) => el.child(button({ id: `computer-show-${index}`, label: "Show", onClick: () => all?.show(one.id) }, cx)))
             .child(button({ id: `computer-forget-${index}`, label: "Forget", onClick: (_event, cx) => this.forget(one, cx) }, cx)),
         },
         cx,
       ),
     );
-    return settingsGroup(others.length > 0 ? "Computers this window shows" : null, typeof host.spaces === "function" || onPhone ? [...rows, add] : rows, cx);
+    if (!canAdd && !rows.length) return div();
+    return settingsGroup(others.length > 0 ? "Paired computers" : null, canAdd ? [...rows, add] : rows, cx);
   }
 
   /** Asks before a paired device is forgotten: it is cut off at once, and only a new code or link pairs it again. @param {Device} device @param {Context} cx */
@@ -223,7 +226,7 @@ export default class PhoneSettings extends View {
   forget(one, cx) {
     const look = { colors: tone(cx), shadows: depth(cx) };
     window.open_dialog(() =>
-      dialog(look, `Forget ${one.name}?`, "This window no longer shows its spaces. Nothing changes on that computer, and a new link or code pairs it again.").child(
+      dialog(look, `Forget ${one.name}?`, "This removes the pairing and its local copy. Nothing changes on that computer. You can pair it again with a new link or code.").child(
         dialogActions([
           dialogButton(look, { id: "forget-computer-cancel", label: "Cancel", onClick: () => void window.close_dialog() }),
           dialogButton(look, {
@@ -245,8 +248,11 @@ export default class PhoneSettings extends View {
   connected(cx) {
     const all = computers();
     const where = all?.list.find((one) => one.id === all.showing)?.name ?? connection()?.name ?? "another computer";
-    const own = all?.list.some((one) => one.kind === "here") ?? false;
-    return page(name, `This window shows the spaces of ${where}, while Spaces is open there.${own ? " Your own spaces here keep running: the sidebar's menu switches between them." : phone() !== null ? " Pair more computers and pick here which one this iPhone shows." : ""}`, cx).child(this.computers(cx));
+    // Recovery only on an older kernel which could still replace a personal desktop via an external link.
+    const back = host.spaces?.().personal === undefined && all?.list.find((one) => one.kind === "here");
+    return page(name, `This device uses Spaces on ${where}. Keep Spaces open there.`, cx)
+      .when(!!back, (el) => el.child(button({ id: "device-recover", label: "Return to this computer", onClick: () => back && all?.show(back.id) }, cx)))
+      .child(this.computers(cx));
   }
 
   /** @param {Context} cx */
@@ -254,7 +260,7 @@ export default class PhoneSettings extends View {
     if (away()) return this.connected(cx);
     const colors = tone(cx);
     const paired = this.devices.filter((device) => device.seen !== null);
-    return page(name, "Your spaces and the agent on your iPhone or another computer, while Spaces is open here. They talk directly, over your network or Tailscale.", cx)
+    return page(name, "Pair only your own devices. A paired device can access your spaces and agent. To share individual spaces, use an invitation instead.", cx)
       .child(
         settingsGroup(
           null,
@@ -295,10 +301,10 @@ export default class PhoneSettings extends View {
             setting(
               {
                 title: "Connect another computer",
-                words:
+                words: this.copyError ?? (
                   this.copied === null
-                    ? "Copies a link. Send it to the other computer and open it there: Spaces opens and shows your spaces."
-                    : "Copied. Open it on the other computer, from a message, a note or the browser's address bar. It connects one computer, and works until it has.",
+                    ? "Copy a pairing link for your other computer. Open it there while Spaces is running here."
+                    : "Copied. Open it on the other computer, from a message, a note or the browser's address bar. It connects one computer, and works until it has."),
                 control: button({ id: "phone-pair-computer", label: this.copied === null ? "Copy link" : "Copy again", onClick: (_event, cx) => this.pairComputer(cx) }, cx),
               },
               cx,
@@ -328,7 +334,7 @@ export default class PhoneSettings extends View {
           ),
         ),
       )
-      // The other way round: computers whose spaces this window shows.
+      // The other direction: links this device has accepted.
       .when(phone() === null, (el) => el.child(this.computers(cx)));
   }
 }

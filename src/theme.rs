@@ -100,7 +100,7 @@ const DECLARATIONS: &str = r#"
     /** Asks to connect this desktop to the computer whose link is on the clipboard, or says how to copy one. */
     export function connectFromClipboard(): void;
     /**
-     * Connects this desktop to the computer a link pasted by the person names, and starts it again as its window.
+     * Keeps the device pairing named by a pasted link. A personal desktop stays on its own home.
      * Rejects a text that is not such a link, saying so.
      */
     export function connect(link: string): void;
@@ -172,22 +172,22 @@ const DECLARATIONS: &str = r#"
      */
     export function sides(): { showing: "here" | "there"; there: string | null } | null;
     /**
-     * Shows the other side in this window, in place. This computer's own Spaces keeps running while the window shows
-     * another one. With several computers paired, "there" is the first; `show(id)` names one.
+     * Legacy host selection for client-only windows. Cannot leave a personal desktop.
      */
     export function switchTo(side: "here" | "there"): void;
     /**
-     * Every Spaces this window can show: this computer's own (`kind` "here", on a desktop) and each computer it is
+     * This computer's own Spaces (`kind` "here", on a desktop) and each computer it is
      * paired with ("there"), by the name its link gave. `showing` is the id of the one this copy of the app is of.
      * `connected` says whether that computer answers now; `paired` is false for one that forgot this device.
      */
     export function spaces(): {
       showing: string;
+      /** A personal home stays in the window on pairing. Absent on older hosts that replace it. */
+      personal: boolean;
       list: { id: string; name: string; kind: "here" | "there"; connected: boolean; paired: boolean }[];
     };
     /**
-     * Shows another of `spaces()` in this window, in place: its app loads behind what is shown and takes the window
-     * once it has drawn, where the person left it. Nothing restarts.
+     * Select a paired host on a client-only window. Cannot leave a personal desktop.
      */
     export function show(id: string): void;
     /** Forgets a paired computer of `spaces()`: its connection ends and the copy of its app goes. */
@@ -220,6 +220,13 @@ thread_local! {
 /// The id a side's tokens and backdrop are kept under.
 fn key(side: &Option<Arc<Side>>) -> String {
     side.as_ref().map(|side| side.id.clone()).unwrap_or_default()
+}
+
+/// Paired slots are reusable. No native controls or palette from an earlier occupant may survive.
+pub fn retire(side: &Side) {
+    PALETTES.with_borrow_mut(|styles| { styles.remove(&side.id); });
+    BARS.with_borrow_mut(|bars| { bars.remove(&side.id); });
+    BACKDROPS.with_borrow_mut(|backdrops| { backdrops.remove(&side.id); });
 }
 
 /// Whether what a copy of this side asks of the window applies now: it is the one in sight, or there are no sides.
@@ -293,6 +300,7 @@ pub fn module(side: Option<Arc<Side>>) -> HostModule {
     HostModule::new("host")
         .declarations(DECLARATIONS)
         .function("theme", move |arguments| {
+            if theming.as_ref().is_some_and(|side| side.brain.closed() || side.brain.forgotten()) { return Ok(HostValue::Null); }
             let palettes = arguments.value(0)?;
             let next = Palettes {
                 light: document(palettes, "light"),
@@ -315,6 +323,7 @@ pub fn module(side: Option<Arc<Side>>) -> HostModule {
             Ok(HostValue::Null)
         })
         .function("backdrop", move |arguments| {
+            if behind.as_ref().is_some_and(|side| side.brain.closed() || side.brain.forgotten()) { return Ok(HostValue::Null); }
             let url = to_json(arguments.value(0)?);
             let url = match url {
                 serde_json::Value::Null => None,
@@ -334,10 +343,11 @@ pub fn module(side: Option<Arc<Side>>) -> HostModule {
                 .ok_or_else(|| HostError::new("host.backdrop must be called from a script"))?;
             Ok(HostValue::Null)
         })
-        .function("ready", |arguments| {
+        .function("ready", move |arguments| {
             let what = to_json(arguments.value(0)?);
             let what = what.as_str().ok_or_else(|| HostError::new("host.ready takes \"window\" or \"stage\""))?.to_owned();
-            gpui_shell::with_current_app(|cx| crate::ready::signal(&what, cx))
+            if what == "window" && let Some(side) = &side { side.listening(); }
+            gpui_shell::with_current_app(|cx| crate::ready::signal(&what, side.as_ref(), cx))
                 .ok_or_else(|| HostError::new("host.ready must be called from a script"))?;
             Ok(HostValue::Null)
         })
@@ -452,6 +462,7 @@ pub fn module(side: Option<Arc<Side>>) -> HostModule {
             Ok(HostValue::Null)
         })
         .function("tabBar", move |arguments| {
+            if barred.as_ref().is_some_and(|side| side.brain.closed() || side.brain.forgotten()) { return Ok(HostValue::Null); }
             let asked = to_json(arguments.value(0)?);
             let bar = if asked.is_null() { None } else { Some(serde_json::from_value::<crate::phone::TabBar>(asked).map_err(|error| HostError::new(format!("host.tabBar takes {{ items: [{{ id, label, symbol?, badge? }}], selected?, hidden? }} or null: {error}")))?) };
             BARS.with_borrow_mut(|kept| kept.insert(key(&barred), bar.clone()));
@@ -549,7 +560,11 @@ pub fn module(side: Option<Arc<Side>>) -> HostModule {
                 })
                 .collect();
             let showing = listed.as_ref().map(|side| side.id.clone()).or_else(|| crate::sides::shown().map(|side| side.id.clone())).unwrap_or_default();
-            Ok(HostValue::Object(vec![("showing".into(), HostValue::Str(showing)), ("list".into(), HostValue::Array(list))]))
+            Ok(HostValue::Object(vec![
+                ("showing".into(), HostValue::Str(showing)),
+                ("personal".into(), HostValue::Bool(listed.as_ref().is_some_and(|side| side.here))),
+                ("list".into(), HostValue::Array(list)),
+            ]))
         })
         .function("show", |arguments| {
             crate::sides::ask(crate::sides::Ask::Show(arguments.string(0)?.to_owned()));

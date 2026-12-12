@@ -177,7 +177,7 @@ SOURCE = {
              '<a href="/github">GitHub</a>.',
 }
 
-# What's new: each version's notes, in a visitor's words. 0.1.7 to 0.1.38 are the notes of the signed update.json each
+# What's new: each version's notes, in a visitor's words. 0.1.7 to 0.1.39 are the notes of the signed update.json each
 # release published; 0.1.0 to 0.1.6, which had none, are the commits that prepared them. 0.1.13 was prepared but no
 # signed update or download of it is in the history, so it is left out.
 CHANGES = {
@@ -191,6 +191,10 @@ CHANGES = {
     "files": 'The files of each version since 0.1.26 are on <a href="/github/releases">GitHub</a>.',
     # (version, date, systems, notes)
     "versions": [
+        ("0.1.39", "2026-12-11", "mwl",
+         "Settings lists every link you have shared. A Design or Canvas link carries only what you shared, a link "
+         "opens in Spaces, and a Shared space keeps links others sent you. Shared links are safer, and "
+         "notifications show their words on a locked iPhone."),
         ("0.1.38", "2026-12-11", "mwl",
          "Live shares: share a space as a link anyone can open in a browser, to watch, add to, review or edit "
          "together with live cursors. Notifications reach the iPhone while the app is closed."),

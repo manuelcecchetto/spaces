@@ -140,3 +140,49 @@ the others. `data.edit { key, edits: [{ id, set?, remove? }] }` (`editData` in `
 commit, as `data.add` already did for additions; it is `data.edit` in views, web pages and updaters and `data_edit` for
 the agent, and app.md tells agents to use it for ticks, renames and removals. Tried: two tests in `data.test.ts` (the
 race lost with get/set, kept with edit), and three parallel `data.edit` calls on a scratch home.
+
+### A stored list reached views as null (2026-12-11)
+
+After a restart, an addition could be the first reader of `data/<key>`. Its `brain.follow` used `wait`, which
+created a null topic at revision 1. A window's later `watch` skipped loading the stored value because `loadData`
+saw an existing topic. This was not a settled overlay: the watch succeeded with null. Additions now use the same
+`follow` as windows, which loads stored topics before waiting (`brain/test/addition-follow.test.ts`).
+
+Scratch check: `data_add` and `data_edit`, then three publishes changing home and a following addition kept all
+25 rows. Restarting with that addition before opening the list gave 25 stored but 0 drawn. A no-op edit left it
+empty; a real edit restored it until restart. With the fix the same home drew 25 on first read, after three more
+publishes and after another restart, without writing the list.
+
+## Connections (2026-12-11)
+
+Independent homes share a workspace without using device pairing. `brain/src/connections` owns the SQLite record, role and allowance checks, direct TLS listener, execution and local connection registry. `brain.ts` loads it only after opt-in and exposes one host-only command and a read projection. `SPACES_HEADLESS=1` in `main.ts` keeps the normal private socket alive after stdin closes. Keep this separate from remote.ts. See [protocol and verification](../connections.md).
+
+2026-12-11 · Spaces separates Session (native clients and brains) from Client (brain-owned listener, replicas and authority). A standing approval is local, not part of a remote snapshot. Job acceptance and reply are separate fenced writes. Reporting keys have no member identity or read access. Recovery forks a new room without restoring permissions. See [the operating limits](../connections.md) and `brain/test/connections-live.test.ts`.
+
+2026-12-12 · Private collections are outside the common room snapshot, with separate read/write/projection budgets, optional per-key leases and revision checks. Replacing read invalidates dependent grants. Inference rechecks authority after asynchronous model selection. Recipes belong to the local connection; keep event transforms in host-private storage, never the serialized room. See [Connections](../connections.md).
+
+2026-12-12 · Connection anchors are local, random and stable until forgotten. Never use an invitation's room ID alone to resolve a placement. `pack` serializes only wire fields; including local metadata broke client restart at the invitation length limit. Session epochs fence job acknowledgement across pause and reconnect. External admission is an optional additional incoming check; see docs/connections.md for its socket contract and persistent configuration. `connections-live.test.ts` exercises outages, restart, delayed acknowledgement and slow collection projection.
+
+2026-12-12 · Losing a join reply must not lose membership. Session saves a holder before redemption; the optional verifier binds identity in the join transaction. A pending read is not a cache lease. Host output and receipt commit together after rechecking authorization. See docs/connections.md and brain/test/connections-live.test.ts (simulated verifier, connection drop, database restart, cancellation and epochs). The standalone navigator is optional client/navigation.ts. With shared examples and that entire client UI removed, three scratch processes passed scripts/components-check.mjs --bare.
+
+2026-12-12 · Use descriptive names for the connection protocol, storage, RPC and topic (`connections`), agent tool (`connected_space`) and invitation text (`spaces-invite:`). See [source preview migration](../components.md#moving-an-earlier-source-preview). The SQLite format and membership credentials are unchanged.
+
+2026-12-12 · Local file publishing and publishing a team draft are exclusive modes. The latter requires `shared_draft` on the calling agent in addition to `publish`. Resolve a placement from the active anchor and validate the standard local wrapper, never parse a destination from it. Identify a proposal from its transaction, not the last draft in a refresh: two agents may share the same member, revision and clock. A later read can supersede an earlier one without erasing its write receipt. Run `SPACES_KERNEL="$PWD/target/debug/spaces" node scripts/connections-acceptance.mjs --placed` (also exercised with `seed/brain` absent in an isolated copy), plus `node --test brain/test/connections-live.test.ts` for dropped confirmation and inverted reads. See [architecture limits](../architecture-status.md).
+
+2026-12-12 · Keep a grant’s original deadline: renewing a proposal or claim must not extend an existing approval. A question and selected evidence are separate from the model budget. Check again in the result transaction, not just before it. The hosted task client persists the operation before dispatch and refuses an older authority without disclosure support. See [grant boundaries](../connections.md#narrowing-a-grant), `connections-live.test.ts` (injected clock, controlled runtime, real loopback transport), and `scripts/connections-acceptance.mjs --authority` with optional editors removed. The host trusts local administration, not proof of human presence.
+
+2026-12-12 · Portable inspection is two fresh reads around one disposable evaluation, not a flag on a write. In `connections/guest.ts` freeze the guest clock (including the PRNG seed), supply replayable temporary IDs, and check the returned promise with the worker’s VM handle. `portable.test.ts` changes authority between reads; `connections-acceptance.mjs --inspect` exercises a restricted synthetic agent without the optional examples. See [the boundary](../connections.md#inspect-a-portable-interaction).
+
+2026-12-12 · Authorization to send, confirmation of an outside effect and permission to deliver output are distinct.
+An unusable answer or a disconnected caller cannot erase a confirmed effect. Conversely a host reservation is
+not a provider confirmation. Keep scoped entries out of the common document and narrow their current readership
+rather than restoring the original approval list on completion. `scoped.test.ts` covers these boundaries and
+`connections-acceptance.mjs --actions` interrupts the authority after an independent write. See [the contract](../connections.md#scoped-actions-and-individual-records).
+
+2026-12-12 · A hosted text loop is not a personal agent session. `connections/setups.ts` records the start and spends each turn before handing it to the shared adapter. Keep derived-input approval separate from exact output release. A repeated request can return progress, so even that path needs disclosure verification. Fence outstanding replies on permission loss and offer replacement without serializing unrelated operations. A cancelled provider may ignore its signal: release the slot and also check the original cancellation token on late continuations. `hosted.test.ts` holds actual TLS replies and tests both sides of those races; `connections-acceptance.mjs --hosted` removes the editable additions from every home.
+
+2026-12-12 · Model access for personal runs is a separate grant from reviewing a workspace task. Check the link before sending selected input and again on delivery. Reserve once, debit once at authorized dispatch, and recheck when the adapter constructs the payload. Listener stop aborts active inference. `borrow.test.ts` holds TLS replies, changes membership and checks verifier continuity. A model receipt says nothing about whether a local tool ran.
+
+2026-12-12 · One home can be a scoped member, lender, dependent tool authority and future successor at once. Check the original local anchor even for collections; fence replies after membership loss. Reserved effects and completed disclosures have different recovery rules. Retirement needs a durable proof, digest and retained connection on the recipient before the old writer goes away. Exercise the [six-home trial](../relationships.md) with the editable examples removed.
+
+2026-12-12 · Numeric presses could dispatch a different handler on redraw. `Session.view` now binds the draw, device and current grant, then the source checks the final room revision. Keep `connections` host-only. A paired window uses only `connections.view` on a verified published placement. An older authority or unidentified write grant is not sufficient. `portable.test.ts` covers concurrent clicks, time-dependent actions, renewal, lost replies and replay. See [the boundary](../connections.md#publish-one-design-for-different-windows).

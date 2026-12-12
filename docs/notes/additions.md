@@ -143,3 +143,18 @@ something; put only a rule that holds every time in `AGENTS.md`.
   `SPACES_CHAT`), one failing, one stopped with the bar's Stop, two with no parent under Background.
   Not done: a run nested under a conversation that lives in a space's notch shows only in the Chats list, not under
   the space's row.
+
+### 2026-12-11 · Shared dashboard edits
+
+The seed `connected_space` tool lists, reads, proposes, publishes and sets a local layout. It cannot grant permissions. `brain/src/connections/spaces.ts` checks membership and per-space proposal/publication grants at the authority, even when requests arrive directly. `node scripts/connections-acceptance.mjs --dashboard` exercises the tool through two synthetic `agent.run` sessions and a third home as the authority.
+
+2026-12-12 · The phone pairing ID travels inside the sealed push payload, not in plaintext gateway
+metadata. The extension forwards it for matching against the current pairing rather than a slot number.
+Checked by decrypting a synthetic payload in the brain suite and type-checking the extension, not APNs.
+
+2026-12-12 · A model choice and prompt do not reproduce the loop. `connections-acceptance.mjs --setup`
+uses an isolated source-only addition, two real timer callbacks, a separate `call.run` child per parent and an
+`afterTool` rule. The same prompt without that addition has no such tool. A changed rule needs a new ticket.
+This is a trusted test fixture, not an extension loader for other homes or a sandbox. See [trial and limits](../connections.md#using-an-authors-setup).
+
+2026-12-12 · A failed borrowed turn must not follow an `afterResponse` suggestion onto a personal account. Continue to run the local tool hooks; the last gate checks that their result still matches the exact local action. See [borrowed inference](../connections.md#borrowing-a-model-for-a-personal-agent).

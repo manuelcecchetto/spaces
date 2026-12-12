@@ -6,14 +6,14 @@
 //   space    the wish becomes a space: a row in the sidebar, then the space filling in
 //   alive    a space keeps itself up to date and is used: a run arrives by itself, a tick, a row opens its page
 //   change   anything changes by asking: the whole app takes a warmer look, a space gets a new figure
-//   yours    a feature request on someone's roadmap, against the same wish done in Spaces in seconds
+//   invited  an invited space alongside personal ones; a teammate updates the meeting point
 //
 // All of it is drawn with the app's own parts from made-up data, and changes nothing of the person's.
 
 import { h_flex, v_flex } from "gpui-base";
 import { div } from "gpui-kit";
 import { ShimmerText } from "gpui-component";
-import { bars, card, check, chip, heading, item, kpis } from "../parts.js";
+import { bars, card, check, heading, item, kpis } from "../parts.js";
 import { enter } from "../motion.js";
 import { depth, radius, sans, space, tone, type } from "../theme.js";
 import { icon } from "../ui.js";
@@ -118,7 +118,6 @@ const LAST = [
 const MORNING = { id: "morning", title: "Morning 10k", meta: "Today · 5:31 a km", km: "10.1 km" };
 /** Kilometres a week: the last is this one, before and after the morning's run. */
 const WEEKS = [21, 26, 18, 31, 29, 34];
-const DAYS = ["M", "T", "W", "T", "F", "S", "S"];
 
 /** The words of the line by the title of a space that updates itself. @param {"old" | "busy" | "now"} state @param {Context} cx */
 function fresh(state, cx) {
@@ -319,121 +318,20 @@ function empty(t, cx) {
     );
 }
 
-/** The last scene's trip: a request waiting on a roadmap, and the same wish done here. @param {number} t @param {Context} cx */
-function yours(t, cx) {
-  const colors = tone(cx);
-  const asked = t >= 1300;
-  const done = t >= 2900;
-  const old = t >= 3800;
-  const trip = new Set([9, 10, 11, 12, 13]);
-  const calendar = v_flex()
-    .w_full()
-    .gap(4)
-    .map(enter("story-calendar", cx))
-    .child(h_flex().w_full().gap(4).children(DAYS.map((day, index) => div().flex_1().text_center().text_size(type.tiny).text_color(colors.faint).child(day).id(`story-day-${index}`))))
-    .children(
-      [0, 1, 2].map((week) =>
-        h_flex()
-          .w_full()
-          .gap(4)
-          .children(
-            DAYS.map((_day, index) => {
-              const date = week * 7 + index + 1;
-              const away = trip.has(date);
-              return div()
-                .flex_1()
-                .h(30)
-                .px(6)
-                .pt(4)
-                .rounded(radius.small)
-                .bg(away ? colors.accentSoft : colors.wash)
-                .text_size(type.tiny)
-                .text_color(away ? colors.accent : colors.muted)
-                .child(String(date));
-            }),
-          ),
-      ),
+/** After accepting an invitation, a race plan sits beside personal spaces. @param {number} t @param {Context} cx */
+function invited(t, cx) {
+  const changed = t >= 2300;
+  return scenePage("story-race", "Sunday relay", cx, { family: sans, size: type.title })
+    .child(
+      card(cx, "story-meeting")
+        .child(heading("Meeting point", cx))
+        .child(item({ id: "story-where", title: changed ? "8:15 · East gate" : "8:15 · Main entrance", meta: changed ? "Maya updated the meeting point just now" : "Sunday morning" }, cx)),
     )
-    .child(h_flex().pt(4).gap(6).child(chip({ label: "Lisbon", color: colors.accent, value: "9 to 13" }, cx)).child(chip({ label: "Flight", glyph: "plane", value: "Fri 7:40" }, cx)));
-  return scenePage("story-trip", "Trip to Lisbon", cx, { family: sans, size: type.title }).child(
-    h_flex()
-      .w_full()
-      .items_start()
-      .gap(space.md)
-      .child(
-        v_flex()
-          .flex_1()
-          .min_w_0()
-          .gap(space.sm)
-          .child(div().text_size(type.small).text_color(colors.faint).child("Somewhere else"))
-          .child(
-            div()
-              .id("story-ticket-box")
-              .w_full()
-              .opacity(old ? 0.42 : 1)
-              .transition("opacity", { duration: 900, easing: "ease-out" })
-              .child(
-            card(cx, "story-ticket")
-              .child(
-                div()
-                  .text_size(type.body)
-                  .font_medium()
-                  .text_color(colors.fg)
-                  .when(old, (el) => el.line_through())
-                  .child("Feature request: show trips on a calendar"),
-              )
-              .child(
-                h_flex()
-                  .gap(space.md)
-                  .text_size(type.small)
-                  .text_color(colors.muted)
-                  .child(h_flex().items_center().gap(4).child(icon("thumbs-up", 12)).child("312 votes"))
-                  .child("Opened 14 months ago"),
-              )
-              .child(h_flex().child(chip({ label: "Under consideration" }, cx))),
-              ),
-          ),
-      )
-      .child(
-        v_flex()
-          .flex_1()
-          .min_w_0()
-          .gap(space.sm)
-          .child(div().text_size(type.small).text_color(colors.faint).child("In Spaces"))
-          .when(asked, (el) =>
-            el.child(
-              h_flex()
-                .w_full()
-                .justify_end()
-                .child(
-                  div()
-                    .px(14)
-                    .py(8)
-                    .rounded(radius.bubble)
-                    .bg(colors.raised)
-                    .text_size(type.ui)
-                    .text_color(colors.fg)
-                    .map(enter("story-trip-ask", cx))
-                    .child("Show my trip on a calendar"),
-                ),
-            ),
-          )
-          .when(done, (el) =>
-            el
-              .child(card(cx, "story-trip-calendar").child(heading("May", cx)).child(calendar))
-              .child(
-                h_flex()
-                  .items_center()
-                  .gap(6)
-                  .text_size(type.small)
-                  .text_color(colors.muted)
-                  .map(enter("story-trip-done", cx, { order: 2 }))
-                  .child(icon("circle-check", 14).text_color(colors.ok))
-                  .child("Added in 38 seconds"),
-              ),
-          ),
-      ),
-  );
+    .child(
+      card(cx, "story-legs")
+        .child(heading("Running order", cx))
+        .children(["Maya", "You", "Alex", "Sam"].map((name, i) => item({ id: `story-leg-${i}`, title: `${i + 1}.  ${name}`, meta: `${i * 5}–${(i + 1) * 5} km` }, cx))),
+    );
 }
 
 /** @type {Scene[]} */
@@ -441,8 +339,8 @@ export const STORY = [
   {
     id: "empty",
     kick: "Welcome to Spaces",
-    line: "This is your app. It starts empty.",
-    words: "No menus full of features you will never use. Only a place to ask for what you need.",
+    line: "Start with something you need.",
+    words: "Describe it in your own words. You can change how it works as you go.",
     length: TYPING.start + WISH.length * TYPING.each + 400,
     side: () => [],
     notch: () => ({ words: "Ask anything" }),
@@ -490,9 +388,9 @@ export const STORY = [
   },
   {
     id: "change",
-    kick: "Not only your spaces",
-    line: "Then change anything. The whole app.",
-    words: "The colours, the font, home, the chat, a new figure in a space. Every part of Spaces can be rewritten, by asking.",
+    kick: "Your layout",
+    line: "Make the app feel like yours.",
+    words: "Ask for warmer colours or a new chart in Runs. Your layout is yours. Editing a shared plan takes permission.",
     length: 7400,
     side: (t) => [{ ...RUNS, selected: true, marked: t >= 6000 }, GROCERIES, TRIP],
     notch: (t) =>
@@ -510,15 +408,15 @@ export const STORY = [
     draw: (t, cx) => runs(cx, { filled: true, morning: true, state: "now", gels: true, streak: t >= 6000 }),
   },
   {
-    id: "yours",
-    kick: "From now on",
-    line: "It is your software now.",
-    words: "No voting on a feature request and waiting for someone's roadmap. Ask, and it is there in a minute. Only you have to like it.",
-    length: 4800,
-    side: () => [RUNS, GROCERIES, { ...TRIP, selected: true }],
-    notch: (t) => (t >= 1300 && t < 2900 ? { words: "Working", working: true } : t >= 2900 ? { words: "Added a calendar" } : { words: "Ask anything" }),
+    id: "invited",
+    kick: "By invitation only",
+    line: "Maya shares the relay plan. Your runs stay private.",
+    words: "Accept an invitation and put the space wherever you like. When Maya changes the meeting point, you see it here.",
+    length: 3000,
+    side: () => [RUNS, { id: "relay", label: "Sunday relay", glyph: "link", selected: true }, GROCERIES, TRIP],
+    notch: () => ({ words: "Ask anything" }),
     ask: () => null,
     warm: () => true,
-    draw: yours,
+    draw: invited,
   },
 ];

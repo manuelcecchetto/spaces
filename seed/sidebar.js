@@ -1,25 +1,26 @@
 // The sidebar, on the glass: the spaces as a tree (the lines that tie a space to those within it, folding, the
 // flyout of a rail), the conversations and the runs they started, the marks at a row's end (updating, unread,
-// waiting on an answer, just published) and the switcher between computers. While Settings is open it lists
+// waiting on an answer, just published). While Settings is open it lists
 // Settings' sections instead. The menus of a row are `row-menus.js`.
 //
 // It is a part of the window (`main.js`), not a view of its own: `Sidebar(Base)` adds these methods to the window's
 // class, so `this` is the window, with its state (`this.spaces`, `this.chats`, `this.rail`, …) set in its `init`.
 
 import { div } from "gpui-kit";
-import { h_flex, v_flex, Popover } from "gpui-base";
+import { h_flex, v_flex, Popover, Scrollbar, v_virtual_list } from "gpui-base";
 import { Spinner } from "gpui-component";
 import { RAIL } from "./layout.js";
 import Settings, { SECTIONS, spaceSection } from "./settings.js";
 import { app, kept, updates } from "./lib/brain.js";
-import { away, computers, emit, on } from "./lib/bus.js";
+import { away, emit } from "./lib/bus.js";
+import { chatPage } from "./lib/rows.js";
 import { ago, period, plural } from "./lib/format.js";
 import { SHOWN, family, runCost, runLabel } from "./runs.js";
 import * as host from "host";
 import { phone } from "host";
 import { arrived, enter, hold, motion, moving } from "./motion.js";
 import { depth, frame, radius, space, tone, type } from "./theme.js";
-import { ROW, icon, menu, menuItem, menuLabel, navLabel, navRow, pressed, rule, shortcut } from "./ui.js";
+import { ROW, icon, menu, menuItem, navLabel, navRow, pressed, rule, shortcut } from "./ui.js";
 import { INDENT, MENU, WINDOWS, names, key, toward } from "./chrome.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
@@ -38,9 +39,26 @@ const blend = (a, b, t) => {
 /** How long the pointer may rest on its way to a space's flyout before what is under it counts (`aim`). */
 const AIM = 300;
 
+// Keep the description light. GPUI measures one row, then asks for the visible range during layout.
+// A row may be asked for twice: always make the elements (and their handlers) inside draw.
+/** @param {string} key @param {() => import("gpui-kit").Element} draw @param {number} [height] */
+const item = (key, draw, height = ROW) => ({ key, height, draw });
+const LABEL = 42;
+
 /** @param {any} Base */
 export const Sidebar = (Base) =>
   class extends Base {
+    /** The sidebar and the lists a phone tab opens. @param {string} id @param {ReturnType<typeof item>[]} rows */
+    navigation(id, rows) {
+      const area = v_flex().flex_1().min_h_0().w_full().relative();
+      if (!rows.length) return area;
+      return area
+        .child(v_virtual_list(id, rows.length, rows.map(row => row.height), index => rows[index].key,
+          ({ start, end }) => rows.slice(start, end).map(row => row.draw()),
+        ).size_full().gap(2).px(GUTTER).pb(GUTTER))
+        .child(Scrollbar.vertical(id).absolute().inset_0());
+    }
+
     /** The sidebar, on the glass. While Settings is open it lists Settings' sections instead. @param {Context} cx */
     side(cx) {
       const rail = this.rail;
@@ -65,7 +83,6 @@ export const Sidebar = (Base) =>
           v_flex()
             .flex_none()
             .px(GUTTER)
-            .when(!configuring, (el) => el.child(this.switcher(rail, cx)))
             .child(
               configuring
                 ? navRow({ id: "settings-back", glyph: "arrow-left", label: "Back", rail, onClick: (_event, cx) => this.leave(cx) }, cx)
@@ -84,19 +101,13 @@ export const Sidebar = (Base) =>
             ),
         )
         .child(
-          v_flex()
-            .id("sidebar-lists")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scrollbar()
-            .px(GUTTER)
-            .pb(GUTTER)
-            .gap(2)
-            .when(configuring, (el) => el.children(this.sections(cx)))
-            .when(!configuring && this.spaces.length > 0, (el) =>
-              el.child(this.slot("label-spaces", navLabel("Spaces", cx, rail), cx)).children(this.spaceRows(narrowing, cx)),
-            )
-            .when(!configuring && (!rail || narrowing), (el) => el.children(this.conversations(inChat, cx))),
+          this.navigation("sidebar-lists", configuring ? this.sections(cx) : [
+            ...(this.spaces.length > 0 ? [
+              item("label-spaces", () => this.slot("label-spaces", navLabel("Spaces", cx, rail), cx), LABEL),
+              ...this.spaceRows(narrowing, cx),
+            ] : []),
+            ...(!rail || narrowing ? this.conversations(inChat, cx) : []),
+          ]),
         )
         .when(!configuring, (el) =>
           el.child(
@@ -174,7 +185,7 @@ export const Sidebar = (Base) =>
         for (let at = this.spaceId === undefined ? null : parent(this.spaceId); at !== null && steps < 16; at = parent(at), steps++) if (at === id) return true;
         return false;
       };
-      return rows.map(({ entry, depth, kids, folded, lines, last }, index) => {
+      return rows.map(({ entry, depth, kids, folded, lines, last }, index) => item(`space-${entry.id}`, () => {
         if (this.dissolving?.ids.includes(entry.id)) return this.dissolvingRow(entry, depth, cx);
         // The menu opens above its row, except for the first rows: there it would rise over New chat and Search, and
         // past the window's top with the sidebar scrolled up.
@@ -188,8 +199,7 @@ export const Sidebar = (Base) =>
         const waiting = this.asks(entry.id) || ((folded || rail) && inside.some((kid) => this.asks(kid.id)));
         const flies = rail && depth === 0 && kids > 0;
         // The agent is working in a conversation of the space, or, folded away or in the flyout, of one within it.
-        const working = new Set([entry.id, ...(folded || rail ? inside.map((kid) => kid.id) : [])]);
-        const busy = this.chats.some((chat) => chat.busy && chat.space !== undefined && working.has(chat.space));
+        const busy = this.chatIndex.busySpaces.has(entry.id) || ((folded || rail) && inside.some((kid) => this.chatIndex.busySpaces.has(kid.id)));
         if (!waiting) arrived(`waits-space-${entry.id}`, cx, { shown: false });
         const row = navRow(
           {
@@ -288,7 +298,7 @@ export const Sidebar = (Base) =>
               ),
           );
         return this.slot(`space-${entry.id}`, placed, cx, this.opening.has(entry.id));
-      });
+      }));
     }
 
     /**
@@ -458,34 +468,35 @@ export const Sidebar = (Base) =>
       const rail = this.rail;
       const spaces = this.spaces.filter((entry) => this.spaceSettings.includes(entry.id));
       const rows = [
-        { key: "label", row: navLabel("Settings", cx, rail) },
+        { key: "label", label: "Settings" },
         ...SECTIONS.map((one) => ({ key: one.id, glyph: one.icon, label: one.name, section: one.id })),
-        ...(spaces.length === 0 ? [] : [{ key: "label-spaces", row: navLabel("Your spaces", cx, rail) }]),
+        ...(spaces.length === 0 ? [] : [{ key: "label-spaces", label: "Your spaces" }]),
         ...spaces.map((entry) => ({ key: `space-${entry.id}`, glyph: entry.glyph, label: entry.name, section: spaceSection(entry.id) })),
       ];
       this.navKeys = rows.map((item) => item.key);
-      return rows.map((item, index) =>
+      return rows.map((section, index) => item(`settings-${section.key}`, () =>
         div()
           .w_full()
           .flex_none()
-          .map(enter(`settings-nav-${item.key}`, cx, { keep: true, order: index, rise: 6 }))
+          .map(enter(`settings-nav-${section.key}`, cx, { keep: true, order: index, rise: 6 }))
           .child(
-            "row" in item
-              ? item.row
+            !("section" in section)
+              ? navLabel(section.label, cx, rail)
               : navRow(
                   {
-                    id: `settings-${item.key}`,
-                    glyph: item.glyph,
-                    label: item.label,
+                    id: `settings-${section.key}`,
+                    glyph: section.glyph,
+                    label: section.label,
                     rail,
-                    selected: this.section === item.section,
-                    trailing: item.section === "app" && this.behind !== null ? this.waiting(cx) : null,
-                    onClick: () => emit("settings", item.section),
+                    selected: this.section === section.section,
+                    trailing: section.section === "app" && this.behind !== null ? this.waiting(cx) : null,
+                    onClick: () => emit("settings", section.section),
                   },
                   cx,
                 ),
           ),
-      );
+        "section" in section ? ROW : LABEL,
+      ));
     }
 
     /** The dot of a row that leads to a new version waiting to be taken in. @param {Context} cx */
@@ -513,66 +524,82 @@ export const Sidebar = (Base) =>
           .transition("height", motion.glide)
           .transition("opacity", motion.enter);
       }
-      return this.launch ? place.map(enter(`slot-${id}`, cx, { keep: true, rise: 6 })) : place.id(`slot-${id}`);
+      return this.launch && !this.shownYet ? place.map(enter(`slot-${id}`, cx, { keep: true, rise: 6 })) : place.id(`slot-${id}`);
     }
 
     /**
      * The conversations, newest first, under the part of the recent past each was last active in. Those of a space
      * carry its icon, and open beside it.
      */
-    conversations(/** @type {boolean} */ inChat, /** @type {Context} */ cx, /** @type {(chat: { space?: string }) => boolean} */ mine = () => true) {
+    conversations(/** @type {boolean} */ inChat, /** @type {Context} */ cx, /** @type {string | undefined} */ root = undefined) {
       const colors = tone(cx);
       const rows = [];
       let heading = "";
       // Once a conversation of a space is listed with its icon, the others keep an icon's room, so the names line up.
-      const inset = this.chats.some((chat) => chat.space !== undefined);
-      const started = family(this.runs, this.chats);
-      for (const chat of this.chats.filter(mine)) {
+      const inset = this.chatIndex.icons;
+      const started = family(this.runs, this.chatIndex.byId);
+      /** @type {import("./main.js").ChatRow[]} */
+      const chats = this.chats;
+      const page = chatPage(chats, this.chatLimits.get(root), root, (id) => this.topOf(id));
+      for (const chat of page.rows) {
         const runs = started.under.get(chat.id) ?? [];
-        const home = chat.space === undefined ? undefined : this.spaces.find((entry) => entry.id === chat.space);
         const when = period(chat.updatedAt);
-        if (when !== heading) rows.push(this.slot(`label-${when}`, navLabel((heading = when), cx, this.rail), cx));
-        const read = !this.unread.has(chat.id);
-        const mark = this.mark(`chat-${chat.id}`, this.changed({ chat: chat.id }), cx);
-        const waiting = this.asked.some((asked) => asked.chat === chat.id);
-        if (!waiting) arrived(`waits-chat-${chat.id}`, cx, { shown: false });
-        rows.push(
-          this.slot(
-            `chat-${chat.id}`,
-            div().w_full().relative().child(navRow(
-            {
-              id: `chat-${chat.id}`,
-              glyph: chat.space === undefined ? undefined : (home?.glyph ?? "layout-grid"),
-              inset,
-              label: chat.title,
-              rail: this.rail,
-              selected: chat.space === undefined ? inChat && this.chatId === chat.id : this.spaceId === chat.space && this.along() === chat.id,
-              actions: this.more(chat, cx),
-              engaged: this.menuFor === chat.id,
-              // A question waiting comes first: the work is held up on the person.
-              trailing: waiting
-                ? this.waits(`chat-${chat.id}`, cx)
-                : chat.busy
-                  ? Spinner.new().size("xsmall").color(colors.muted)
-                  : mark.drawn
-                    ? this.done(`chat-${chat.id}`, mark.on, cx)
-                    : read
-                      ? div().text_size(type.small).text_color(colors.faint).child(ago(chat.updatedAt))
-                      : this.dot(chat.id, cx),
-              onClick: () => (chat.space === undefined ? emit("select", chat.id) : this.visit(chat)),
-            },
-            cx,
-            )).when(waiting, (el) => el.child(this.tint(`chat-${chat.id}`, cx))).when(mark.drawn, (el) => el.child(this.wash(`chat-${chat.id}`, mark.on, cx)))
-              .when(runs.length > 0 && !this.rail, (el) => el.children(this.guides(0, [], false, true, cx))),
-            cx,
-            this.first !== undefined && !this.first.has(chat.id),
-          ),
-        );
-        if (read) arrived(`unread-${chat.id}`, cx, { shown: false });
+        if (when !== heading) {
+          heading = when;
+          rows.push(item(`label-${when}`, () => this.slot(`label-${when}`, navLabel(when, cx, this.rail), cx), LABEL));
+        }
+        rows.push(item(`chat-${chat.id}`, () => {
+          const home = chat.space === undefined ? undefined : this.spaces.find((entry) => entry.id === chat.space);
+          const read = !this.unread.has(chat.id);
+          const mark = this.mark(`chat-${chat.id}`, this.changed({ chat: chat.id }), cx);
+          const waiting = this.asked.some((asked) => asked.chat === chat.id);
+          if (!waiting) arrived(`waits-chat-${chat.id}`, cx, { shown: false });
+          if (read) arrived(`unread-${chat.id}`, cx, { shown: false });
+          return this.slot(
+              `chat-${chat.id}`,
+              div().w_full().relative().child(navRow(
+              {
+                id: `chat-${chat.id}`,
+                glyph: chat.space === undefined ? undefined : (home?.glyph ?? "layout-grid"),
+                inset,
+                label: chat.title,
+                rail: this.rail,
+                selected: chat.space === undefined ? inChat && this.chatId === chat.id : this.spaceId === chat.space && this.along() === chat.id,
+                actions: this.more(chat, cx),
+                engaged: this.menuFor === chat.id,
+                // A question waiting comes first: the work is held up on the person.
+                trailing: waiting
+                  ? this.waits(`chat-${chat.id}`, cx)
+                  : chat.busy
+                    ? Spinner.new().size("xsmall").color(colors.muted)
+                    : mark.drawn
+                      ? this.done(`chat-${chat.id}`, mark.on, cx)
+                      : read
+                        ? div().text_size(type.small).text_color(colors.faint).child(ago(chat.updatedAt))
+                        : this.dot(chat.id, cx),
+                onClick: () => (chat.space === undefined ? emit("select", chat.id) : this.visit(chat)),
+              },
+              cx,
+              )).when(waiting, (el) => el.child(this.tint(`chat-${chat.id}`, cx))).when(mark.drawn, (el) => el.child(this.wash(`chat-${chat.id}`, mark.on, cx)))
+                .when(runs.length > 0 && !this.rail, (el) => el.children(this.guides(0, [], false, true, cx))),
+              cx,
+              this.first !== undefined && !this.first.has(chat.id),
+          );
+        }));
         rows.push(...this.runRows(`chat-${chat.id}`, runs, 1, inChat, cx));
       }
+      const next = page.next;
+      if (next !== undefined) {
+        rows.push(item("older", () => this.slot("older", navRow({
+          id: "show-older", glyph: "chevron-down", label: "Show older chats",
+          onClick: (_event, cx) => {
+            this.chatLimits.set(root, next);
+            cx.notify();
+          },
+        }, cx), cx)));
+      }
       if (started.loose.length > 0) {
-        rows.push(this.slot("label-background", navLabel("Background", cx, this.rail), cx));
+        rows.push(item("label-background", () => this.slot("label-background", navLabel("Background", cx, this.rail), cx), LABEL));
         rows.push(...this.runRows("background", started.loose, 0, inChat, cx));
       }
       return rows;
@@ -601,7 +628,7 @@ export const Sidebar = (Base) =>
             .child(div().flex_1().min_w_0().child(row)),
           cx,
         );
-      const head = navRow(
+      const head = () => navRow(
         {
           id: `runs-${key}`,
           glyph: depth === 0 ? "layers" : "bot",
@@ -621,14 +648,14 @@ export const Sidebar = (Base) =>
         },
         cx,
       );
-      const rows = [place(`runs-${key}`, depth, [], true, open, head)];
+      const rows = [item(`runs-${key}`, () => place(`runs-${key}`, depth, [], true, open, head()))];
       if (!open) return rows;
       const shown = list.slice(0, SHOWN);
       const lines = depth === 0 ? [] : [false];
       shown.forEach((run, at) => {
         const last = at === shown.length - 1 && list.length <= SHOWN;
         const home = run.space === null ? undefined : this.spaces.find((entry) => entry.id === run.space);
-        rows.push(
+        rows.push(item(`run-${run.chat}`, () =>
           place(
             `run-${run.chat}`,
             depth + 1,
@@ -653,10 +680,10 @@ export const Sidebar = (Base) =>
               cx,
             ),
           ),
-        );
+        ));
       });
       if (list.length > SHOWN)
-        rows.push(this.slot(`runs-${key}-more`, div().pl((depth + 1) * INDENT + space.md).py(6).text_size(type.small).text_color(colors.faint).child(`and ${list.length - SHOWN} earlier`), cx));
+        rows.push(item(`runs-${key}-more`, () => this.slot(`runs-${key}-more`, div().pl((depth + 1) * INDENT + space.md).py(6).text_size(type.small).text_color(colors.faint).child(`and ${list.length - SHOWN} earlier`), cx)));
       return rows;
     }
 
@@ -728,7 +755,7 @@ export const Sidebar = (Base) =>
       const done = this.published;
       if (done === null) return false;
       if (done.spaces.length > 0) return row.space !== undefined && done.spaces.includes(row.space);
-      const mine = this.chats.find((chat) => chat.id === done.chat)?.space;
+      const mine = this.chatIndex.byId.get(done.chat)?.space;
       if (mine !== undefined) return row.space === mine;
       return row.chat !== undefined && row.chat === done.chat;
     }
@@ -786,56 +813,4 @@ export const Sidebar = (Base) =>
         );
     }
 
-    /**
-     * Which Spaces the window shows, when this device knows more than one (Settings › Devices): this computer's own,
-     * or any computer it is paired with, picked from a menu at the top of the sidebar. The window swaps in place: the
-     * other Spaces loads behind this one and takes the window once it has drawn, where it was left (`host.show`). This
-     * computer's own Spaces keeps running whatever the window shows. Nothing is drawn while there is only one.
-     * @param {boolean} rail @param {Context} cx
-     */
-    switcher(rail, cx) {
-      const all = computers();
-      if (all === null || all.list.length < 2) return div();
-      const colors = tone(cx);
-      const shown = all.list.find((one) => one.id === all.showing);
-      const glyph = (/** @type {{ kind: string }} */ one) => (one.kind === "here" ? "laptop" : "monitor-smartphone");
-      return Popover.new("sides-menu")
-        .open(this.sidesOpen)
-        .on_open_change((open, cx) => {
-          this.sidesOpen = open;
-          cx.notify();
-        })
-        .anchor("top_left")
-        .trigger(
-          navRow(
-            { id: "sides", glyph: glyph(shown ?? all.list[0]), label: shown?.name ?? "Spaces", rail, trailing: icon("chevrons-up-down", 14).text_color(colors.faint), onClick: () => undefined },
-            cx,
-          ),
-        )
-        .content(
-          menu(cx, { id: "sides", open: this.sidesOpen })
-            .w(240)
-            .mt(space.xs)
-            .child(menuLabel("Show the Spaces of", cx))
-            .children(
-              all.list.map((one, index) =>
-                menuItem(
-                  {
-                    id: `side-${index}`,
-                    glyph: glyph(one),
-                    // One that does not answer now says so: picking it shows what it needs.
-                    label: one.connected || one.kind === "here" ? one.name : `${one.name} (not reachable)`,
-                    chosen: one.id === all.showing,
-                    onClick: (_event, cx) => {
-                      this.sidesOpen = false;
-                      if (one.id !== all.showing) all.show(one.id);
-                      cx.notify();
-                    },
-                  },
-                  cx,
-                ),
-              ),
-            ),
-        );
-    }
   };

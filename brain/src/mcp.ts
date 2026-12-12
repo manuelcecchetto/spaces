@@ -62,6 +62,7 @@ import { compile, obj, opt, str } from "@earendil-works/pi-schema";
 import { formats } from "@earendil-works/pi-schema/formats";
 import { oauthErrorHtml, oauthSuccessHtml } from "@earendil-works/pi-ai/utils/oauth-page";
 import { device } from "./device.ts";
+import { borrowedMcp } from "./borrowed-agent.ts";
 import { HOME, readConfig } from "./home.ts";
 import { openWith } from "./system.ts";
 import { handle, type Json } from "./rpc.ts";
@@ -257,8 +258,16 @@ export class McpServer {
 	}
 
 	/** Calls a tool. A session the server forgot is opened again once: the server refused the call, so it did nothing. */
-	call(tool: string, args: Record<string, unknown>, signal?: AbortSignal, onProgress?: (progress: { progress: number; total?: number; message?: string }) => void): Promise<CallToolResult> {
-		return this.withClient((client) => client.callTool(tool, args, { signal, ...(onProgress === undefined ? {} : { onProgress }) }));
+	call(tool: string, args: Record<string, unknown>, signal?: AbortSignal, onProgress?: (progress: { progress: number; total?: number; message?: string }) => void,
+		guard?: {authorize:()=>Promise<void>; valid:()=>void}): Promise<CallToolResult> {
+		return this.withClient(async client => {
+			if (guard) {
+				await guard.authorize();
+				guard.valid();
+				signal?.throwIfAborted();
+			}
+			return client.callTool(tool, args, { signal, ...(onProgress === undefined ? {} : { onProgress }) });
+		});
 	}
 
 	/** One page of the server's resources. */
@@ -433,6 +442,8 @@ export type Mcp = {
 	servers: () => ServerState[];
 	/** Why Cua Driver did not start, the last time it was asked to. */
 	computerProblem: () => string | null;
+	prepareComputer: () => Promise<void>;
+	bindings: () => Map<string,object>;
 	closeAll: () => void;
 };
 
@@ -442,6 +453,8 @@ export type Mcp = {
  */
 export function startMcp(registry: Registry, changed: () => void): Mcp {
 	const servers = new Map<string, McpServer>();
+	type Binding = { server:McpServer; raw:string };
+	let bindings = new Map<string,Binding>();
 	/** The entry each running server was made from. */
 	const keys = new Map<string, string>();
 	/** Why a server could not start or list its tools. */
@@ -486,9 +499,13 @@ export function startMcp(registry: Registry, changed: () => void): Mcp {
 		});
 	}
 
-	function wrap(server: McpServer, tool: Tool, taken: Set<string>): ToolRegistration {
+	function wrap(server: McpServer, tool: Tool, taken: Set<string>, previous:Map<string,Binding>): ToolRegistration {
 		const name = createMcpToolName(server.name, tool.name, (candidate) => taken.has(candidate));
 		taken.add(name);
+		// A normalized name can move to another raw tool after tools/list_changed.
+		const last = previous.get(name);
+		const binding = last?.server === server && last.raw === tool.name ? last : {server,raw:tool.name};
+		bindings.set(name,binding);
 		return {
 			name,
 			description: `${tool.description ?? tool.title ?? tool.name} (${server.name === COMPUTER ? "Cua Driver" : `MCP server ${server.name}`})`,
@@ -503,7 +520,12 @@ export function startMcp(registry: Registry, changed: () => void): Mcp {
 					// The server's progress shows in the call's step while it runs.
 					const progress = (update: { progress: number; total?: number; message?: string }) =>
 						api.output(`${update.message ?? `Progress ${update.progress}${update.total === undefined ? "" : `/${update.total}`}`}\n`);
-					const result = await server.call(tool.name, (args ?? {}) as Record<string, unknown>, context.abortSignal, progress);
+					const guard = borrowedMcp(api.callId,name,args,binding,context.abortSignal);
+					const result = await server.call(tool.name, (args ?? {}) as Record<string, unknown>, guard?.signal ?? context.abortSignal, progress,
+						guard && {authorize:guard.authorize, valid:() => {
+							guard.valid();
+							if (servers.get(server.name) !== server || bindings.get(name) !== binding) throw Error('Tool provider changed');
+						}});
 					const { content } = await limitMcpContent(await forModel(server.name, result, readable()), save);
 					const { _meta: _dropped, ...forScripts } = result;
 					return { output: content, structuredOutput: forScripts as unknown as Json, ...(result.isError === true ? { isError: true } : {}) };
@@ -659,11 +681,13 @@ export function startMcp(registry: Registry, changed: () => void): Mcp {
 	 * extension with use_computer, tool_search, the resource tools and the prompt section.
 	 */
 	function install(): void {
+		const previous = bindings;
+		bindings = new Map();
 		const taken = new Set<string>();
 		const next = new Set<string>();
 		let count = 0;
 		for (const server of servers.values()) {
-			const tools = (cache[server.name]?.tools ?? []).map((tool) => wrap(server, tool, taken));
+			const tools = (cache[server.name]?.tools ?? []).map((tool) => wrap(server, tool, taken, previous));
 			if (tools.length === 0) continue;
 			count += tools.length;
 			const name = `mcp-${server.name}`;
@@ -898,6 +922,13 @@ export function startMcp(registry: Registry, changed: () => void): Mcp {
 				signingIn: signing.get(entry.name)?.url ?? null,
 			})),
 		computerProblem: () => problems.get(COMPUTER) ?? null,
+		bindings: () => new Map(bindings),
+		prepareComputer: async () => {
+			const server = servers.get(COMPUTER);
+			if (!computerOn() || !server) throw Error('Computer use is unavailable');
+			await refresh(server);
+			if (server !== servers.get(COMPUTER) || !computerOn()) throw Error('Computer access changed');
+		},
 		closeAll: () => servers.forEach((server) => server.kill()),
 	};
 }

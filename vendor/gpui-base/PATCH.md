@@ -102,3 +102,13 @@ its end and followed the tail; scrolling up out of one landed thousands of point
 limit, since the old document stands in for it. Tests `the_first_text_of_a_view_is_parsed_at_once` and the changed
 `large_markdown_and_html_full_replacements_wait_for_background_executor` run only from a checkout of gpui-base.
 Report it upstream; remove it when a `TextView` keeps a height while its first parse runs.
+
+## Native keyboard ownership when an input takes focus on Mac
+
+`input/base/state.rs` returns the keyboard from a WKWebView to GPUI on input focus, and on an explicit focus
+request for an already focused field. `input/base/native.rs` only does this when the window’s current AppKit
+responder is the web view or one of its subviews. Do not do it every paint: clicking back into the page must work.
+The web view’s mouse hit test alone cannot cover focus handed to a field by script or shortcut.
+
+Remove when the platform synchronizes the native responder on text focus. Click into a scrolling page, focus the
+notch without a second mouse press, then send native a, Space, b. Inspect the actual draft, not OCR.

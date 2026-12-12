@@ -116,3 +116,50 @@ export function dropTo(where, files) {
   if (where.space !== undefined && where.notch === "none") return { to: "nowhere", files };
   return { to: where.space !== undefined ? "notch" : where.chat === undefined ? "home" : "chat", files };
 }
+
+/**
+ * One pass per revision, not one search through the old list per chat and another per sidebar row.
+ * Only a conversation that finished out of sight gets a new unread mark.
+ * @template {{ id: number, space?: string, busy: boolean }} T
+ * @param {T[]} list @param {Map<number, T>} before @param {number | undefined} shown @param {Set<number>} unread
+ */
+export function indexChats(list, before, shown, unread) {
+  /** @type {Map<number, T>} */
+  const byId = new Map();
+  /** @type {Set<string>} */
+  const busySpaces = new Set();
+  let icons = false;
+  for (const chat of list) {
+    byId.set(chat.id, chat);
+    if (chat.space !== undefined) {
+      icons = true;
+      if (chat.busy) busySpaces.add(chat.space);
+    }
+    if (before.get(chat.id)?.busy && !chat.busy && shown !== chat.id) unread.add(chat.id);
+  }
+  return { byId, busySpaces, icons };
+}
+
+const CHAT_BATCH = 100;
+
+/**
+ * Filter first: the hundred newest conversations of this tab, not just its share of the global hundred.
+ * One extra match tells us to offer Show older. Resolve a space's ancestry only once per list.
+ * @template {{ space?: string }} T
+ * @param {T[]} chats @param {number | undefined} limit @param {string | undefined} root @param {(id: string) => string} topOf
+ * @returns {{ rows: T[], next?: number }}
+ */
+export function chatPage(chats, limit = CHAT_BATCH, root, topOf) {
+  const rows = [];
+  const matches = new Map();
+  for (const chat of chats) {
+    if (root !== undefined) {
+      if (chat.space === undefined) continue;
+      if (!matches.has(chat.space)) matches.set(chat.space, topOf(chat.space) === root);
+      if (!matches.get(chat.space)) continue;
+    }
+    if (rows.length === limit) return { rows, next: limit + CHAT_BATCH };
+    rows.push(chat);
+  }
+  return { rows };
+}

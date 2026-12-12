@@ -45,6 +45,8 @@ rsync -a "$RG/" "$RES/bin/"
 # The licences of everything compiled or copied in (scripts/licenses.mjs), and Spaces' own.
 "$NODE" scripts/licenses.mjs "$RES/THIRD-PARTY-LICENSES.txt"
 cp LICENSE NOTICE "$RES/"
+# No Swift toolchain needed on the person's Mac. sign.sh re-signs every Mach-O for a distribution build.
+sh scripts/on-device.sh "$RES/bin"
 
 cat > "$NEW/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

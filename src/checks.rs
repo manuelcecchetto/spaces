@@ -30,9 +30,10 @@ pub fn run(directory: PathBuf, entries: Vec<String>, components: FrozenComponent
 
     // Headless is a Mac app without a Dock icon; on Windows it is one that opens no window at all, and the check needs
     // one (it is never shown, `show: false` below).
-    crate::app()
-        .with_windowing(if cfg!(windows) { WindowingRequest::Windowed(GraphicalEnvironment::detect()) } else { WindowingRequest::Headless })
-        .with_assets(AppAssets::new(directory.clone()))
+    let picture = entries == ["--picture"];
+    // The preview may use the built-in icons, never a path from the person's uploads.
+    let app = if picture { crate::app().with_assets(gpui_kit::assets::AllAssets) } else { crate::app().with_assets(AppAssets::new(directory.clone())) };
+    app.with_windowing(if cfg!(windows) { WindowingRequest::Windowed(GraphicalEnvironment::detect()) } else { WindowingRequest::Headless })
         .run(move |cx| {
             gpui_shell::init_with_components(cx, &components);
             crate::theme::apply(cx);
@@ -46,22 +47,48 @@ pub fn run(directory: PathBuf, entries: Vec<String>, components: FrozenComponent
                 Ok(runtime) => runtime,
                 Err(error) => fail(&format!("the script runtime did not start: {error:#}")),
             };
+            // The same disconnected runtime can picture the empty state of a *local* view. Unlike a look it
+            // never has a brain, and storage is the disposable directory's, not the running app's.
+            let bounds = if picture { size(px(840.), px(420.)) } else { size(px(320.), px(240.)) };
             let options = WindowOptions {
                 show: false,
                 focus: false,
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(320.), px(240.)), cx))),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, bounds, cx))),
                 ..Default::default()
             };
-            let mut build = |_: &mut Window, cx: &mut App| -> AnyView { cx.new(|_| Empty).into() };
+            // Let the component registry wrap the view as usual: an input needs its Root during layout.
+            let mut build = |window: &mut Window, cx: &mut App| -> AnyView {
+                if picture {
+                    runtime.try_load(&directory, window, cx).unwrap_or_else(|e| fail(&format!("could not load the entry: {e:#}"))).into()
+                } else {
+                    cx.new(|_| Empty).into()
+                }
+            };
             let opened = match window_opener {
                 Some(open) => open(cx, options, &mut build),
-                None => cx.open_window(options, |_, cx| cx.new(|_| Empty)).map(Into::into),
+                None => cx.open_window(options, |window, cx| {
+                    let inner = build(window, cx);
+                    cx.new(|_| Preview(inner))
+                }).map(Into::into),
             };
             let window = match opened {
                 Ok(window) => window,
                 Err(error) => fail(&format!("no window could be opened to check in: {error:#}")),
             };
 
+            if picture {
+                let result = window.update(cx, |_, window, cx| -> anyhow::Result<()> {
+                    window.draw(cx).clear(cx);
+                    let frame = window.render_to_image()?;
+                    let small = image::imageops::resize(&frame, 560, 280, image::imageops::FilterType::Triangle);
+                    small.save(directory.join(".check.png"))?;
+                    Ok(())
+                });
+                if let Err(error) = result.and_then(|outcome| outcome) {
+                    fail(&format!("could not picture the entry: {error:#}"));
+                }
+                std::process::exit(0);
+            }
             for entry in &entries {
                 let error = check(&runtime, &directory, &manifest, entry, window, cx).err();
                 println!("{}", json!({ "entry": entry, "error": error }));
@@ -70,6 +97,14 @@ pub fn run(directory: PathBuf, entries: Vec<String>, components: FrozenComponent
             std::process::exit(0);
         });
     unreachable!("the check exits from inside the application loop")
+}
+
+struct Preview(AnyView);
+
+impl Render for Preview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.0.clone()
+    }
 }
 
 /// Loads `entry` as the app's entry and draws it once.

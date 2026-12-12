@@ -37,6 +37,9 @@
 //! view is prepainted, it moves back below it. Overlays drawn over a native
 //! surface hosted on the overlay surface are then covered by it.
 
+#[cfg(windows)]
+#[path = "page_input.rs"]
+mod page_input;
 use crate::window::PaintIndex;
 use crate::{
     Bounds, DevicePixels, DispatchEventResult, Hitbox, HitboxBehavior, HitboxId, MouseButton,
@@ -623,6 +626,22 @@ pub(crate) fn record_input(window: &mut Window, id: HitboxId) {
 
 pub(crate) fn finish_input(window: &mut Window) {
     synchronize_geometry(window);
+    #[cfg(windows)]
+    {
+        let mut state = window.fast_composition.0.borrow_mut();
+        for page in state.pages.values_mut() {
+            page.reconcile(window.next_frame.hitboxes.iter()
+                .filter(|h| !h.bounds.intersect(&h.content_mask.bounds).is_empty())
+                .map(|h| h.id));
+        }
+        if state.pointer_capture.is_some_and(|id| !visible_surface(&state, id)) {
+            state.pointer_capture = None;
+            state.pressed_buttons.clear();
+        }
+        if state.hovered_native.is_some_and(|id| !visible_surface(&state, id)) {
+            state.hovered_native = None;
+        }
+    }
     let scale = window.scale_factor();
     let state = window.fast_composition.0.borrow();
     let input = &mut window.next_frame.fast_composition_input;
@@ -752,6 +771,8 @@ pub(crate) struct WindowCompositionState {
     input_order: Vec<CompositionSurfaceId>,
     visible: FxHashMap<CompositionSurfaceId, Rc<Cell<bool>>>,
     input_handlers: FxHashMap<CompositionSurfaceId, Rc<RefCell<NativeInputHandler>>>,
+    #[cfg(windows)]
+    pages: FxHashMap<CompositionSurfaceId, page_input::PageInput<HitboxId>>,
     pointer_capture: Option<CompositionSurfaceId>,
     pressed_buttons: Vec<MouseButton>,
     hovered_native: Option<CompositionSurfaceId>,
@@ -794,6 +815,8 @@ impl Default for WindowCompositionHandle {
             input_order: Vec::new(),
             visible: FxHashMap::default(),
             input_handlers: FxHashMap::default(),
+            #[cfg(windows)]
+            pages: FxHashMap::default(),
             pointer_capture: None,
             pressed_buttons: Vec::new(),
             hovered_native: None,
@@ -918,6 +941,15 @@ impl WindowCompositionSurface {
 pub struct WindowComposition<'a> {
     platform_window: &'a dyn PlatformWindow,
     state: Rc<RefCell<WindowCompositionState>>,
+}
+
+#[cfg(windows)]
+impl Window {
+    /// Associate a WebView2 surface with its current prepaint hitbox, or park it.
+    pub fn page_input_hitbox(&self, id: CompositionSurfaceId, hitbox: Option<HitboxId>) {
+        self.fast_composition.0.borrow_mut().pages.insert(id,
+            page_input::PageInput { hitbox, active: false });
+    }
 }
 
 impl WindowComposition<'_> {
@@ -1076,6 +1108,8 @@ impl WindowComposition<'_> {
             return Err(error);
         }
         let mut state = self.state.borrow_mut();
+        #[cfg(windows)]
+        state.pages.remove(&surface);
         state.visible.remove(&surface);
         state.input_handlers.remove(&surface);
         if state.pointer_capture == Some(surface) {
@@ -1478,6 +1512,8 @@ fn input_bounds(
 ) -> Option<Bounds<Pixels>> {
     let mut current = Some(surface);
     while let Some(id) = current {
+        #[cfg(windows)]
+        if state.pages.get(&id).is_some_and(|page| !page.active) { return None; }
         state.tree.kind(id).ok()?;
         if state.visible.get(&id).is_some_and(|visible| !visible.get()) {
             return None;
@@ -1493,6 +1529,8 @@ fn input_bounds(
 fn visible_surface(state: &WindowCompositionState, surface: CompositionSurfaceId) -> bool {
     let mut current = Some(surface);
     while let Some(id) = current {
+        #[cfg(windows)]
+        if state.pages.get(&id).is_some_and(|page| !page.active) { return false; }
         if state.tree.kind(id).is_err() || state.visible.get(&id).is_some_and(|v| !v.get()) {
             return false;
         }

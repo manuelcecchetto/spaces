@@ -1737,6 +1737,11 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     /// Focus the input field.
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        // A second click can return from the page to an already focused field.
+        #[cfg(target_os = "macos")]
+        if self.focus_handle.is_focused(window) {
+            crate::input::native::reclaim_web_keyboard(window);
+        }
         self.focus_handle.focus(window, cx);
         self.blink_cursor.update(cx, |cursor, cx| {
             cursor.start(cx);
@@ -4027,7 +4032,9 @@ impl<M: InputModeKind> InputBaseState<M> {
             && window.is_window_active()
     }
 
-    fn on_focus(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_focus(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        crate::input::native::reclaim_web_keyboard(_window);
         self.blink_cursor.update(cx, |cursor, cx| {
             cursor.start(cx);
         });

@@ -15,13 +15,13 @@ import { loadPele } from "./diagram.js";
 import { loadMath } from "./math.js";
 import Notch, { notchOpen } from "./notch.js";
 import { RAIL, SIDE, SIDE_LEAST, SIDE_MOST, ZOOMS } from "./layout.js";
-import { badgeOf, badgeSource, dropTo, notchPlace, ordered } from "./lib/rows.js";
+import { badgeOf, badgeSource, dropTo, indexChats, notchPlace, ordered } from "./lib/rows.js";
 import Home from "./home.js";
 import Question from "./question.js";
 import { knowSpaces } from "./answer.js";
 import Settings, { SECTIONS, sectionOf, spaceSection } from "./settings.js";
 import { answered, app, chats, data, follow, kept, local, noting, settings, updates, writtenHere } from "./lib/brain.js";
-import { away, computers, emit, linked, on } from "./lib/bus.js";
+import { away, emit, linked, on } from "./lib/bus.js";
 import { route } from "./lib/links.js";
 import { ago } from "./lib/format.js";
 import { family, runCost, runLabel } from "./runs.js";
@@ -128,6 +128,10 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
     const open = JSON.parse(window.sessionStorage.getItem("open") ?? "{}");
     /** @type {ChatRow[]} */
     this.chats = [];
+    /** @type {ReturnType<typeof indexChats<ChatRow>>} */
+    this.chatIndex = indexChats(this.chats, new Map(), undefined, new Set());
+    /** Conversations shown, by tab (undefined for all chats). @type {Map<string | undefined, number>} */
+    this.chatLimits = new Map();
     /** @type {Space[]} */
     this.spaces = [];
     /** The conversation the sheet shows. With none, and no space, it shows home. @type {number | undefined} */
@@ -272,8 +276,6 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
     this.unread = new Set(kept("unread", []));
     /** The conversation whose menu is open. @type {number | undefined} */
     this.menuFor = undefined;
-    /** Whether the menu of the Spaces this window shows (`switcher`) is open. */
-    this.sidesOpen = false;
     /** The space whose menu is open, from a right click on its row. @type {string | undefined} */
     this.spaceMenu = undefined;
     /** The press on "Hold to delete" under way: which space, and which press. @type {{ space: string, n: number } | undefined} */
@@ -386,8 +388,6 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       this.askCrashReports(cx);
     });
     chats.followLink(cx);
-    // A computer was paired or forgotten: the switcher's list is read again.
-    on(cx, "computers", () => undefined);
     on(cx, "onboarding", (what, cx) => (what === "close" ? this.unintroduce(cx) : this.introduce(cx)));
     /** Why a new version of the app is waiting, while one is: Settings › General says so, and its rows carry a dot. @type {string | null} */
     this.behind = null;
@@ -492,11 +492,11 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       if (typeof message?.url !== "string") return;
       const routed = route(message.url, this.spaces.map((entry) => entry.id));
       if (routed !== null && "open" in routed) emit("open", routed.open);
-      // A link someone shared: kept in Shared and opened there (spaces/shared/links.js).
+      // Resolve our own links before saving anything as a guest.
       if (routed !== null && "shared" in routed)
         void import("./spaces/shared/links.js")
-          .then(({ keep }) => keep(routed.shared))
-          .then((link) => emit("open", { space: "shared", page: "link", id: link.id, title: link.name }))
+          .then(({ destination }) => destination(routed.shared, this.spaces.map((entry) => entry.id)))
+          .then((target) => emit("open", target))
           .catch((error) => console.error(`a shared link: ${error}`));
     });
     // A click on the agent's notification (`src/notify.rs`): its conversation, in its space's notch when it has one.
@@ -604,23 +604,20 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
 
   /** Takes the new list of conversations, and notes the ones that finished out of sight. @param {ChatRow[]} list @param {Context} cx */
   listed(list, cx) {
-    for (const chat of list) {
-      const before = this.chats.find((known) => known.id === chat.id);
-      // In sight as the sheet's conversation, or in the notch of the open space, which says when it is done.
-      const shown = this.spaceId === undefined ? this.chatId === chat.id : this.along() === chat.id;
-      if (before?.busy && !chat.busy && !shown) this.unread.add(chat.id);
-      kept.save("unread", [...this.unread]);
-    }
+    const shown = this.spaceId === undefined ? this.chatId : this.along();
+    const unread = this.unread.size;
+    this.chatIndex = indexChats(list, this.chatIndex.byId, shown, this.unread);
+    if (this.unread.size !== unread) kept.save("unread", [...this.unread]);
     this.chats = list;
     // A conversation brought along to a space that has since moved there is that space's own; one that was deleted
     // is no longer brought along anywhere, and the notch holds the space's own again.
     let unattached = false;
     for (const [space, id] of Object.entries(this.attached)) {
-      const row = list.find((chat) => chat.id === id);
+      const row = this.chatIndex.byId.get(id);
       if (row === undefined ? id >= 0 : row.space === space) ((unattached = true), delete this.attached[space]);
     }
     if (unattached) (this.hand(), this.remember());
-    this.first ??= new Set(list.map((chat) => chat.id));
+    this.first ??= new Set(this.chatIndex.byId.keys());
     this.loaded("chats", cx);
     // The conversation that was open is gone: home, when it is what the sheet shows. `chatId` still names it while a
     // space or Settings is in front, and the person stays there: it is only forgotten, so leaving Settings or the
@@ -633,7 +630,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
   gone() {
     const id = this.chatId;
     if (id === undefined || id < 0 || !this.runsKnown || this.loading.has("chats")) return;
-    if (this.chats.some((chat) => chat.id === id) || this.runs.some((run) => run.chat === id)) return;
+    if (this.chatIndex.byId.has(id) || this.runs.some((run) => run.chat === id)) return;
     if (this.trail.length === 0 && this.section === undefined) emit("select", undefined);
     else ((this.chatId = undefined), this.remember());
   }
@@ -652,10 +649,11 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
 
   /** Tells the conversation in full the name of its space, for its way back (`back`); none for one of no space. */
   backing() {
-    const home = this.chatId === undefined ? this.newIn : this.chats.find((chat) => chat.id === this.chatId)?.space;
+    const home = this.chatId === undefined ? this.newIn : this.chatIndex.byId.get(this.chatId)?.space;
     // A run's way back is the conversation that started it.
     const run = this.run();
-    const starter = run === undefined ? undefined : this.chats.find((chat) => chat.id === family([run], this.chats).under.keys().next().value);
+    const parent = run === undefined ? undefined : family([run], this.chatIndex.byId).under.keys().next().value;
+    const starter = parent === undefined ? undefined : this.chatIndex.byId.get(parent);
     const name = starter?.title ?? (home === undefined ? undefined : this.spaces.find((entry) => entry.id === home)?.name);
     const space = this.chatId === undefined ? this.newIn : undefined;
     const said = JSON.stringify([name, space, run?.status, run?.usage?.cost]);
@@ -705,7 +703,8 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
    * first; the others after them, by id, as they always were. @param {Space[]} spaces
    */
   inOrder(spaces) {
-    return ordered(spaces, (id) => this.placed[id]?.order ?? spaces.find((entry) => entry.id === id)?.order);
+    const ranks = new Map(spaces.map((entry) => [entry.id, entry.order]));
+    return ordered(spaces, (id) => this.placed[id]?.order ?? ranks.get(id));
   }
 
   /**
@@ -964,9 +963,9 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
     if (this.section !== undefined) return this.leave(cx);
     // From a run, back to the conversation that started it.
     const run = this.trail.length === 0 ? this.run() : undefined;
-    const starter = run === undefined ? undefined : family([run], this.chats).under.keys().next().value;
+    const starter = run === undefined ? undefined : family([run], this.chatIndex.byId).under.keys().next().value;
     if (starter !== undefined) return void emit("select", starter);
-    const chat = this.trail.length === 0 && this.section === undefined ? this.chats.find((entry) => entry.id === this.chatId) : undefined;
+    const chat = this.trail.length === 0 && this.chatId !== undefined ? this.chatIndex.byId.get(this.chatId) : undefined;
     if (chat?.space !== undefined && this.spaces.some((entry) => entry.id === chat.space)) {
       emit("beside", { space: chat.space, chat: null });
       chats.use(chat.space, chat.id);

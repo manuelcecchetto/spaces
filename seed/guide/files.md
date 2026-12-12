@@ -8,7 +8,7 @@ import { image } from "gpui-kit";
 import { photo } from "../../parts.js";
 import { attachments } from "../../ui.js";
 
-const [file] = await files.pick({ multiple: false, prompt: "Use photo" });   // the system's dialog, on a phone its photo library; [] when closed
+const [file] = await files.pick({ multiple: false, prompt: "Use photo" });   // the system's dialog; on a phone a menu of its photo library, camera and Files; [] when closed
 const [shot] = await files.photos("camera");                                 // a phone's camera (or "library"); rejects on a Mac
 if (file) agent.here("meals", "Estimate this meal and add it to meals/log for today.", { files: [file] });
 

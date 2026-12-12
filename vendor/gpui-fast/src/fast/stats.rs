@@ -305,3 +305,29 @@ impl Window {
         lines
     }
 }
+
+// Spaces: one sample for each real draw, including redraws from retained trees (no script render).
+// Never reset the counters: telemetry and the ten-second script profiler use them too.
+#[cfg(all(feature = "test-support", not(target_family = "wasm")))]
+impl Window {
+    pub(crate) fn begin_frame_sample(&self) -> Option<(&'static std::ffi::OsStr, LayoutStats, std::time::Instant)> {
+        static PATH: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
+        let path = PATH.get_or_init(|| std::env::var_os("SPACES_FRAME_LOG")).as_deref()?;
+        Some((path, self.layout_stats(), std::time::Instant::now()))
+    }
+
+    pub(crate) fn finish_frame_sample(&self, (path, before, start): (&std::ffi::OsStr, LayoutStats, std::time::Instant)) {
+        use std::{io::Write, time::SystemTime};
+        let elapsed = start.elapsed().as_micros();
+        let t = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_micros();
+        let after = self.layout_stats();
+        if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(log, "{t},{:?},{elapsed},{},{},{},{},{}",
+                self.window_handle().window_id(), self.layout_node_count(),
+                (after.build_time.saturating_sub(before.build_time)).as_micros(),
+                (after.prepaint_time.saturating_sub(before.prepaint_time)).as_micros(),
+                (after.paint_time.saturating_sub(before.paint_time)).as_micros(),
+                after.views_built.saturating_sub(before.views_built));
+        }
+    }
+}

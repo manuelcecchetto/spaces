@@ -11,7 +11,7 @@
 pub use ios::scan;
 
 #[cfg(not(target_os = "ios"))]
-pub fn scan() -> Result<async_channel::Receiver<Option<String>>, String> {
+pub fn scan() -> Result<async_channel::Receiver<Result<Option<String>, String>>, String> {
     Err("Scanning is for a phone.".into())
 }
 
@@ -49,7 +49,7 @@ mod ios {
     }
 
     struct Ivars {
-        reply: async_channel::Sender<Option<String>>,
+        reply: async_channel::Sender<Result<Option<String>, String>>,
     }
 
     define_class!(
@@ -69,10 +69,8 @@ mod ios {
                 for object in objects.iter() {
                     let text: Option<Retained<NSString>> = unsafe { msg_send![&*object, stringValue] };
                     let Some(text) = text.map(|text| text.to_string()) else { continue };
-                    if crate::remote::Pairing::from_link(text.trim()).is_some() {
-                        finish(Some(text.trim().to_owned()));
-                        return;
-                    }
+                    finish(Some(text.trim().to_owned()));
+                    return;
                 }
             }
 
@@ -84,7 +82,7 @@ mod ios {
     );
 
     impl Delegate {
-        fn new(reply: async_channel::Sender<Option<String>>, mtm: MainThreadMarker) -> Retained<Self> {
+        fn new(reply: async_channel::Sender<Result<Option<String>, String>>, mtm: MainThreadMarker) -> Retained<Self> {
             let this = Self::alloc(mtm).set_ivars(Ivars { reply });
             unsafe { msg_send![super(this), init] }
         }
@@ -96,7 +94,7 @@ mod ios {
         unsafe {
             let _: () = msg_send![&*open.session, stopRunning];
         }
-        drop(open.delegate.ivars().reply.try_send(link));
+        drop(open.delegate.ivars().reply.try_send(Ok(link)));
         open.controller.dismissViewControllerAnimated_completion(true, None);
     }
 
@@ -124,7 +122,7 @@ mod ios {
         Ok(unsafe { msg_send![device, authorizationStatusForMediaType: AVMediaTypeVideo] })
     }
 
-    pub fn scan() -> Result<async_channel::Receiver<Option<String>>, String> {
+    pub fn scan() -> Result<async_channel::Receiver<Result<Option<String>, String>>, String> {
         let mtm = MainThreadMarker::new().ok_or("the scanner opens from the main thread")?;
         if OPEN.with(|open| open.borrow().is_some()) {
             return Err("The scanner is already open.".into());
@@ -139,10 +137,10 @@ mod ios {
                     let Some(reply) = reply.lock().unwrap().take() else { return };
                     let then = block2::RcBlock::new(move || {
                         let opened = MainThreadMarker::new().ok_or(String::new()).and_then(|mtm| {
-                            if granted.as_bool() { present(reply.clone(), mtm) } else { Err(String::new()) }
+                            if granted.as_bool() { present(reply.clone(), mtm) } else { Err("Allow camera access in Settings › Spaces to scan a pairing code.".into()) }
                         });
-                        if opened.is_err() {
-                            drop(reply.try_send(None));
+                        if let Err(error) = opened {
+                            drop(reply.try_send(Err(error)));
                         }
                     });
                     unsafe { objc2_foundation::NSOperationQueue::mainQueue().addOperationWithBlock(&then) };
@@ -157,7 +155,7 @@ mod ios {
         Ok(answer)
     }
 
-    fn present(reply: async_channel::Sender<Option<String>>, mtm: MainThreadMarker) -> Result<(), String> {
+    fn present(reply: async_channel::Sender<Result<Option<String>, String>>, mtm: MainThreadMarker) -> Result<(), String> {
         let top = top(mtm).ok_or("there is no window to show the scanner over")?;
         unsafe {
             let device: Option<Retained<AnyObject>> = msg_send![class(c"AVCaptureDevice")?, defaultDeviceWithMediaType: AVMediaTypeVideo];

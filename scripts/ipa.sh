@@ -70,6 +70,7 @@ security cms -D -i "$APP/embedded.mobileprovision" > "$WORK/profile.plist"
 $P -x -c "Print :Entitlements" "$WORK/profile.plist" > "$WORK/entitlements.plist"
 $P -c "Delete :keychain-access-groups" -c "Add :keychain-access-groups array" -c "Add :keychain-access-groups:0 string SZZ5WBV4PY.app.usespaces.phone" \
   -c "Add :keychain-access-groups:1 string $SHARED" "$WORK/entitlements.plist"
+"$ROOT/ios/push-environment.sh" prepare "$APP" "$WORK/entitlements.plist" production
 security unlock-keychain -p "$(cat "$SIGNING/keychain-password")" "$KEYCHAIN"
 # The notification extension (ios/notify), which opens pushes sealed by the Mac, with its own App Store profile.
 NX=$(VERSION=$VERSION BUILD=$BUILD "$ROOT/ios/notify/build.sh" "$APP")
@@ -108,6 +109,8 @@ if [ -n "${WATCH_APP:-}" ]; then
   codesign --verify --strict --deep "$APP"
 fi
 
+# The optional Watch step signs the phone again. Check the signature that will actually ship.
+"$ROOT/ios/push-environment.sh" verify "$APP"
 rm -f "$OUT/Spaces.ipa"
 (cd "$WORK" && /usr/bin/ditto -c -k --sequesterRsrc --keepParent Payload "$OUT/Spaces.ipa")
 echo "$OUT/Spaces.ipa $VERSION ($BUILD)"

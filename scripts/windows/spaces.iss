@@ -5,7 +5,7 @@
 ; It asks how this computer uses Spaces: its own spaces, with the agent and a brain here, or a window of the Spaces
 ; open on another computer (a Mac, another PC), as an iPhone is. For the second it takes the link that computer's
 ; Settings › Devices › Connect another computer copied, and leaves it in %LOCALAPPDATA%\Spaces Client\pairing.link,
-; which the program takes in at its start (`take_pairing_link` in src/kernel.rs) and then runs no brain of its own.
+; which the program takes in at start (src/sides.rs). Only a fresh client deployment omits the personal brain.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -80,15 +80,43 @@ begin
   Result := ExpandConstant('{localappdata}\Spaces Client');
 end;
 
+function OwnHome(): String;
+begin
+  Result := ExpandConstant('{localappdata}\Spaces');
+end;
+
+function HasHome(): Boolean;
+begin
+  Result := DirExists(OwnHome() + '\app') or FileExists(OwnHome() + '\brain.sqlite');
+end;
+
 function IsClient(): Boolean;
 begin
-  Result := ModePage.SelectedValueIndex = 1;
+  Result := (ModePage.SelectedValueIndex = 1) and not HasHome();
 end;
 
 function WasClient(): Boolean;
+var
+  Saved: AnsiString;
+  Slot: Integer;
+  Name: String;
 begin
-  Result := FileExists(ClientHome() + '\pairing.json') or FileExists(ClientHome() + '\pairing.link')
-    or FileExists(ClientHome() + '\pairing.forgotten.json');
+  Result := False;
+  if HasHome() then Exit;
+  if LoadStringFromFile(OwnHome() + '\desktop-role', Saved) then begin
+    Result := Trim(String(Saved)) = 'client';
+    Exit;
+  end;
+  { A saved credential alone does not say this installation was a client. }
+  if not LoadStringFromFile(OwnHome() + '\side', Saved) then Saved := '';
+  for Slot := 1 to 32 do begin
+    Name := 'Spaces Client';
+    if Slot > 1 then Name := Name + ' ' + IntToStr(Slot);
+    if (Trim(String(Saved)) = Name) or FileExists(ExpandConstant('{localappdata}\') + Name + '\pairing.link') then begin
+      Result := True;
+      Exit;
+    end;
+  end;
 end;
 
 { For an unattended install: /CONNECT=<link> installs as a window of that computer's Spaces, /OWN as its own. }
@@ -98,7 +126,7 @@ var
 begin
   ModePage := CreateInputOptionPage(wpWelcome, 'How will you use Spaces here?',
     'Spaces can keep your spaces on this computer, or show the ones of Spaces open on another computer.',
-    'Choose one. You can change it by running this installer again.', True, False);
+    'Use a client only if you want to run the agent on the other computer.', True, False);
   ModePage.Add('New Spaces on this computer'#13#10'Your own spaces, conversations and agent, kept here.');
   ModePage.Add('Connect to Spaces on another computer'#13#10'A window of the Spaces open on your Mac or another PC, over your network or Tailscale.');
   if WasClient() then ModePage.SelectedValueIndex := 1 else ModePage.SelectedValueIndex := 0;
@@ -117,7 +145,7 @@ end;
 { The link page only for a client; one already connected may keep its pairing by leaving the link empty. }
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
-  Result := (PageID = LinkPage.ID) and not IsClient();
+  Result := ((PageID = ModePage.ID) and HasHome()) or ((PageID = LinkPage.ID) and not IsClient());
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -127,7 +155,7 @@ begin
   Result := True;
   if CurPageID = LinkPage.ID then begin
     Link := Trim(LinkPage.Values[0]);
-    if (Link = '') and FileExists(ClientHome() + '\pairing.json') then Exit;
+    if (Link = '') and WasClient() then Exit;
     if Pos('spaces://pair#', Link) <> 1 then begin
       MsgBox('That is not a Spaces link. It starts with spaces://pair# — copy it again on the other computer.', mbError, MB_OK);
       Result := False;
@@ -140,17 +168,19 @@ var
   Link: String;
 begin
   if CurStep <> ssPostInstall then Exit;
+  { A silent upgrade without an explicit choice preserves the existing role and legacy evidence. }
+  if WizardSilent() and (ExpandConstant('{param:CONNECT|}') = '') and (ExpandConstant('{param:OWN|0}') = '0') then Exit;
+  ForceDirectories(OwnHome());
   if IsClient() then begin
+    SaveStringToFile(OwnHome() + '\desktop-role', 'client', False);
     Link := Trim(LinkPage.Values[0]);
     if Link <> '' then begin
       ForceDirectories(ClientHome());
       SaveStringToFile(ClientHome() + '\pairing.link', Link, False);
     end;
   end else begin
-    { Its own spaces from now on: the window no longer reaches the other computer. Its copy of that app stays, unused. }
-    DeleteFile(ClientHome() + '\pairing.json');
-    DeleteFile(ClientHome() + '\pairing.link');
-    DeleteFile(ClientHome() + '\pairing.forgotten.json');
+    { Keeping a personal desktop does not revoke or erase device pairings. }
+    SaveStringToFile(OwnHome() + '\desktop-role', 'personal', False);
   end;
 end;
 

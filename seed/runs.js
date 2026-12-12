@@ -15,10 +15,9 @@ export const SHOWN = 30;
 /**
  * The runs by the listed conversation that started them, oldest first, and the ones nobody listed started (a timer,
  * an addition, a conversation since deleted), newest first. A run started by another run stands with that one's.
- * @param {Run[]} runs @param {{ id: number }[]} chats @returns {{ under: Map<number, Run[]>, loose: Run[] }}
+ * @param {Run[]} runs @param {{ has(id: number): boolean }} listed @returns {{ under: Map<number, Run[]>, loose: Run[] }}
  */
-export function family(runs, chats) {
-  const listed = new Set(chats.map((chat) => chat.id));
+export function family(runs, listed) {
   const byChat = new Map(runs.map((run) => [run.chat, run]));
   /** @type {Map<number, Run[]>} */
   const under = new Map();

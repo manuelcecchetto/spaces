@@ -9,7 +9,7 @@ import { ShimmerText, Spinner } from "gpui-component";
 import { arrived, enter, motion } from "./motion.js";
 import { depth, dim, frame, radius, sans, shade, shape, space, tone, type } from "./theme.js";
 import { back, emit } from "./lib/bus.js";
-import { agent, files, updates } from "./lib/brain.js";
+import { SOURCES, agent, files, updates } from "./lib/brain.js";
 import { ago } from "./lib/format.js";
 import { phone } from "host";
 import { platform } from "os";
@@ -422,11 +422,6 @@ export const photoMenu = (id, state, button, onPicked, cx) => {
         } }, cx)));
   }
   const take = (/** @type {"library" | "camera" | "files"} */ source) => (/** @type {unknown} */ _event, /** @type {Context} */ cx) => pick(cx, source);
-  const SOURCES = [
-    { id: "library", title: "Photo library", symbol: "photo.on.rectangle" },
-    { id: "camera", title: "Take a photo", symbol: "camera" },
-    { id: "files", title: "Files", symbol: "folder" },
-  ];
   // A phone app with the system's menu: the Popover below only shows if that menu cannot open.
   const native = typeof host.menu === "function";
   /** The "+" pressed: the system's menu from where it is, else the one drawn here. @param {any} event @param {Context} cx */

@@ -20,6 +20,8 @@ components as well as the values in `theme.js`, and replaces the rules here that
   does the act. A file opens there, a download lands there, the file dialog and the browser are that device's, and
   what only makes sense on the brain's computer (its Finder, its settings file, its system permissions) is not
   offered there. Nothing pressed on one device ever shows up on another's screen, except the state they share.
+- Keep one home. An invited space opens alongside the person's spaces, with their navigation and agent intact.
+  Device pairing belongs in Settings, not a computer menu in the sidebar.
 - Things keep their place. The sidebar narrows to a rail and its icons do not move; a label fades instead of
   jumping; a menu opens from the control that owns it. In the rail, the spaces within a space fly out beside its
   icon, and the pointer may take a diagonal path to them without the flyout changing under it.

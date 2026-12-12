@@ -33,6 +33,7 @@ export const MODES = [
 export function openShare(entry, look) {
   look = { ...look, dark: look.colors === tone({ theme: () => ({ is_dark: true }) }) };
   const state = {
+    // Until the first preview answers: then the mode the space's share.json starts its links on (a game: Co-edit).
     mode: "watch",
     /** @type {any} */ preview: null,
     loading: true,
@@ -50,11 +51,12 @@ export function openShare(entry, look) {
     state.live = (await call("watch", { topic: "shares/state", rev: 0 }).catch(() => null))?.value?.live ?? {};
     redraw();
   };
+  let first = true;
   const load = () => {
     state.loading = true;
     state.error = null;
-    call("shares.preview", { space: entry.space, mode: state.mode })
-      .then((preview) => (state.preview = preview))
+    call("shares.preview", first ? { space: entry.space } : { space: entry.space, mode: state.mode })
+      .then((preview) => ((state.preview = preview), first && preview?.mode && (state.mode = preview.mode), (first = false)))
       .catch(fail)
       .finally(() => ((state.loading = false), redraw()));
   };
