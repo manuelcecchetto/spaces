@@ -447,3 +447,16 @@ served by a paired computer. Old kernels get a recovery action only while away, 
 Checked the full sidebar, rail, Devices and a private draft on a scratch Mac with connected and offline pairings.
 
 2026-12-12 · The standalone window loaded the optional management pages at import time. Load them only if installed. With the whole Shared directory absent, a separately staged client opened an existing entry and changed the same published ticket as the phone and Mac; with it present, Connections and the read-only draft preview also opened.
+
+2026-12-12 · Connections and placement. `window.ui/source-pins` uses a non-space owner so pinning inside
+another space never puts a connection in that space’s data. The sidebar, rail and More draw references, not
+new space modules. `levels` keeps the local space mounted and gives the expanded reader a separate scroll
+area. `source-reader.js` uses only inert blocks (or an exact validated shared document and records); no guest
+program is needed. A transient reader does not enter the saved trail or the agent’s location. The registry
+uses no source topic: refresh on open, after actions and every 20 seconds while browsing, never from closed
+pins. `brain/test/source-places.test.ts` exercises the controls and stale responses. Checked the views and
+pictured a synthetic narrow index, offer and inset with disconnected `check-views` (not device interaction).
+A pin under a space is a sidebar child; a pin in it is an inset. Neither changes the original’s rules.
+On the host the reader can stage a single-line text edit or chat message. Decisions and receipts belong
+in Connections, not in a remote program. Verified both layouts, a reviewed edit, offline refresh and
+revocation on two independent desktop homes over loopback. A narrow render is not a physical phone trial.

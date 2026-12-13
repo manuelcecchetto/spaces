@@ -186,3 +186,18 @@ rather than restoring the original approval list on completion. `scoped.test.ts`
 2026-12-12 · One home can be a scoped member, lender, dependent tool authority and future successor at once. Check the original local anchor even for collections; fence replies after membership loss. Reserved effects and completed disclosures have different recovery rules. Retirement needs a durable proof, digest and retained connection on the recipient before the old writer goes away. Exercise the [six-home trial](../relationships.md) with the editable examples removed.
 
 2026-12-12 · Numeric presses could dispatch a different handler on redraw. `Session.view` now binds the draw, device and current grant, then the source checks the final room revision. Keep `connections` host-only. A paired window uses only `connections.view` on a verified published placement. An older authority or unidentified write grant is not sufficient. `portable.test.ts` covers concurrent clicks, time-dependent actions, renewal, lost replies and replay. See [the boundary](../connections.md#publish-one-design-for-different-windows).
+
+2026-12-12 · Personal lists consume only the settled success path of Session.refresh, not emit (also called on local edits and cache changes), and cannot turn a failed private save into a connection denial. Keep the revision and the full result in the same local write. The connection topic carries no rule or private list; the editor reads them via a local-only method. See [protocol and limits](../connections.md#private-lists-from-a-connected-space).
+
+2026-12-12 · A direct source shares the listener, not membership. The single-use offer and the holder
+use different keys. Refuse direct offers on installations requiring membership admission or verification.
+`connections/source-home.ts` maps only the original's operations. `originals.ts` records the request before
+acting and checks the current rule again before dispatch. Compare the reviewed version inside the data
+transaction, after the last asynchronous read. An updater cannot join an unrelated run. Disconnecting cannot
+undo a command once dispatched. Test with `node --test brain/test/source-access.test.ts`.
+
+2026-12-12 · Edit requests are not a new permission. Store the reason under a private operation
+receipt, never on a space, task or audit event. The local owner decides against the reviewed
+revision and calls the existing space grant logic inside the receipt transaction. Test rollback
+by refusing the receipt write after granting, and check a previously drawn action at the exact
+source deadline (`brain/test/edit-requests.test.ts`).

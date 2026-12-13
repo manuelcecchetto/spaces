@@ -6,6 +6,7 @@ import { attest, evidence } from "./boundary.ts";
 import { provide } from "./borrow.ts";
 import { scoped } from "./actions.ts";
 import { conditions } from "./conditions.ts";
+import { sourceKey, serveSource } from "./sources.ts";
 import { admission } from "./admission.ts";
 import { collectionOps } from "./protocol.ts";
 import { createServer, type TLSSocket } from "node:tls";
@@ -18,6 +19,7 @@ export async function listen(db: Workspace, host: string, port: number, infer: I
 	const admit = admission(db);
 	const verify = conditions(db);
 	const ids = new WeakMap<TLSSocket, string>();
+	const sources = new WeakSet<TLSSocket>();
 	const server = createServer(
 		{
 			...options,
@@ -25,7 +27,13 @@ export async function listen(db: Workspace, host: string, port: number, infer: I
 			handshakeTimeout: 5000,
 			pskCallback(socket, id) {
 				const row = db.key(id);
-				if (!row) return null;
+				if (!row) {
+					const key = client?.sources && sourceKey(db, id);
+					if (!key || admit || verify) return null;
+					ids.set(socket, id);
+					sources.add(socket);
+					return Buffer.from(key, "hex");
+				}
 				ids.set(socket, id);
 				return Buffer.from(String(row.key), "hex");
 			},
@@ -38,6 +46,14 @@ export async function listen(db: Workspace, host: string, port: number, infer: I
 			read(socket, 420000, async (c) => {
 				socket.setTimeout(65000);
 				try {
+					if (sources.has(socket)) {
+						try {
+							const active = () => server.listening && !socket.destroyed && !closed?.aborted;
+							const value = await serveSource(db, client!.sources!.projection, id, c, active);
+							if (active()) socket.end(JSON.stringify({ value }) + "\n");
+						} catch { socket.end('{"error":"Source unavailable"}\n'); }
+						return;
+					}
 					const k = db.key(id);
 					if (!k || k.room !== c.room) throw Error("Access ended");
 					const room = String(k.room);
@@ -118,6 +134,12 @@ export async function listen(db: Workspace, host: string, port: number, infer: I
 						await verifyRun("disclose");
 						live();
 						const value = db.setups.command(db, room, id, c, { infer, verify:verifyRun });
+						socket.end(JSON.stringify({ value }) + "\n");
+						return;
+					}
+					if (c.op === "editRequest" && !k.invite && k.role !== "feed") {
+						if (c.action !== "list" && c.action !== "ask") throw Error("Owner only");
+						const value = db.editRequest(room, id, c);
 						socket.end(JSON.stringify({ value }) + "\n");
 						return;
 					}

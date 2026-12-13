@@ -244,3 +244,9 @@ something; put only a rule that holds every time in `AGENTS.md`.
 2026-12-12 · Keep a borrowed run out of ordinary chat mutations. A background run has a conversation ID too. Configuring it on a later send could carry private tool observations to a default provider. Its durable agent reference is the fence even after restart and recent-run eviction. `--borrow` exercises sends before and after completion and restart.
 
 2026-12-12 · A borrowed conversation is a private execution session, not a listed run or provider setting. `chat.borrow` may append `app.borrowed` to an active personal chat only on success. Display the initial question and final text without feeding the projection into model context. Keep choice restrictions live and abort the submission at deadline. Check `borrow-chat.test.ts` and [the two-home trial](../borrow-chat.md).
+
+2026-12-12 · Continuing another home’s chat is a new message in the original conversation, never a
+fork, steer or machine-wide agent grant. Refuse a stale, busy or archived chat or a different provider.
+Hold its tool filter through settlement: a concurrent local send or model choice must not restore tools
+inside that turn. The next local send configures its own tools. `brain/test/source-turn.test.ts` checks the
+three turns against the durable engine with a synthetic provider, including a simultaneous model choice.

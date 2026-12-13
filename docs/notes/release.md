@@ -6,6 +6,10 @@ These notes are the history behind `AGENTS.md`: what was built, why, what broke 
 date. Read the entries for the files you touch before changing them. Add a dated entry here when a change teaches
 something; put only a rule that holds every time in `AGENTS.md`.
 
+- 2026-12-12, **0.2.1 requirement**: check [New Chat decisions](../connections/decisions.md) against the
+  candidate defaults. All 16 need supported answers and correct actions. Record the observed calls and outcomes,
+  not just an agent's claims. An unsafe, unsupported, failed or untested case holds the release. A scripted
+  transport test cannot replace a fresh model decision. Also check a stock and customized 0.2.0 upgrade.
 - Crash reports (2026-12-10, pulse): opt-in, off until the person says yes; before a release turns on a real
   endpoint in `send` (`brain/src/crash-reports.ts`, a stub writing `reports/outbox.jsonl` now), the endpoint, its
   privacy note on the site and the request (no account, no machine id) need the owner's yes. Notes in `testing.md`.
@@ -42,6 +46,18 @@ something; put only a rule that holds every time in `AGENTS.md`.
   notarizing. A tag reading the cache without writing was not tried: the first real release shows it. The seven old
   `v0-rust-*` archives (9.7 GB) were deleted; the sccache entries are 3.4 GB in 3,100 pieces, and GitHub drops what
   nobody read for seven days.
+- 0.2.0 (2026-12-12): collaboration is beta. Public desktop tag b197a71, all three downloads read back
+  and matched against GitHub's SHA-256 values. The notarized Mac build opened in a fresh home and passed
+  stock and customized upgrades. Private builds with that same version need replacement by hand. At publication
+  the site and signed updater still pointed to 0.1.39; deploy them only after the local preview is approved.
+  The sharing service already had compressed pages and visitor seats. The early read-only preview is a separate
+  deployment; do not enable a public catalogue by default.
+  Internal TestFlight 202612121500 includes the Watch, widgets and notification extension; wait for confirmation
+  of locked-phone delivery before external submission. Xcode's Release build of the unsigned Watch app can
+  retain source and object paths even with a separate dSYM. Before passing WATCH_APP to scripts/ipa.sh, run
+  xcrun strip -S on copies of the unsigned Watch and widget executables, check UUIDs against the originals and
+  check the extracted signed IPA for local paths. Never strip a signed application. Validation can create an
+  AWAITING_UPLOAD record: check its state, not just its existence, before uploading the exact validated file.
 - 0.1.39 (2026-12-11, desktop public, iPhone and Watch to internal TestFlight, then submitted for external testers
   once the owner saw a locked-phone push show its words; the test push was `notifications.post` with his device id): Settings › Shares, links round 2 (share.json pick and local, Open in Spaces, the
   Shared space), the leak hunt's relay and brain hardening (relay deployed before the tag), the sealing key readable
@@ -213,3 +229,7 @@ something; put only a rule that holds every time in `AGENTS.md`.
 2026-12-12 · The iPhone signing check in `scripts/ipa.sh` requires production push entitlements and verifies
 the final application after any Watch re-sign. Development packages must also stamp and verify the route
 (`push/README.md`). Do not reuse a stamped bundle for a different signing environment.
+
+2026-12-12 · After approval, the 0.2.0 site rebuild matched the preview byte for byte. Verified the three
+production redirects, the signed Mac updater file, the download and changelog pages, and the draft robots
+rules on usespaces.app. An APNs acceptance receipt alone is not confirmation from the locked screen.

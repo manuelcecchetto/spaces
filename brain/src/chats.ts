@@ -202,6 +202,23 @@ export class ChatStore {
 	private readonly choosing = new Map<string, Promise<void>>();
 	/** The agent choice last applied to a conversation, so it is only configured when the choice changed. */
 	private readonly applied = new Map<number, string>();
+	// A connected turn must not inherit tools from a simultaneous local send or model change.
+	// Ordinary local submissions still overlap each other (including steering).
+	private readonly configuring = new Map<number, number>();
+	private readonly connectedTurns = new Set<number>();
+	private reserve(id: number, connected = false) {
+		const count = this.configuring.get(id) ?? 0;
+		if (this.connectedTurns.has(id) || (connected && count)) throw new Error("Conversation busy");
+		if (connected) this.connectedTurns.add(id);
+		this.configuring.set(id, count + 1);
+		return () => {
+			if (connected) this.connectedTurns.delete(id);
+			const left = (this.configuring.get(id) ?? 1) - 1;
+			if (left) this.configuring.set(id, left);
+			else this.configuring.delete(id);
+		};
+	}
+
 
 	/** The most each model can hold, for how full a conversation's context is. */
 	private readonly windowOf: WindowOf;
@@ -549,6 +566,7 @@ export class ChatStore {
 		reference?: string,
 		mode: SendMode = {},
 		here?: Here,
+		connected?: { check: () => void; model: string; updatedAt: number },
 	): Promise<number> {
 		const by = caller();
 		const place = here ?? whereIs(by);
@@ -580,6 +598,8 @@ export class ChatStore {
 		// Held until the conversation it goes to is known and listed: released below, or when anything throws.
 		const chosen = id === undefined && space !== undefined ? await this.turnOf(space) : undefined;
 		let conversation: Conversation;
+		let release: (() => void) | undefined;
+		try {
 		try {
 		if (id === undefined && space !== undefined) {
 			id = this.using(space);
@@ -597,11 +617,24 @@ export class ChatStore {
 			if (choice === "new") id = undefined;
 			else if (choice !== undefined) id = choice;
 		} else if (id !== undefined) space = this.metas.find((meta) => meta.id === id)?.space;
-		if (id !== undefined) await this.ordinary(id);
+		if (id !== undefined) {
+			release = this.reserve(id, !!connected);
+			await this.ordinary(id);
+		}
 		if (id !== undefined && pickedNow) this.keepPick(id, pick);
 		// Work from a space runs where the space works, with what it keeps to there.
 		// Resolve once, with the pick: the default may be unavailable even when the picked model is usable.
 		const agent = await this.agent(space, id, id === undefined && pickedNow ? pick : undefined);
+		// Continuing a thread does not delegate the host's general tools. Never fall back to a different
+		// provider or repurpose an existing person's turn. Normal sends restore their own tool filter.
+		if (connected) {
+			connected.check();
+			const meta = this.metas.find((m) => m.id === id);
+			if (!meta || meta.archived !== undefined || meta.updatedAt !== connected.updatedAt || id === undefined ||
+				mode.whenBusy !== "reject" || this.watched.get(id)?.busy || connected.model !== modelName(agent))
+				throw new Error("Conversation busy or model changed");
+			agent.tools = [];
+		}
 		if (attached.length && modelName(agent) === LOCAL_MODEL) throw new Error("On this Mac only reads text. Paste the words or choose another model.");
 		if (id === undefined) {
 			conversation = await this.harness.createConversation({ ownership: { kind: "ownerless" }, agent: asChange(agent) }, this.context);
@@ -679,13 +712,22 @@ export class ChatStore {
 				...(mode.onAbort === "keep" ? { onAbort: "keep" as const } : {}),
 				entry: { kind: SAID, data: said as unknown as Json },
 			};
+			connected?.check();
 			waits.submission = await conversation.submit(draft, this.context);
+			if (connected && release) {
+				const done = release;
+				void waits.submission.wait(this.context).then(done, done);
+				release = undefined;
+			}
 		} catch (error) {
 			this.steering.set(id, (this.steering.get(id) ?? []).filter((other) => other !== waits));
 			this.watched.get(id)?.show?.();
 			throw error;
 		}
 		return id;
+		} finally {
+			release?.();
+		}
 	}
 
 	/**
@@ -844,6 +886,8 @@ export class ChatStore {
 	 * it is working now, and the prompt field shows it. Only that conversation: the default is Settings › Models.
 	 */
 	async choose(id: number, pick: Picked = {}): Promise<void> {
+		const release = this.reserve(id);
+		try {
 		const meta = this.metas.find((meta) => meta.id === id);
 		if (meta === undefined) throw new Error(`there is no chat ${id}`);
 		this.keepPick(id, pick);
@@ -855,6 +899,9 @@ export class ChatStore {
 		meta.model = modelName(agent);
 		meta.thinks = agent.thinkingLevel;
 		await this.save();
+		} finally {
+			release();
+		}
 	}
 
 	/** Sets what the engine keeps for one conversation beside its agent: its compaction settings and turn limit. */

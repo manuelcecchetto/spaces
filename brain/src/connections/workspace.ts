@@ -4,6 +4,7 @@ import { collection, projected } from "./collections.ts";
 import { archive } from "./recovery.ts";
 import { editSpace } from "./spaces.ts";
 import { emit, transform } from "./feeds.ts";
+import { editRequests } from "./edit-requests.ts";
 import { grant, use, scope } from "./policy.ts";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -351,6 +352,12 @@ export class Workspace {
 			this.complete(room, id, c);
 		});
 		return result;
+	}
+	editRequest(room: string, id: string, c: Command) {
+		return this.transaction(() => {
+			const s = this.snapshot(room, id);
+			return editRequests(this, s, c, () => this.store(s.room));
+		});
 	}
 	apply(room: string, id: string, c: Command, completion?: { command: Command; check: (snapshot: Snapshot) => void }): Snapshot {
 		const result = this.transaction(() => {

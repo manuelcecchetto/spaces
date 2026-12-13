@@ -4,6 +4,40 @@ An origin is not a navigation destination. The combined app publishes a normal, 
 
 See [composing access across homes](relationships.md) for scoped membership without shared history, dependent grants, exact forwarding and a six-home reproduction. Each home keeps its own agents, sessions and navigation.
 
+## An original, a whole brain or a publication
+
+In **Connections**, the person sharing chooses one live original or the whole brain. A one-use invitation
+expires after ten minutes. Send it privately: the first holder can accept. After acceptance the original
+can withdraw access. There is no implied relationship, membership or reciprocal grant. A recipient can
+open a connection without placing it, name it locally, put it under a space in the sidebar, or show it
+inside an existing space. Removing the pin leaves access intact. For a shared publication use its own
+connection and rules; no additional grant to a personal brain is needed.
+
+| What was offered | What ordinary reads can reach |
+| --- | --- |
+| One original | Its current data and notes. No sibling spaces or conversations. |
+| Whole brain | Current and future original spaces, visible conversations and completed agent answers. Not other connections, raw tool logs, hidden reasoning, account storage or arbitrary files. |
+| Shared material | Published common document sections. Private collections and drafts are not searched. Existing shared tools still govern proposals and publication. |
+
+Both ends must opt in before a direct connection can feed New Chat. A human reader can still see private
+information. Text filters catch some credentials, not every sensitive passage. Only offer the whole brain
+to someone trusted with that history. Model disclosure does not grant writes. Querying the originals can
+send recall terms to each opted-in brain; keep sensitive searches local. Missing access, truncated results
+and outages must not be reported as absence. No disconnected replica is used.
+
+The original sets **Deny** (initial), **Review each** or **Allow** separately for record changes, declared
+commands and updaters, and conversation messages. The recipient can also review outgoing agent requests
+(default) or allow direct submission. A manual edit still asks before sending. Updating a rule retires its
+pending approvals. Only existing keys can be changed. Commands run under the original computer’s permissions
+and may have side effects. An eligible conversation continues in place on its existing model without general
+agent tools; prior context can affect the answer and the original account may be charged. Conversation access
+requires a whole-brain grant with model use. No scope grants a general shell or arbitrary RPC.
+
+**Review** is local and unsent. **Pending** awaits an original-side decision. **Submitted** confirms dispatch,
+not the final outcome. Check the original or the same receipt on uncertainty. Receipts expire after 30 minutes;
+never replay an uncertain effect. Revocation does not recall earlier disclosures or undo dispatched work.
+Direct invitations are unavailable on hosts requiring the membership verifier or admission adapter below.
+
 ## Network and identity
 
 Direct LAN, private tunnel and a forwarded endpoint use the same authenticated protocol. LAN presence is not a grant. No sign-in service is required. To require an additional sign-in check, set `SPACES_ADMISSION_SOCKET` to an absolute Unix socket path **before starting the hosting brain**. Keep the socket in a directory controlled by the operator. First listener setup pins this path in the authority database. Missing or changed configuration prevents the listener restarting; do not enable on an existing installation without a backup and a stable socket path.
@@ -29,6 +63,45 @@ A workspace has one authority for its common record, individually addressed entr
 See the [native walkthrough](../seed/guide/connections.md). Access and editing controls live in connection management. The owner's grant is specific to the member, dashboard, action, lifetime and remaining uses. Even the owner has no initial edit grant. A proposed version is immutable. Publishing requires a current grant and an exact version match. The host checks both inside the same transaction. The old document goes into history (last 12). Restoring proposes a new version, not a rollback of the data. A local layout is saved separately and never suppresses newly published sections.
 
 Example: two agents propose against v0. One publishes v1 with naming rules. Publishing the other draft fails. Its author reads v1, moves failed uploads to the top and adds completion rates without deleting the rules. Both see v2. The reader who chose Compact still sees all three sections. Dashboard sections and layouts use inert identifiers. The editable renderer decides which have a live data source. Unknown section types retain their text. Portable programs are a separate, isolated execution path.
+
+## Asking for a missing edit right
+
+Use the local **Request access** control on a connected space. A placement is optional. The
+request goes only to that source, not to the common record or an agent. The host can inspect
+requests under the same space. The requester can refresh to recover the decision. Compare
+[reader](connections/edit-reader.jpg), [owner review](connections/edit-owner.jpg),
+[accepted edit](connections/edit-active.jpg) and [after expiry](connections/edit-ended.jpg).
+
+All four actions use `connections` with `op: "editRequest"`, the exact `room`, **local**
+`anchor` and source `space`. Neither peer takes a member name as authority.
+
+* **ask** (member): current document version `base`, `right` (`write` for all selected records
+  of a portable space or `propose` for drafts), one-line `reason` (1–240 characters), integer
+  `minutes` (1–60). Supply a stable `operation` to retry exactly; otherwise the local session
+  generates one. There is one current request per member per space, reviewable for 24 hours.
+  No blanket or exact publication, private collection or discovery grant can be requested here.
+* **list**: latest request per member for the owner; only your own otherwise. Includes request
+  `id`, source `revision` at review and whether a pending request is stale. After a lost reply,
+  list before acting again. Ordinary `receipt` with the original operation returns `pending`,
+  `approved` or `cancelled` (declined). Approval is a historical decision, not a live permission.
+* **approve** (local owner): reviewed `id`, `revision` and integer `minutes` no greater than
+  requested. The source checks membership, document version and missing right again. It issues
+  an ordinary space grant for up to ten uses from approval, capped at membership expiry. The
+  decision, audit entry and grant commit together. **decline** takes the same id and revision,
+  without minutes, and changes no grant.
+
+The source retains reasons with local receipts. They do not travel with common-record backups
+or succession. Normal grants, including the member and right, remain visible to common readers.
+Scoped memberships have no common space discovery. Home placement and names are not permissions.
+
+Run `node --test brain/test/edit-requests.test.ts` with Node 24. The test reopens two independent
+homes on loopback, advances the source clock to 599,999 and 600,000 ms and uses a real bound
+press. It also checks private collections, restricted memberships, decline, request replay and
+a forced receipt write failure. The native screenshots use synthetic homes and wall time.
+In the local trial the reader asked for 60 minutes and the owner selected 10. A click changed
+3 to 4, leaving nine uses. Both homes restarted. After the ten minutes the old action returned
+“No write permission for this window”; a new tap left both at revision 1, count 4. In a separate
+[narrow document review](connections/edit-document.jpg) the owner declined a 30-minute request.
 
 ## Narrowing a grant
 
@@ -280,3 +353,33 @@ One JSON line per connection: `{version:2,room,id,kind,purpose,digest,ref,until,
 **Decision and grant.** Reply with JSON and close within 1.5 s, echoing `version`, `ref`, `digest`. `decision` is `deny`, `pending` with opaque `type`, or `allow` with opaque `issuer`, `subject`, `session` (1–128 ASCII letters, digits, dot, underscore, colon or dash). Only phase `request` accepts pending. For shared inference, `dispatch` and `disclose` must reconfirm the same session; feeds recheck `commit`. Approval does not grant writes, compute or personal access. An approved read authorizes one disclosure, not a cache lease. If the verifier wants a session it must continue authorizing polls. A pending, denied or failed refresh hides the view. Polling has its own nonce and cannot redeem a separate explicit read.
 
 **Retrying work.** For host reviews, shared runs and collection projections, choose a stable `operation` (1–80 letters, digits, `_` or `-`) before sending. Without an explicit ID, hosted task calls use one operation per disclosure. The client records it before dispatch. Reauthorizing input creates a new disclosure: check the old receipt before requesting anything new. Collection projections still generate a fresh ID if omitted. The authority reserves the ID and digest with the debit, once per member and room. `receipt` with that ID and the connection’s `anchor` returns `absent`, `unconfirmed` or `complete`. Do not repeat an uncertain external action. A host review commits output and completion together even if disconnected after dispatch. Read the record for the output. Private responses are not stored for replay. This is not exactly-once execution at an external provider. Cancellation addresses a request ID, not just its task. Delegated jobs, checks and reviews reserve their request before execution. No guarantee can recall work already dispatched.
+
+## Private lists from a connected space
+
+A recipient can ask for “requests assigned to me in Morning, including deadline changes” or set it up without a model in Shared → Private lists. [Fields and controls](../seed/guide/connections.md#private-lists-on-the-recipients-computer). This is an opt-in projection of one published portable array, not a local execution of its view, a task lease, a private collection reader, or an automation service. Rules do not add read authority.
+
+The host-only local method `connections.personal` accepts these actions:
+
+- `suggest`: save just `list, when: mine|dated|all, deadline: boolean` for review. Returns no content. `dismiss` clears the suggestion.
+- `preview`: those options plus `room, anchor, space, key`, and the local rule’s `id, version` if editing. Returns prospective items, room revision and a short-lived token. No new rule runs. `enable` requires the exact same options and source, the last preview token on this brain (two minutes), and explicit `authorize: true`. A fresh source read must still agree. A newer room revision, even unrelated, requires another preview. Only use the trusted editor for approval.
+- `lists`: local rules with items, proposal and blocked IDs. `pause` and `remove` require local rule ID and version. `done` uses the current list revision as well. A numeric invalidation topic carries no content. Local app code and the home’s user are trusted; this is not protection against someone who controls the recipient’s computer.
+
+One list per connection anchor, space and key, at most 12 rules, 500 rows per array. Stable IDs (up to 120 characters), titles (240), deadlines (80) and list names (48) are text. The database holds only selected output fields plus matching IDs, local checkmarks and rule metadata. The ordinary workspace snapshot still includes the full common record. Rule state is not in replicated data, recovery copies or automatic agent context. No new remote action or endpoint. The team can observe the usual read traffic, including preview and activation.
+
+Only a successful settled read drives reconciliation. A single SQLite write saves the source revision with the replacement projection. Malformed input, a regressed revision or failed save keeps the previous list and retries on polling. The next accepted read after a restart or reconnect catches up. This tracks current state, not transitions missed between polls. It does not recall data already delivered. A forgotten connection cannot resume via a new anchor. The list persists locally until removed.
+
+Run `node --test brain/test/personal.test.ts` with Node 24 for the two-home TLS check, including a failed write, reopen, duplicate delivery, pause, edit, revocation and new membership.
+
+### Two local windows: read-only recipient
+
+Native Mac build, two independent scratch homes over loopback. A synthetic tool call proposed Morning without choosing a source or reading records. The recipient selected Requests and previewed zero matches. The owner assigned one record, then moved its deadline. The private checkmark survived; pressing it left the entire team record unchanged.
+
+| Studio (owner) | Sam (reader) |
+| --- | --- |
+| [Proposal on Sam’s computer](connections/lists/proposal.jpg) | [Before activation](connections/lists/preview.jpg) |
+| ![Assigned on Tuesday](connections/lists/team-tuesday.jpg) | ![One item](connections/lists/private-tuesday.jpg) |
+| ![Moved to Friday](connections/lists/team-friday.jpg) | ![Same item, private checkmark](connections/lists/private-friday.jpg) |
+| [Rule editor with a matching row](connections/lists/review.jpg) | [One item after reconnect and application restart](connections/lists/reconnected.jpg) |
+| ![After revocation, moved to Saturday](connections/lists/team-revoked.jpg) | ![Disconnected, still Friday](connections/lists/private-revoked.jpg) |
+
+The trial checked the reader’s list against an extra field that must not be copied. The owner had zero private rules and no Morning name in the connections topic. The synthetic model exercised tool routing, not language understanding.

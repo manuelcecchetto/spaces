@@ -2,7 +2,7 @@ import { randomUUID, randomBytes, createHash, createHmac } from "node:crypto";
 import { operationID, privateFields, collectionOps, spaceOps, document, type Command, type Infer, type Snapshot, context, words } from "./protocol.ts";
 import { command as turn, route, digest, answer, requireTurn } from './turn.ts';
 import { setupFields, setupResponse } from "./setup-contract.ts";
-import { collectionResponse, scopedResponse, validate } from "./validate.ts";
+import { collectionResponse, editResponse, scopedResponse, validate } from "./validate.ts";
 import { check, empty, controls, type Recipe } from "./recipes.ts";
 import { type Link, holder, Challenge, Refusal, request, unpack } from "./wire.ts";
 import { execute, type Offer } from "./jobs.ts";
@@ -75,6 +75,7 @@ export abstract class Session {
 	protected presentation(_link: Connection): object {
 		return {};
 	}
+	protected received(_link: Connection, _snapshot: Snapshot) {}
 	protected replicate(_l: Connection, _s?: Snapshot) {}
 	protected address(): State["address"] {
 		return undefined;
@@ -247,6 +248,7 @@ export abstract class Session {
 				this.views.set(l.room, s);
 				l.name = s.room.name;
 				this.errors.delete(l.room);
+				this.received(l, s);
 				this.emit();
 			}
 			return s;
@@ -546,6 +548,24 @@ export abstract class Session {
 		if (c.op === "receipt") {
 			if (!l.key) throw Error("Choose a connected host");
 			return this.receipt(l, this.receiptOperation(l, c));
+		}
+		if (c.op === "editRequest") {
+			if (!l.anchor || c.anchor !== l.anchor) throw Error("Choose the connection explicitly");
+			if (!l.key) {
+				const result = await this.host(l, c);
+				if (c.action === "approve" || c.action === "decline") await this.refresh(l);
+				return result;
+			}
+			const epoch = this.epochs.get(l);
+			const { op, action, space, base, right, minutes, reason } = c;
+			const command: Command = { op, action, space };
+			if (action === "ask") {
+				const page = (await this.refresh(l)).room.spaces?.find(p => p.id === space);
+				if (!page || page.version !== base) throw Error("Space unavailable");
+				Object.assign(command, { base, right, minutes, reason: words(reason, 240), operation: operationID(c.operation ?? randomUUID()) });
+			} else if (action !== "list") throw Error("Owner only");
+			if (!this.active(l, epoch)) throw Error("Disconnected");
+			return editResponse(command, await this.boundRequest(l, command, epoch), l.id);
 		}
 		if (c.op === "workflow") {
 			if (c.name === "") delete l.workflow;

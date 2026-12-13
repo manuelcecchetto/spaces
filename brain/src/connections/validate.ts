@@ -18,6 +18,31 @@ function entries(list: Room["notes"]) {
 		if (e.text !== "") words(e.text, 8000);
 	}
 }
+// Only the requester's own latest receipt may come back over a connection.
+export function editResponse(c: Record<string, unknown>, response: unknown, member: string) {
+	const list = c.action === "list";
+	const rows = list ? response : [response];
+	requireField(Array.isArray(rows) && rows.length <= 1);
+	for (const r of rows) {
+		id(r.id);
+		number(r.at);
+		number(r.base);
+		requireField(r.space === c.space && r.member === member && (r.right === "write" || r.right === "propose"));
+		requireField(words(r.reason, 240) === r.reason && Number.isInteger(r.minutes) && r.minutes > 0 && r.minutes <= 60);
+		if (list) {
+			number(r.revision);
+			requireField(typeof r.stale === "boolean");
+		} else {
+			requireField(r.operation === c.operation && r.base === c.base && r.right === c.right &&
+				r.reason === c.reason && r.minutes === c.minutes);
+		}
+		if (r.status === "approved") {
+			number(r.until);
+			requireField(r.until <= 8640000000000000 && Number.isInteger(r.allowed) && r.allowed > 0 && r.allowed <= r.minutes);
+		} else requireField(r.status === "pending" || r.status === "cancelled");
+	}
+	return response;
+}
 export function validate(s: Snapshot, room: string, member: string) {
 	const r = s.room;
 	requireField(r.id === room && s.me === member);

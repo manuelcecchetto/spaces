@@ -318,6 +318,7 @@ export const RowMenus = (Base) =>
           : []),
         // A link anyone can open (share.js): made on this Mac, which keeps it live, so not offered from another device.
         ...(!away() ? [menuItem({ id: `space-share-${entry.id}`, glyph: "share-2", label: "Share…", onClick: then((cx) => this.share(entry, cx)) }, cx)] : []),
+        ...(!away() ? [menuItem({ id: `space-connect-${entry.id}`, glyph: "plug", label: "Connect here…", onClick: then(cx => this.openSources(cx, { within: entry.id })) }, cx)] : []),
         ...(!away() && entry.id !== "explore" && entry.id !== "shared"
           ? [menuItem({ id: `publish-${entry.id}`, glyph: "globe", label: "Publish to Explore…", onClick: then((cx) => reviewRelease(entry, cx)) }, cx)]
           : []),

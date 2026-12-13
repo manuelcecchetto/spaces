@@ -6,23 +6,26 @@ import { setImmediate as tick } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 
 function windowUnderTest() {
-	const source = readFileSync(new URL("../../seed/lib/connected.js", import.meta.url), "utf8");
+	const source = ["edit-requests", "connected"].map(file =>
+		readFileSync(new URL(`../../seed/lib/${file}.js`, import.meta.url), "utf8")).join("\n");
 	const calls: { action?: string; resolve: (value: unknown) => void; reject: () => void }[] = [];
 	let changed: Function;
 	let online = true;
 	const cx = { spawn: (fn: Function) => fn(cx), notify() {}, theme: () => ({ is_dark: true }) };
 	const Space = runInNewContext(source.replace(/^import .*;$/gm, "").replace(/^export /gm, "") + "\nConnectedSpace", {
-		View: class {}, linked: () => online,
+		View: class {}, linked: () => online, away: () => false,
+		InputState: { new: () => ({ set_value() {} }) }, button: (options: object) => options,
+		settingsGroup: (_: unknown, rows: object[]) => ({ rows }),
 		follow: (_: unknown, _topic: string, fn: Function) => { changed = fn; },
 		connectionView: ({ action }: { action?: string }) => new Promise((resolve, reject) => calls.push({ action, resolve, reject })),
 		page: () => ({ children: [] as any[], child(item: unknown) { this.children.push(item); return this; } }),
-		setting: ({ title }: { title: string }) => ({ title, id() { return this; }, cursor_pointer() { return this; }, on_click() { return this; } }),
+		setting: ({ title, control }: { title: string; control?: object }) => ({ title, control, id() { return this; }, cursor_pointer() { return this; }, on_click() { return this; } }),
 		portableTree: (tree: string, _layout: string, press: Function | null) => ({ tree, press }),
 	});
 	const view = new Space();
 	view.init({ anchor: "local", space: "ticket" }, cx);
 	function update(revision: number, { grant = "one", generation = 1, version = 1, remaining = 4, member = "me" } = {}) {
-		const page = { id: "ticket", version, program: {}, document: { sections: [] }, data: { revision },
+		const page = { id: "ticket", version, program: {}, document: { sections: [] }, data: { revision, values: {} },
 			grants: grant ? [{ member, right: "write", id: grant, remaining }] : [] };
 		changed([{ anchor: "local", id: "source", me: member, room: { members: [{ id: member, generation }], spaces: [page] } }], cx);
 	}
@@ -54,6 +57,7 @@ test("a ticket stays on screen without live actions until the new selection is r
 	await tick();
 	assert.deepEqual(render()[0], { tree: "09:30", press: null });
 	assert.equal(render()[1].title, "Read only");
+	assert.equal(render()[2].rows[0].control.label, "Request access");
 });
 
 test("no retained ticket across a different grant, membership, version or removal", async () => {

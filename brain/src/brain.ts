@@ -1161,16 +1161,39 @@ settleCrashReports();
 const stopListening = listen(SOCKET);
 // Shared work never enters a personal conversation or inherits its tools or instructions.
 seed("connections", []);
+seed("personal-lists", 0);
+let listRevision = 0;
 let workspace: import("./connections/client.ts").Client | undefined;
 let loading: Promise<void> | undefined;
 function startWorkspaces() {
  return loading ??= import("./connections/client.ts").then(async ({ Client }) => {
   const { connectionInference } = await import("./connections/provider.ts");
   workspace = new Client(join(HOME, "connections"), connectionInference(models), value => publish("connections", value as Json),LIVE);
+  workspace.personal.changed = () => publish("personal-lists", ++listRevision);
+  const { Sources } = await import("./connections/sources.ts");
+  const { sourceHome } = await import("./connections/source-home.ts");
+  workspace.sources = new Sources(workspace, sourceHome(commandsHost,chats));
+  whenLive(() => workspace?.sources?.maintain());
   await workspace.start();
  });
 }
 if (existsSync(join(HOME, "connections"))) void startWorkspaces().catch(() => console.error("Workspace storage unavailable"));
+handle("connections.personal", async params => {
+ // Additions can propose settings without receiving a source, record or preview token.
+ if (params.action !== "suggest" || !caller().startsWith("addition:")) requireLocal(caller());
+ await startWorkspaces();
+ return await workspace!.personal.command(workspace!, params) as Json;
+}, "Preview or maintain a private projection of connected records on this home. See guide/connections.md.", HOST_ONLY);
+handle("sources", async params => {
+ const by=caller(), paired=device()!==null;
+ const read=params.op==="browse" || params.op==="read" || params.op==="list";
+ if (!read && !["search","keys","get","stage","status"].some(op=>params.op===op)) requireLocal(by);
+ if (paired && !read) onlyHere("Managing live sources");
+ const model=by!=="host" && by!==device();
+ if (params.op==="list" && !workspace && !existsSync(join(HOME,"connections"))) return [];
+ await startWorkspaces();
+ return await workspace!.sources!.act(model ? {...params,purpose:"model"} : params) as Json;
+}, "Connect, browse and read authorized live sources. Only this home can grant, connect, revoke or forget. Model use requires both decisions.");
 handle("connections.view", async params => {
  const paired = device();
  await startWorkspaces();
@@ -1181,7 +1204,7 @@ handle("connections.view", async params => {
  return await workspace!.view(params, "host") as Json;
 }, "Draw a published connected view or use one bound action. Paired windows require a local placement and cannot spend owner grants.");
 handle("connections", async params => {
- if (["borrow","meter","endorsement","reconcile","condition","forward","outbox","derivation","succession","adoption","trigger"].includes(String(params.op))) requireLocal(caller());
+ if (["editRequest","borrow","meter","endorsement","reconcile","condition","forward","outbox","derivation","succession","adoption","trigger"].includes(String(params.op))) requireLocal(caller());
  await startWorkspaces();
  if(params.op==='place'){
   const {placement}=await import('./connections/placement.ts');

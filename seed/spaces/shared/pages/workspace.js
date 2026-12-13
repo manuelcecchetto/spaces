@@ -1,3 +1,4 @@
+import { EditRequests } from "../../../lib/edit-requests.js";
 // A local control surface, never loaded from another home. The workspace holds decisions and evidence;
 // drafts, fixture input and model choice live only in this view. The brain authorizes every command.
 import { renderPage, portableTree } from "../../../lib/shared-document.js";
@@ -15,6 +16,7 @@ const rightsOf = (m) => m.rights ?? (m.role === "worker" || m.role === "owner" ?
 const can = (m, k) => m.role === "owner" || rightsOf(m).includes(k);
 export default class WorkspacePage extends View {
   init(props, cx) {
+    this.access = new EditRequests();
     [this.id, this.task] = (props?.id ?? "new").split("/");
     this.w = null;
     this.models = [];
@@ -86,6 +88,7 @@ export default class WorkspacePage extends View {
     follow(cx, "connections", (value, cx) => {
       const previous = this.w?.anchor;
       this.w = value?.find((w) => w.id === this.id) ?? null;
+      this.access.bind(this.w, this.w?.room?.spaces?.find(s => s.id === this.task));
       if (!this.w?.room || previous !== this.w.anchor) {
         this.selected = null;
         this.collectionNames = [];
@@ -349,6 +352,7 @@ export default class WorkspacePage extends View {
             : row(this.tree?.error ? "This view needs an unsupported feature" : "Opening view…"),
         );
       }
+      this.access.append(out, w, shared, cx);
       const preview = shared.drafts.find((d) => d.id === this.preview);
       if (shared.drafts.length)
         group(
@@ -721,7 +725,7 @@ export default class WorkspacePage extends View {
       const pages = (r.spaces ?? []).map((s) =>
         row(
           s.document.title,
-          null,
+          w.pendingEdits?.[s.id] ? "Edit requests · " + w.pendingEdits[s.id] : null,
           line(
             act("add-" + s.id, this.adding === s.id ? "Cancel" : "Add to Spaces", (cx) => {
               this.adding = this.adding === s.id ? null : s.id;

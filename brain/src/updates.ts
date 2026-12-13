@@ -220,7 +220,7 @@ function announce(): void {
 }
 
 /** The name the sidebar shows for a space, for a notification's title. */
-function nameOf(space: string): string {
+export function nameOf(space: string): string {
 	try {
 		const source = readFileSync(join(LIVE, "spaces", space, "main.js"), "utf8");
 		return /^export\s+const\s+name\s*=\s*(["'`])(.+?)\1/m.exec(source)?.[2] ?? space;
@@ -440,9 +440,12 @@ async function once(space: string, entry: Entry, why: Why): Promise<Outcome> {
  * Runs a space's updater now, for `why` ("asked" when the person or the agent asks). While it is running, another
  * call waits for the same run.
  */
-export function runUpdate(space: string, why: Why = "asked"): Promise<Outcome> {
+export function runUpdate(space: string, why: Why = "asked", reviewedHash?: string): Promise<Outcome> {
 	const entry = entries.get(space);
 	if (entry === undefined) return Promise.reject(new Error(`the space "${space}" has no published ${UPDATER}`));
+	// A connected request cannot join, queue behind, or re-describe a different updater.
+	if (reviewedHash !== undefined && (entry.running || !entry.plan || entry.kept.hash !== reviewedHash ||
+		createHash("sha256").update(readFileSync(file(space))).digest("hex") !== reviewedHash)) throw Error("Updater busy or changed");
 	// The run under way is of a source changed since: the caller (a publish) wants the run of the new one, after it.
 	if (entry.running !== undefined && entry.runningHash !== entry.kept.hash)
 		return entry.running.then(

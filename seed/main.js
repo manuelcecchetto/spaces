@@ -17,6 +17,9 @@ import Notch, { notchOpen } from "./notch.js";
 import { RAIL, SIDE, SIDE_LEAST, SIDE_MOST, ZOOMS } from "./layout.js";
 import { badgeOf, badgeSource, dropTo, indexChats, notchPlace, ordered } from "./lib/rows.js";
 import Home from "./home.js";
+import Sources from "./sources.js";
+import SourceReader, { withSources } from "./source-reader.js";
+import { PIN_KEY, pinsOf } from "./lib/source-pins.js";
 import Question from "./question.js";
 import { knowSpaces } from "./answer.js";
 import Settings, { SECTIONS, sectionOf, spaceSection } from "./settings.js";
@@ -59,7 +62,7 @@ import { Sidebar } from "./sidebar.js";
  */
 /**
  * One step of the trail. `own` says the view was made for the step, and goes with it; a space's own view stays.
- * @typedef {{ n: number, home?: boolean, space?: string, page?: string, id?: string, title: string,
+ * @typedef {{ n: number, live?: string, home?: boolean, space?: string, page?: string, id?: string, title: string,
  *   view?: import("gpui-kit").Entity, own?: boolean, fill?: boolean, failure?: string, failedAt?: number, waits?: Wait }} Step
  */
 
@@ -347,6 +350,18 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
     });
     follow(cx, "assistants", (map) => ((this.assistants = map ?? {}), this.arrange()));
     follow(cx, "spaces", (ids, cx) => this.load(ids, cx));
+    /** @type {ReturnType<typeof pinsOf>} */
+    this.sourcePins = [];
+    /** @type {{ pin: any, view: import("gpui-kit").Entity } | undefined} */
+    this.inset = undefined;
+    data.follow(cx, PIN_KEY, value => {
+      this.sourcePins = pinsOf(value);
+      this.checkInset();
+    });
+    on(cx, "source-place", (value, cx) => {
+      if (!away() && typeof value?.anchor === "string" && typeof value.item === "string")
+        this.openSources(cx, { within: this.spaceId, place: { kind: "brain", anchor: value.anchor, item: value.item, name: value.title } });
+    });
     follow(cx, "space-settings", (ids) => (this.spaceSettings = ids ?? []));
     follow(cx, "space-hints", (map) => ((this.placed = map ?? {}), (this.spaces = this.inOrder(this.spaces)), this.dress()));
     follow(cx, "published", (value) => (this.published = value ?? null));
@@ -959,6 +974,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
    * conversation in the notch again. @param {Context} cx
    */
   back(cx) {
+    if (this.top()?.live) return void emit("select", this.chatId);
     // In Settings, Back leaves it, as the sidebar's Back row does.
     if (this.section !== undefined) return this.leave(cx);
     // From a run, back to the conversation that started it.
@@ -1233,8 +1249,36 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
     cx.notify();
   }
 
+  // A transient sheet, never a space ID: nothing from the reader becomes a module path, agent context,
+  // PDF, navigation link or saved trail. Leaving releases its reads and any pending invitation.
+  /** @param {Context} cx @param {{pin?: any, place?: any, within?: string}} options */
+  openSources(cx, options = {}) {
+    const destinations = this.spaces.map(({ id, name }) => ({ id, name }));
+    this.listing = this.section = this.newIn = undefined;
+    this.cut(0);
+    this.trail.push({ n: ++this.steps, live: options.pin?.id ?? "index", own: true, title: "Connections",
+      view: cx.new(Sources, { ...options, destinations }) });
+    this.how = "open";
+    this.moved(cx);
+  }
+
+  checkInset() {
+    if (!this.inset) return;
+    if (this.spaceId === this.inset.pin.within && !this.top()?.page && this.sourcePins.some(p => JSON.stringify(p) === JSON.stringify(this.inset.pin))) return;
+    this.inset.view.release();
+    this.inset = undefined;
+  }
+
+  toggleInset(pin, cx) {
+    const close = this.inset?.pin.id === pin.id;
+    this.inset?.view.release();
+    this.inset = close ? undefined : { pin, view: cx.new(SourceReader, { ref: pin }) };
+    cx.notify();
+  }
+
   /** Tells what stands over the sheet where the person is. Called whenever that changes, not while drawing. */
   arrange() {
+    this.checkInset();
     this.pin();
     this.hand();
     this.dress();
@@ -1317,7 +1361,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
    * @param {number} chat
    */
   follows(chat) {
-    if (this.spaceId === undefined) return this.section === undefined && this.chatId === chat;
+    if (this.spaceId === undefined) return !this.top()?.live && this.section === undefined && this.chatId === chat;
     return this.notchOpen && this.along() === chat;
   }
 
@@ -1460,7 +1504,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
   dropWhere() {
     const entry = this.spaces.find((one) => one.id === this.spaceId);
     return {
-      section: this.section,
+      section: this.top()?.live ? "connections" : this.section,
       taking: this.section?.startsWith("space:") === true,
       space: this.spaceId,
       drops: entry?.drops === true,
@@ -1519,7 +1563,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
    * that follow it (`here`): work started from a space is told which of its pages the person is on.
    */
   remember() {
-    const trail = this.trail.map(({ home, space, page, id, title }) => (home ? { home: true, title } : { space, page, id, title }));
+    const trail = this.trail.filter(step => !step.live).map(({ home, space, page, id, title }) => (home ? { home: true, title } : { space, page, id, title }));
     // A copy loading behind the one shown leaves the note to it: the person may still move there (`moveOn`).
     if (this.shownYet || this.launch) window.sessionStorage.setItem("open", JSON.stringify({ chat: this.chatId, section: this.section, trail, ...(this.newIn === undefined ? {} : { newIn: this.newIn }) }));
     // The conversation in sight, open in full or brought along to the space's notch: the agent does not notify about
@@ -1534,6 +1578,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
    * returns to it. @param {string | undefined} section @param {Context} cx
    */
   configure(section, cx) {
+    if (this.top()?.live) this.cut(0);
     const next = sectionOf(section ?? this.lastSection ?? SECTIONS[0].id);
     if (this.section !== next) this.turn(this.setup, cx);
     this.section = this.lastSection = next;
@@ -1575,7 +1620,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       if (phone() === null) this.focus.focus();
       return;
     }
-    if (this.section !== undefined || this.chatId === undefined) return;
+    if (this.top()?.live || this.section !== undefined || this.chatId === undefined) return;
     const chat = this.chatId;
     if (!this.chats.some((entry) => entry.id === chat && entry.busy)) return;
     const now = Date.now();
@@ -1727,7 +1772,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       .on_action("zoom_reset", (_event, cx) => this.zoomBy(0, cx))
       // ⌘K opens the notch of the open space with the keyboard in its field.
       // ⌘K puts the keyboard where the agent is asked: the notch over a space, else the field of the conversation or home.
-      .on_action("ask", () => emit(current !== undefined ? "notch" : "type", current !== undefined ? "type" : this.chatId === undefined && this.newIn === undefined ? "home" : "chat"))
+      .on_action("ask", () => this.top()?.live ? emit("select", undefined) : emit(current !== undefined ? "notch" : "type", current !== undefined ? "type" : this.chatId === undefined && this.newIn === undefined ? "home" : "chat"))
       // ⌘1 to ⌘9: the spaces at the top of the sidebar, in its order.
       .map((el) => NTH.reduce((el, n) => el.on_action(`space_${n}`, () => (instant(), this.nth(n))), el))
       .child(
@@ -1988,7 +2033,9 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
               (index === last
                 ? shown.map(enter(`level-${step.n}`, cx, { order: 0, ...how }))
                 : shown.id(`level-${step.n}`).opacity(0).relative().left(-motion.slide)
-              ).child(this.level(step, cx)),
+              ).child(index === last && step.space && !step.page && this.sourcePins.length
+                ? withSources(this, step.space, this.level(step, cx), cx)
+                : this.level(step, cx)),
             );
         }),
       );

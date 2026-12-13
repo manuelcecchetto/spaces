@@ -50,6 +50,7 @@ export default function (brain) {
       "N), best (rank by match instead of date).",
     parameters: obj({
       query: str(),
+      localOnly: opt(bool()),
       space: opt(str()),
       kinds: opt(arr(str())),
       days: opt(num()),
@@ -84,13 +85,20 @@ export default function (brain) {
 
   brain.tool({
     name: "open",
-    description: "Read what was said around an entry of an earlier conversation that recall_search found: { chat, entry, around (entries before and after, 6) }.",
-    parameters: obj({ chat: num(), entry: num(), around: opt(num()) }),
+    description: "Read what was said around an entry of an earlier conversation that recall_search found. Include origin for a connected chat: { chat, entry, around (entries before and after, 6) }.",
+    parameters: obj({ chat: num(), entry: num(), around: opt(num()), origin: opt(str()) }),
     execute: async ({ chat, entry, around }) => {
       const page = await brain.call("chat.entries", { chat, around: entry, limit: Math.min(30, Math.max(1, around ?? 6)) });
       const lines = page.items.map(lineOf).filter(Boolean);
       return lines.length === 0 ? `Nothing readable around entry ${entry} of chat ${chat}.` : lines.join("\n");
     },
+  });
+
+  brain.tool({
+    name: "continue",
+    description: "Send a message to an idle original conversation, using its history and model without tools. May cost money. Only on explicit request. Use its origin and chat number from recall_search. Read the status: review is NOT a send; submitted is NOT a completed answer.",
+    parameters: obj({ origin: str(), chat: num(), text: str() }),
+    execute: async ({origin,chat,text}) => JSON.stringify(await brain.call("sources", {op:"stage",anchor:origin,purpose:"model",input:{tool:"continue",chat,text}})),
   });
 
   brain.instructions(

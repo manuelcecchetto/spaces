@@ -813,7 +813,11 @@ export const agent = {
   ask: (prompt) => sentHere(actions.operation("chat.send", { text: prompt, here: windowHere })),
 };
 
+/** Live originals. Administration is host-only. A human read never authorizes model use. */
+export const sources = (command) => call("sources", command);
+
 /** An explicit local action in Shared. The connections topic never includes invitations or member secrets. */
+export const personalLists = (command) => call("connections.personal", command);
 export const connections = (command) => call("connections", command);
 /** Published content only. The brain checks the draw and write authority again for a press. */
 export const connectionView = (request) => call("connections.view", request);

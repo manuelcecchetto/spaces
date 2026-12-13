@@ -11,7 +11,7 @@
 import { View, div } from "gpui-kit";
 import { InputState } from "gpui-base";
 import { data } from "../../lib/brain.js";
-import { go } from "../../lib/bus.js";
+import { away, go } from "../../lib/bus.js";
 import { ago } from "../../lib/format.js";
 import { addRow, card, empty, item, thumb } from "../../parts.js";
 import { tone, type } from "../../theme.js";
@@ -94,6 +94,10 @@ export default class Shared extends View {
     );
     list.child(addRow(this.field, cx));
     if (this.refused !== null) list.child(div().px(8).text_size(type.small).text_color(colors.bad).child(this.refused));
-    return page(name, null, cx).child(list).child(button({id:'connections',label:'Manage connections',onClick:()=>go({page:'connections',title:'Connections'})},cx));
+    return page(name, null, cx)
+      .when(!away(), (el) => el.child(button({
+        id: "my-lists", label: "Private lists", onClick: () => go({ page: "lists", title: "Private lists" }),
+      }, cx)))
+      .child(list).child(button({id:'connections',label:'Manage connections',onClick:()=>go({page:'connections',title:'Connections'})},cx));
   }
 }

@@ -7,7 +7,7 @@ function permitted(s: SharedSpace, id: string, right: string, now: number) {
 	g.remaining--;
 	return g.until;
 }
-export function editSpace(r: Room, m: Member, c: Command, now: number) {
+export function editSpace(r: Room, m: Member, c: Command, now: number, capMinutes?: number) {
 	const pages = (r.spaces ??= []);
 	const by = m.id,
 		at = now;
@@ -76,7 +76,7 @@ export function editSpace(r: Room, m: Member, c: Command, now: number) {
 		// Both kinds occupy a single slot. A narrower grant replaces, never supplements, a blanket one.
 		s.grants = s.grants.filter(g => g.member !== target.id || g.right !== (publishing ? "publish" : right));
 		if (s.approvals) s.approvals = s.approvals.filter(a => (!publishing || a.member !== target.id) && s.drafts.some(d => a.draft === d.id));
-		const until = Math.min(target.until || Infinity, draft?.until ?? Infinity, now + days * 86400000);
+		const until = Math.min(target.until || Infinity, draft?.until ?? Infinity, now + (capMinutes ?? days * 1440) * 60000);
 		if (credits && draft) (s.approvals ??= []).push({ member: target.id, draft: draft.id, until });
 		else if (credits) s.grants.push({ ...(right === "write" ? { id: identity() } : {}), member: target.id, right, until, remaining: credits });
 		log("space permission", `${s.id} · ${target.id} · ${right} · ${credits} remaining${draft ? ` · ${draft.id} @ ${draft.base} until ${until}` : ""}`);

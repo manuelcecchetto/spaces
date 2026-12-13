@@ -1,3 +1,4 @@
+import { EditRequests } from "./edit-requests.js";
 // The same content-only view in any local shell. A missing source never falls back to another space or to admin UI.
 import { View } from "gpui-kit";
 import { follow, connectionView } from "./brain.js";
@@ -7,6 +8,7 @@ import { renderPage, portableTree } from "./shared-document.js";
 
 export class ConnectedSpace extends View {
   init(props, cx) {
+    this.access = new EditRequests();
     this.source = props ?? {};
     this.pending = true;
     follow(cx, "connections", (links, cx) => {
@@ -14,6 +16,7 @@ export class ConnectedSpace extends View {
       const { anchor, space } = this.source;
       const link = (this.link = anchor && links?.find(l => l.anchor === anchor));
       const shared = (this.shared = link?.room?.spaces?.find(s => s.id === space));
+      this.access.bind(link, shared);
       if (!shared?.program) {
         this.draw = this.still = this.stamp = this.error = null;
         return;
@@ -79,6 +82,7 @@ export class ConnectedSpace extends View {
       else if (!draw || !linked() || !draw.writable)
         out.child(setting({ title: !linked() ? "Offline · showing the last view" : draw ? "Read only" : "Opening…" }, cx));
     }
+    if (linked() && (!shared.program || (draw && !this.error))) this.access.append(out, link, shared, cx);
     return out;
   }
 }

@@ -17,10 +17,17 @@ import { recipes } from "./recipes.ts";
 import { archive } from "./recovery.ts";
 import { endpoint } from "./wire.ts";
 import type { Room, Snapshot } from "./protocol.ts";
+import { pendingEdits } from "./edit-requests.ts";
 import { listen, pack } from "./link.ts";
 import { Workspace, words, type Command, type Infer } from "./workspace.ts";
 import { Session, type State, type Connection } from "./session.ts";
+import { PersonalLists } from "./personal.ts";
 export class Client extends Session {
+	readonly personal = new PersonalLists();
+	protected received(link: Connection, snapshot: Snapshot) {
+		this.personal.observe(this, link, snapshot);
+	}
+	sources?: import("./sources.ts").Sources;
 	db?: Workspace;
 	dir: string;
 	server?: Server;
@@ -85,6 +92,7 @@ export class Client extends Session {
 				for (const l of this.state.links) if (!l.key) this.errors.set(l.room, "Could not resume hosting");
 			}
 		if (life !== this.lifecycle) return;
+		this.sources?.maintain();
 		await super.start();
 		if (life !== this.lifecycle) return;
 		// Do not create a store on an unconfigured home. No automatic run without an
@@ -99,8 +107,15 @@ export class Client extends Session {
 		clearInterval(this.schedule);
 		if (this.db) stopAdoptions(this.db);
 		this.lifecycle++;
+		this.sources?.stop();
 		super.stop();
 		this.closeListener();
+	}
+	stopHosting() {
+		this.closeListener();
+		this.state.stopped = true;
+		this.store().save("source:listener", null);
+		this.save();
 	}
 	private closeListener() {
 		this.generation++;
@@ -129,6 +144,12 @@ export class Client extends Session {
 		} finally {
 			this.starting = false;
 		}
+	}
+	// Only the local host sees counts. Reasons require opening a specific inbox.
+	protected presentation(link: Connection) {
+		const snapshot = this.views.get(link.room);
+		if (link.key || !snapshot || !this.db) return {};
+		return { pendingEdits: pendingEdits(this.db, snapshot) };
 	}
 	protected address() {
 		return this.server ? this.state.address : undefined;
@@ -159,6 +180,7 @@ export class Client extends Session {
 		this.save();
 	}
 	protected async host(l: Connection, c: Command) {
+		if (c.op === "editRequest") return this.store().editRequest(l.room, l.id, c);
 		if (c.op === "borrow") return allow(this.store(),l.room,l.id,c);
 		if (c.op === "setup") return this.store().setups.command(this.store(), l.room, l.id, c);
 		if (c.op === "record" || c.op === "capability")
@@ -198,9 +220,7 @@ export class Client extends Session {
 			return this.state.address;
 		}
 		if (c.op === "stop") {
-			this.closeListener();
-			this.state.stopped = true;
-			this.save();
+			this.stopHosting();
 			return null;
 		}
 		if (c.op === "unplug") {

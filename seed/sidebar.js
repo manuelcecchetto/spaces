@@ -10,6 +10,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, Popover, Scrollbar, v_virtual_list } from "gpui-base";
 import { Spinner } from "gpui-component";
 import { RAIL } from "./layout.js";
+import { sourceIcon } from "./source-reader.js";
 import Settings, { SECTIONS, spaceSection } from "./settings.js";
 import { app, kept, updates } from "./lib/brain.js";
 import { away, emit } from "./lib/bus.js";
@@ -24,7 +25,7 @@ import { ROW, icon, menu, menuItem, navLabel, navRow, pressed, rule, shortcut } 
 import { INDENT, MENU, WINDOWS, names, key, toward } from "./chrome.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
-/** @typedef {import("./main.js").Space} Space */
+/** @typedef {import("./main.js").Space & { pin?: any }} Space */
 const GUTTER = frame.gutter;
 const BAND = frame.band;
 /**
@@ -59,11 +60,31 @@ export const Sidebar = (Base) =>
         .child(Scrollbar.vertical(id).absolute().inset_0());
     }
 
+    // Pins share the ordinary list and rail, not the space registry (or its move/delete menus).
+    sourceRows(cx) {
+      return this.sourcePins.filter(p => !p.within).map(pin => item(`source-${pin.id}`, () =>
+        navRow({ id: `source-${pin.id}`, glyph: sourceIcon(pin.kind), label: pin.name, rail: this.rail,
+          selected: this.top()?.live === pin.id, onClick: (_, cx) => this.openSources(cx, { pin }) }, cx)));
+    }
+
+    // Only the tree sees these rows. No synthetic space enters the registry, menus or local ownership.
+    nestedPins() {
+      return this.sourcePins.filter(p => p.within?.startsWith("@")).map(pin => ({
+        id: `@${pin.id}`, name: pin.name, glyph: sourceIcon(pin.kind), pin, under: pin.within.slice(1),
+      }));
+    }
+
+    connectionRow(cx) {
+      return navRow({ id: "open-connections", glyph: "plug", label: "Connections", rail: this.rail,
+        selected: this.top()?.live === "index", onClick: (_, cx) => this.openSources(cx) }, cx);
+    }
+
     /** The sidebar, on the glass. While Settings is open it lists Settings' sections instead. @param {Context} cx */
     side(cx) {
       const rail = this.rail;
       const configuring = this.section !== undefined;
-      const inChat = this.spaceId === undefined && !configuring;
+      const inChat = this.spaceId === undefined && !this.top()?.live && !configuring;
+      const pins = this.sourceRows(cx);
       // Closed, Settings' rows are forgotten, so they come in again the next time it opens.
       if (!configuring) for (const key of this.navKeys ?? []) arrived(`settings-nav-${key}`, cx, { shown: false });
       // Conversations have no icon, so a rail has nothing to show of them. They stay until it has narrowed.
@@ -102,9 +123,10 @@ export const Sidebar = (Base) =>
         )
         .child(
           this.navigation("sidebar-lists", configuring ? this.sections(cx) : [
-            ...(this.spaces.length > 0 ? [
+            ...(this.spaces.length > 0 || pins.length ? [
               item("label-spaces", () => this.slot("label-spaces", navLabel("Spaces", cx, rail), cx), LABEL),
               ...this.spaceRows(narrowing, cx),
+              ...pins,
             ] : []),
             ...(!rail || narrowing ? this.conversations(inChat, cx) : []),
           ]),
@@ -115,6 +137,7 @@ export const Sidebar = (Base) =>
               .flex_none()
               .px(GUTTER)
               .pb(GUTTER)
+              .child(this.connectionRow(cx))
               .child(
                 navRow(
                   {
@@ -161,6 +184,9 @@ export const Sidebar = (Base) =>
         if (kids) kids.push(entry);
         else children.set(up, [entry]);
       }
+      for (const pin of this.nestedPins()) {
+        if (ids.has(pin.under)) children.set(pin.under, [...(children.get(pin.under) ?? []), pin]);
+      }
       const under = (/** @type {string | null} */ id) => children.get(id) ?? [];
       /**
        * `lines` says, for each level above the row's parent, whether that level's line goes on past the row; `last`,
@@ -186,13 +212,18 @@ export const Sidebar = (Base) =>
         return false;
       };
       return rows.map(({ entry, depth, kids, folded, lines, last }, index) => item(`space-${entry.id}`, () => {
+        if (entry.pin) return h_flex().w_full().relative()
+          .children(this.guides(depth, lines, last, false, cx))
+          .child(div().flex_none().w(depth * INDENT).h(1))
+          .child(div().flex_1().min_w_0().child(navRow({ id:`nested-${entry.pin.id}`, glyph:entry.glyph, label:entry.name,
+            selected:this.top()?.live === entry.pin.id, onClick: (_, cx) => this.openSources(cx, {pin:entry.pin}) }, cx)));
         if (this.dissolving?.ids.includes(entry.id)) return this.dissolvingRow(entry, depth, cx);
         // The menu opens above its row, except for the first rows: there it would rise over New chat and Search, and
         // past the window's top with the sidebar scrolled up.
         const menuDown = index < 4;
         /** @type {Space[]} */
         const inside = [];
-        for (let at = under(entry.id); at.length > 0; at = at.flatMap((kid) => under(kid.id))) inside.push(...at);
+        for (let at = under(entry.id); at.length > 0; at = at.flatMap((kid) => under(kid.id))) inside.push(...at.filter(kid => !kid.pin));
         // In the rail a space's icon is marked for a change to the spaces in its flyout too.
         const mark = this.mark(`space-${entry.id}`, [entry, ...(rail ? inside : [])].some((one) => this.changed({ space: one.id })), cx);
         // A question waits here, or, folded away or in the flyout, in a space within it.
@@ -353,12 +384,14 @@ export const Sidebar = (Base) =>
       if (fly === undefined || top === undefined) return div();
       /** @type {{ entry: Space, depth: number }[]} */
       const rows = [];
+      const nested = this.nestedPins();
       const walk = (/** @type {string} */ id, /** @type {number} */ depth) => {
         if (depth > 8) return;
         for (const entry of this.spaces.filter((entry) => this.placed[entry.id]?.within === id)) {
           rows.push({ entry, depth });
           walk(entry.id, depth + 1);
         }
+        for (const entry of nested) if (entry.under === id) rows.push({ entry, depth });
       };
       walk(top.id, 1);
       const item = (/** @type {Space} */ entry, /** @type {number} */ depth) =>
@@ -371,14 +404,15 @@ export const Sidebar = (Base) =>
                 id: `fly-item-${entry.id}`,
                 glyph: entry.glyph,
                 label: entry.name,
-                chosen: this.spaceId === entry.id,
+                chosen: entry.pin ? this.top()?.live === entry.pin.id : this.spaceId === entry.id,
                 onClick: (_event, cx) => {
-                  emit("open", entry.id);
+                  if (entry.pin) this.openSources(cx, { pin: entry.pin });
+                  else emit("open", entry.id);
                   this.flyTo(undefined, cx);
                 },
               },
               cx,
-            ).child(this.flyMark(entry.id, cx)),
+            ).when(!entry.pin, el => el.child(this.flyMark(entry.id, cx))),
           );
       // Its first row stands beside the icon, as far as the window has room under it.
       const height = 12 + 30 * (rows.length + 1) + 9;

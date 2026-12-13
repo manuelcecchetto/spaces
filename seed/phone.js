@@ -302,7 +302,7 @@ export const Phone = (Base) =>
     tabOf() {
       const ids = this.tabs().map((tab) => tab.id);
       const of = (/** @type {string} */ id) => (ids.includes(`space:${this.topOf(id)}`) ? `space:${this.topOf(id)}` : "more");
-      if (this.section !== undefined) return "more";
+      if (this.section !== undefined || this.trail.at(-1)?.live) return "more";
       if (this.spaceId !== undefined) return of(this.spaceId);
       if (this.chatId === undefined) return this.newIn === undefined ? undefined : of(this.newIn);
       const home = this.chats.find((chat) => chat.id === this.chatId)?.space;
@@ -419,13 +419,14 @@ export const Phone = (Base) =>
      */
     listPage(tab, lift, cx) {
       const colors = tone(cx);
-      const inChat = this.spaceId === undefined && this.section === undefined;
+      const inChat = this.spaceId === undefined && this.section === undefined && !this.trail.at(-1)?.live;
       const root = tab.startsWith("space:") ? tab.slice("space:".length) : undefined;
       const entry = root === undefined ? undefined : this.spaces.find((one) => one.id === root);
       const ids = this.tabs().map((one) => one.id);
       const title = tab === "more" ? "More" : tab === "chats" ? "Chats" : (entry?.name ?? "Spaces");
       // More names its spaces only when some have no tab of their own.
-      const rest = this.spaces.some((one) => {
+      const pins = tab === "more" ? this.sourceRows(cx) : [];
+      const rest = pins.length || this.spaces.some((one) => {
         const within = this.placed[one.id]?.within ?? null;
         return (within === null || !this.spaces.some((other) => other.id === within)) && !ids.includes(`space:${one.id}`);
       });
@@ -436,7 +437,9 @@ export const Phone = (Base) =>
               ...(rest ? [
                 { key: "spaces", height: 42, draw: () => navLabel("Spaces", cx) },
                 ...this.spaceRows(false, cx, (id) => !ids.includes(`space:${id}`)),
+                ...pins,
               ] : []),
+              { key: "connections", height: ROW, draw: () => this.connectionRow(cx) },
               ...this.sections(cx),
             ]
           : [

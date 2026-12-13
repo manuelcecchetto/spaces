@@ -230,3 +230,8 @@ Shared keeps its existing links and can now open a native workspace alongside th
 2026-12-12 · Portable layout uses checked flow geometry in `connections/tree.ts` and explicit local GPUI calls in `lib/shared-document.js`. The optional editor must omit a missing draft field: the native bridge sent null and a published view failed its strict request check. The editor and ordinary placements now use the same host writability verdict. Tried a native edit in separate staged clients with and without `spaces/shared`, and a disabled draft click with an unused write credit.
 
 2026-12-12 · A tap in a connected ticket exposed the dark background while the next data revision was drawn. Keep the prior tree as a still only for a newer revision under the same grant, program and membership. Pass no press handler to that tree. Clear it if the replacement fails or access disappears. On a physical phone the selections stayed in view; the regression test in `brain/test/connected-refresh.test.ts` holds responses and completes them out of order.
+
+2026-12-12 · Request access belongs outside the portable tree. Both the placement and optional
+editor use `lib/edit-requests.js`; neither carries the reason on a watched topic. A new anchor
+or source version clears private form state. Read the current grant for editability, not the last
+decision. The local host refreshes the count even on decline, which has no common revision change.

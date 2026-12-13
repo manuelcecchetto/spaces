@@ -156,3 +156,10 @@ something; put only a rule that holds every time in `AGENTS.md`.
 2026-12-12 · The Windows installer records explicit deployment choice in `desktop-role` without erasing
 paired credentials. A silent upgrade without a choice leaves the existing role alone. An existing personal
 home is never replaced. Tested role hints and installer link handling on the Mac; Inno Setup not run.
+
+2026-12-12 · Browser renderer builds: stripping debug information does not remove Rust panic sites or
+QuickJS's C `__FILE__` strings. `share/build.sh` remaps both and checks the final bytes before packaging.
+Use the target's extra flags, not global RUSTFLAGS, or the stack setting in `web/.cargo/config.toml` is
+lost. The control was the previous renderer; remapping just the Rust compilation still left four C paths.
+Compare both compressed versions with the uncompressed build, and check a cold preview through handoff
+and a cached visit with the local relay before deploying. Leave the public catalogue disabled.

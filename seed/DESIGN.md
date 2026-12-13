@@ -22,6 +22,10 @@ components as well as the values in `theme.js`, and replaces the rules here that
   offered there. Nothing pressed on one device ever shows up on another's screen, except the state they share.
 - Keep one home. An invited space opens alongside the person's spaces, with their navigation and agent intact.
   Device pairing belongs in Settings, not a computer menu in the sidebar.
+- Connections sits beside Settings. A pin is a personal name in the ordinary sidebar (More on a phone), or a
+  disclosure row at the foot of an existing space. Expand it to read live material in the sheet alongside the
+  original. Neither a source selector before chat nor a mandatory parent. Keep grant controls in Connections:
+  model access is off by default, and offering, connecting and placing are distinct actions.
 - Things keep their place. The sidebar narrows to a rail and its icons do not move; a label fades instead of
   jumping; a menu opens from the control that owns it. In the rail, the spaces within a space fly out beside its
   icon, and the pointer may take a diagonal path to them without the flyout changing under it.

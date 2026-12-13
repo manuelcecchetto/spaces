@@ -6,6 +6,11 @@ These notes are the history behind `AGENTS.md`: what was built, why, what broke 
 date. Read the entries for the files you touch before changing them. Add a dated entry here when a change teaches
 something; put only a rule that holds every time in `AGENTS.md`.
 
+- 2026-12-12, [connected decisions](../connections/decisions.md). An unplaced original has no local page.
+  The role now starts with the person's work; `prompts/app.md` puts ordinary discovery before navigation and
+  `guide/connections.md` keeps examples and the less common protocols. The space filter on recall deliberately
+  means local, as does `localOnly`. An unqualified data read with just a local hit used to drop unavailable
+  originals. Preserve gaps, including partial listings, beside the hit. Test `brain/test/source-lookup.test.ts`.
 - The app adds to the brain (`brain/src/additions.ts`): `<app>/brain/<name>.mjs` default-exports a function given
   `brain` (`method`, `topic`, `tool`, `instructions`, `call`, `follow`, `every`, `onStop`, `schema`), and everything
   it adds is named after the file (`<name>.x`, `<name>/x`, `<name>_x`), so it cannot take the brain's own names.
@@ -158,3 +163,17 @@ uses an isolated source-only addition, two real timer callbacks, a separate `cal
 This is a trusted test fixture, not an extension loader for other homes or a sandbox. See [trial and limits](../connections.md#using-an-authors-setup).
 
 2026-12-12 · A failed borrowed turn must not follow an `afterResponse` suggestion onto a personal account. Continue to run the local tool hooks; the last gate checks that their result still matches the exact local action. See [borrowed inference](../connections.md#borrowing-a-model-for-a-personal-agent).
+
+### 2026-12-12 · Ordinary tools include unplaced originals
+
+The directory in `published_spaces` names opaque anchors only. Rendering a prompt never asks the other
+computers for content. `sources.mjs` wraps `data_keys`, `data_get`, the three data writes, `run_update`,
+`recall_search` and `recall_open`. `sources_command` takes only declared inputs. `recall_continue` targets
+one existing thread. A broken or stale `@anchor/…` is an error, never a local key. Try the collision,
+revocation and offline cases in `node --test brain/test/source-*.test.ts`.
+
+`connected_space` list used to make an unavailable connection look empty. It now distinguishes a snapshot,
+pause, lost access and withheld material. For common documents, resolve the exact room and anchor again and
+match published sections locally. Do not feed draft history, private collections, programs or stored portable
+values to the model. A short recall query can travel to multiple direct originals; choose `localOnly` for
+private terms. Results are bounded, may be filtered, and are not an atomic snapshot across homes.

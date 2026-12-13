@@ -177,7 +177,7 @@ SOURCE = {
              '<a href="/github">GitHub</a>.',
 }
 
-# What's new: each version's notes, in a visitor's words. 0.1.7 to 0.1.39 are the notes of the signed update.json each
+# What's new: each version's notes, in a visitor's words. 0.1.7 to 0.2.0 are the notes of the signed update.json each
 # release published; 0.1.0 to 0.1.6, which had none, are the commits that prepared them. 0.1.13 was prepared but no
 # signed update or download of it is in the history, so it is left out.
 CHANGES = {
@@ -191,6 +191,11 @@ CHANGES = {
     "files": 'The files of each version since 0.1.26 are on <a href="/github/releases">GitHub</a>.',
     # (version, date, systems, notes)
     "versions": [
+        ("0.2.0", "2026-12-12", "mwl",
+         "Collaboration (beta): invite someone to work with you while each of you keeps your own home, agent "
+         "and settings. Ordinary members can read the entire common record, including drafts and history. On "
+         "supported Macs, Apple Intelligence can answer text questions offline. Updates handle more "
+         "customizations, and long chat lists open faster."),
         ("0.1.39", "2026-12-11", "mwl",
          "Settings lists every link you have shared. A Design or Canvas link carries only what you shared, a link "
          "opens in Spaces, and a Shared space keeps links others sent you. Shared links are safer, and "

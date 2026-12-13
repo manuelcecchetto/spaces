@@ -88,7 +88,7 @@ export async function loadData(harness: Harness, key: string, context: Context):
 	if (!has(PREFIX + key)) seed(PREFIX + key, await getData(harness, key, context));
 }
 
-export async function setData(harness: Harness, key: string, value: Json, context: Context): Promise<void> {
+export async function setData(harness: Harness, key: string, value: Json, context: Context, guard?: (current: Json) => void): Promise<void> {
 	checkKey(key);
 	const text = JSON.stringify(value);
 	const by = caller();
@@ -99,6 +99,7 @@ export async function setData(harness: Harness, key: string, value: Json, contex
 		// An updater often stores what it stored last time. That is no change: nothing is written and nobody is told.
 		same = JSON.stringify(doc.value) === text;
 		const index = await tx.doc(Keys);
+		guard?.(doc.value as Json);
 		// A key that holds null holds nothing: it is not listed (one written null before this is dropped now).
 		if (value === null && index.keys.includes(key)) index.keys.splice(index.keys.indexOf(key), 1);
 		if (same) return;
@@ -117,13 +118,15 @@ export async function setData(harness: Harness, key: string, value: Json, contex
  * Adds records to the end of the list a key holds, starting the list when the key holds nothing. It reads and
  * writes in one commit, so records added at the same time by several writers are all kept. Returns the list's length.
  */
-export async function addData(harness: Harness, key: string, records: readonly Json[], context: Context): Promise<number> {
+export async function addData(harness: Harness, key: string, records: readonly Json[], context: Context, guard?: (current: Json) => void): Promise<number> {
 	checkKey(key);
 	const by = caller();
 	const at = Date.now();
 	let list: Json[] = [];
 	await harness.commit(async (tx) => {
 		const doc = await tx.doc(Value, key, null);
+		const index = await tx.doc(Keys);
+		guard?.(doc.value as Json);
 		if (doc.value !== null && !Array.isArray(doc.value))
 			throw new Error(`${key} does not hold a list, so nothing can be added to it; replace it with data_set instead`);
 		// What a transaction reads is a view of the stored value that ends with the commit, so the list is copied out
@@ -133,7 +136,6 @@ export async function addData(harness: Harness, key: string, records: readonly J
 		doc.value = list;
 		doc.by = by;
 		doc.at = at;
-		const index = await tx.doc(Keys);
 		if (!index.keys.includes(key)) index.keys.push(key);
 	}, context);
 	if (records.length > 0) {
@@ -165,7 +167,7 @@ export function edits(value: unknown): Edit[] {
  * list, and the second write unticked the first). A record not in the list is left out of the count, not an error:
  * someone else took it away. Returns how many records were changed.
  */
-export async function editData(harness: Harness, key: string, changes: readonly Edit[], context: Context): Promise<number> {
+export async function editData(harness: Harness, key: string, changes: readonly Edit[], context: Context, guard?: (current: Json) => void): Promise<number> {
 	checkKey(key);
 	const by = caller();
 	const at = Date.now();
@@ -173,6 +175,7 @@ export async function editData(harness: Harness, key: string, changes: readonly 
 	let count = 0;
 	await harness.commit(async (tx) => {
 		const doc = await tx.doc(Value, key, null);
+		guard?.(doc.value as Json);
 		if (doc.value !== null && !Array.isArray(doc.value))
 			throw new Error(`${key} does not hold a list, so its records cannot be edited; replace it with data_set instead`);
 		list = JSON.parse(JSON.stringify(doc.value ?? [])) as Json[];
