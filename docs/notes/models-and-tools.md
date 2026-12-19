@@ -6,6 +6,25 @@ These notes are the history behind `AGENTS.md`: what was built, why, what broke 
 date. Read the entries for the files you touch before changing them. Add a dated entry here when a change teaches
 something; put only a rule that holds every time in `AGENTS.md`.
 
+- **2026-12-14 · Offline lists**. With Apple Intelligence selected on the Mac, Home → Build a list and a
+  list’s Change layout call the host-only `space.design`, not the chat agent. A normal local chat still has
+  no tools. The Swift helper generates typed labels and field kinds, then a layout only if requested: asking
+  for a layout unconditionally made the model group ordinary lists by their first field. The compiler checks
+  labels and references, generates a new id and installs a normal main.js through the publish gate. The
+  follow-up receives field labels, types and current layout, not records. It can only change grouping, a sum
+  or the unfinished filter. Refuse custom source edits (including sidebar renames) rather than overwriting
+  them. Up to six fields, one two-state status, numbers to two decimal places. No account fallback.
+
+  On-device check, arm64 macOS 27.0.1, fresh scratch home past the introduction, empty auth store, clean
+  environment and sandbox denying IP networking (local socket allowed). Times from initiating simulated
+  submit to changed live view file, sampled every 50 ms, one trial each, not a latency benchmark:
+  “Build a reading tracker with book, author and status” 3.78 s. Entered two books via the form, then
+  “Group unfinished books by author” 1.64 s. “Build an expense tracker with category totals” 2.72 s.
+  Entered 12.40 and 3.25 for Food and 7.80 for Train. Compared all five records including ids across
+  restart: identical. [Reading after restart](on-device/reading.jpg) · [Expenses after restart](on-device/expenses.jpg).
+  Separately, `node --test brain/test/{local-design,on-device,checks}.test.ts` covers validation, helper
+  errors and rollback with synthetic inputs. Keep scratch paths short: macOS rejects long Unix socket names.
+
 - **2026-12-11 · On this Mac** (`apple-local/foundation`). In a new home, [Use offline](on-device/choose.jpg)
   selects Apple Intelligence. Skipping the introduction leaves that choice on home. Availability is not a choice:
   the local provider is never an automatic fallback. A local chat stays local if the default changes. If Apple

@@ -1,0 +1,15 @@
+✔ a query is words, phrases and prefixes, never FTS5's own syntax (0.916792ms)
+✔ a passage is the words around the first match, on one line (0.25575ms)
+✔ every kind of entry gives its words, system prompts none (0.507375ms)
+✔ the index reads a store's entries once, by kind and time, and forgets a chat (5.990667ms)
+✔ chat.search finds a turn once it has ended, tool output included (45.730667ms)
+✔ page identity keeps queries and paths, ignores anchors, rejects credentials (0.676667ms)
+✔ only eligible local records; no enumeration of connected, opted-out or mirrored data (12.04425ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 221.198542

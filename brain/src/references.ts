@@ -24,7 +24,7 @@ const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const quote = `["'\`]`;
 
 /** The places a link names: `space: "<id>"`, and the space of `emit("open", "<id>")`. */
-const LINK = new RegExp(`(?:\\bspace\\s*:\\s*${quote}([a-z0-9][a-z0-9-]*)${quote})|(?:${quote}open${quote}\\s*,\\s*${quote}([a-z0-9][a-z0-9-]*)${quote})`, "g");
+const LINK = new RegExp(`(?:\\bspace\\s*:\\s*${quote}([a-z0-9][a-z0-9-]*)${quote})|(?:\\bemit\\s*\\(\\s*${quote}open${quote}\\s*,\\s*${quote}([a-z0-9][a-z0-9-]*)${quote})`, "g");
 
 function files(directory: string, under = ""): string[] {
 	return readdirSync(join(directory, under), { withFileTypes: true }).flatMap((entry) => {
@@ -41,7 +41,7 @@ function patterns(id: string): RegExp {
 	return new RegExp(
 		[
 			`\\bspace\\s*:\\s*${quote}${name}${quote}`,
-			`${quote}open${quote}\\s*,\\s*${quote}${name}${quote}`,
+			`\\bemit\\s*\\(\\s*${quote}open${quote}\\s*,\\s*${quote}${name}${quote}`,
 			`${quote}space:${name}${quote}`,
 			`${quote}${name}/[^"'\`\\s]*${quote}`,
 			`\\bspaces/${name}/`,

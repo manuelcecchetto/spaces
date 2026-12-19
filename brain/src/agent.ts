@@ -703,7 +703,7 @@ export function createAgentRegistry(host: AgentHost) {
 	registry.install(
 		defineExtension({
 			name: "coding-tools",
-			tools: [createReadTool({ images }), createWriteTool(), createEditTool(), createBashTool({ prepare: (execution, api) => ((execution.env.SPACES_CHAT = String(api.conversationId)), shellPrepare(execution, Number(api.conversationId))) })],
+			tools: [createReadTool({ images }), createWriteTool(), createEditTool(), createBashTool({ prepare: (execution, api) => ((execution.env.SPACES_CALL = join(import.meta.dirname, "../bin/call.ts")), (execution.env.SPACES_CHAT = String(api.conversationId)), shellPrepare(execution, Number(api.conversationId))) })],
 		}),
 	);
 	registry.install(app());

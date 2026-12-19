@@ -1,5 +1,6 @@
 // The window’s connection controls. Connecting, granting access and arranging pins are separate actions.
 // A private invitation passes between the clipboard and the local brain, never through an input or a data key.
+import { impact, review } from "./source-impact.js";
 import { View, div } from "gpui-kit";
 import { Input, InputState, h_flex } from "gpui-base";
 import { randomUUID } from "crypto";
@@ -69,7 +70,8 @@ export default class Sources extends View {
       if (event?.up === false) this.links = [];
       if (event?.up) this.reload(cx);
     });
-    if (props?.pin) this.open(props.pin, cx);
+    if (props?.impact && !away()) review(this, props.impact, cx);
+    else if (props?.pin) this.open(props.pin, cx);
     else if (!away() && props?.place) this.place(props.place, cx);
     else this.reload(cx);
     cx.timer.every(20_000, (cx) => {
@@ -124,6 +126,7 @@ export default class Sources extends View {
   }
   run(command, cx) {
     if (this.busy || away() || !linked()) return;
+    if (command.op === "disconnect") return review(this,command.anchor,cx,command);
     this.busy = true;
     this.notice = this.review = null;
     cx.notify();
@@ -199,11 +202,12 @@ export default class Sources extends View {
               "confirm",
               label,
               (cx) => this.run(command, cx),
-              ["forget", "revoke", "unpin"].includes(command.op) ? "danger" : "main",
+              ["disconnect", "forget", "revoke", "unpin"].includes(command.op) ? "danger" : "main",
             ),
           ),
         );
     }
+    if (this.mode === "impact" && local) return impact(this, act, back, cx);
     if (this.mode === "rules" && local) {
       const grant = this.ref;
       const out = page(grant.label, scope(grant), cx, { actions: [back] });
@@ -525,27 +529,21 @@ export default class Sources extends View {
                       cx,
                     ),
                   ),
-                act(`forget-${i}`, "Forget…", (cx) =>
-                  this.confirm(
-                    { op: "forget", anchor: s.anchor },
-                    "Forget this connection?",
-                    `Stop reading “${s.name}” on this home, including in New Chat. You’ll need another invitation to reconnect.`,
-                    "Forget",
-                    cx,
-                  ),
-                ),
+                act(`impact-${i}`, "Dependencies", cx => review(this,s.anchor,cx)),
               ),
           ),
         ),
       );
     for (const [i, link] of this.links.entries()) {
       if (!link.anchor) continue;
+      if (local && !link.host) group(null, [row(link.name, link.paused ? "Disconnected" : "Shared connection",
+        act("link-impact-"+i, "Dependencies", cx => review(this,link.anchor,cx)))]);
       if (link.paused || link.error || !link.room) {
         group(link.name, [row("Shared spaces unavailable", "Reconnect at the source.")]);
         continue;
       }
       group(
-        link.name,
+        local && !link.host ? null : link.name,
         (link.room.spaces ?? []).map((s, j) =>
           entry(
             { kind: "shared", name: s.document.title, anchor: link.anchor, room: link.id, space: s.id },
@@ -566,6 +564,7 @@ export default class Sources extends View {
             ? `${p.within.startsWith("@") ? "Under" : "In"} ${this.destinations.find((d) => d.id === p.within.replace(/^@/, ""))?.name ?? "missing space"}`
             : "Sidebar",
           `pin-${i}`,
+          local && act("pin-impact-"+i, "Dependencies", cx => review(this,p.anchor,cx)),
         ),
       ),
     );

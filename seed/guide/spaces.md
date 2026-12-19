@@ -63,7 +63,7 @@ redacted view scripts. Data keys’ values, uploads, notes, commands and updater
 scripts for personal details, secrets and rights to redistribute; automatic checks cannot catch everything. Only
 the person confirms. Never use a real listing to try a change.
 
-In Explore, Get a copy verifies the listing and downloads files without loading any of its code. Compare the key
+In Settings › Explore, Get a copy verifies the listing and downloads files without loading any of its code. Compare the key
 with the publisher, read the files and trust only code you would install. The checks run scripts; they are not a
 sandbox. The new space has a fresh id and ordinary key prefixes, pins its source in `origin.json`, and can be
 edited just like any other. Write portable views with literal keys like `books/list`, only relative view imports

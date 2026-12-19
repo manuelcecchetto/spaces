@@ -69,7 +69,10 @@ export const solid = (el, scrolled) => {
 export const fieldInset = () => Math.max(space.md, sheetFoot().round - 25);
 
 /** The bar of tabs floating over the bottom of a phone's sheet (`dock` in phone.js): how tall its pill is, and the room kept over it. */
-export const DOCK = { tall: 54, gap: 8 };
+export const DOCK = { tall: 60, gap: 6, actionGap: 10 };
+/** A full chat lines up with the entire dock, including a separate action. The sheet already has a gutter. */
+export const composerInset = () => Math.max(0, space.lg - frame.gutter);
+export const composerHeight = () => DOCK.tall;
 /**
  * Where that bar stands: `bottom`, how far its pill is above the screen's bottom edge, and `lift`, how far above that
  * edge what must stay clear of it ends (a prompt field, the end of a page). Both 0 on a Mac, sideways with the sidebar
@@ -78,7 +81,7 @@ export const DOCK = { tall: 54, gap: 8 };
 export const dockFoot = () => {
   const edges = phone();
   if (edges === null || edges.keyboard > 0 || window.viewport_size().width >= 820) return { bottom: 0, lift: 0 };
-  const bottom = Math.max(space.sm, edges.bottom - 8);
+  const bottom = Math.max(space.sm, edges.bottom - space.md);
   return { bottom, lift: bottom + DOCK.tall + DOCK.gap };
 };
 

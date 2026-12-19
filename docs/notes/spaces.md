@@ -61,8 +61,7 @@ something; put only a rule that holds every time in `AGENTS.md`.
   that is only known after layout resolves to nothing, and a WebView of no size is hidden. The WebView is a
   native view between GPUI's content and its overlay layer (GPUI Fast window composition), so the notch is a
   `Popup` (overlay) and stays above it. `look` composites each WKWebView's `takeSnapshotWithConfiguration` into
-  the rendered frame (`src/look.rs`); the frame's overlay is drawn first, so an open notch over a page is
-  under the page in a picture. Verified 2026-11-15: a canvas page with filters, data follow, save, and the agent's
+  the rendered frame at its native surface, below the notch for a page on the sheet (see [look](look.md)). Verified 2026-11-15: a canvas page with filters, data follow, save, and the agent's
   `look` of a never-shown stage. WebKit's snapshot shows a WebGL canvas blank unless its context has
   `preserveDrawingBuffer: true` (the photo-editor agent lost about 6 minutes to it; the guide says so now).
 - A page follows its data over one WebSocket (`<root>/follow`, `follows` in `pages.ts`; the bridge's `watch` in
@@ -235,3 +234,78 @@ Shared keeps its existing links and can now open a native workspace alongside th
 editor use `lib/edit-requests.js`; neither carries the reason on a watched topic. A new anchor
 or source version clears private form state. Read the current grant for editability, not the last
 decision. The local host refreshes the count even on decline, which has no common revision change.
+
+### 2026-12-13 · Local web clips
+
+[Clip to Spaces](../../clip/README.md) is optional, not part of startup. A Chromium native host uses the running home's socket and existing uploads and data primitives. Per-space capture.json is declarative; the page never chooses a key, RPC or agent prompt. Test with clip/check.mjs. A scratch home's first app commit must be the unchanged seed, not the fixture: recordOriginal treats that first tree as its merge base.
+
+2026-12-13 · Shared → Private lists also accepts one local rule ID from the dependency review.
+A different source is not an edit to the current list: preview and explicitly replace. The last result stays
+in place on failure. See [the editor contract](../../seed/guide/connections.md#disconnecting-a-source).
+
+2026-12-13 · Shared review compares two inert inspection trees, never live controls. Document sections lack stable IDs: prefer exact matches and group replacements when correspondence is uncertain. Only a whole program can accompany the selection. Exercise all eight combinations of heading, move and program in brain/test/shared-selection.test.ts.
+
+### Personal collection views · 2026-12-14
+
+A collection is not a portable program or an assignment rule. Keep its values out of the
+connections topic. The native collection page reads by room, local anchor and collection,
+and discards stale responses. A projected row keeps the original item so a conditional
+put cannot land on a neighbour after sorting. Only presentation choices go to local storage.
+
+From the root after npm ci in brain and cargo build, run
+`node scripts/collection-views.mjs` (macOS, Node 24, default desktop theme and scale).
+It starts two scratch windows under target, grants access over loopback and plays native
+input. It prints the directory containing the captures. The Mac socket path limit applies
+even to tests: on long paths the harness binds the same file by its relative name.
+See [aisles](../connections/collection-aisles.jpg) and
+[alphabetical](../connections/collection-alphabetical.jpg) after restarting both.
+
+Both the live aisle capture and the alphabetical capture after the click were byte-for-byte
+identical to their respective post-restart pictures. Native run output:
+
+```text
+Independent native preferences: [
+  '{"group":"aisle","order":["Produce","Bakery","Dairy"]}',
+  '{"sort":"asc"}'
+]
+A added Apples to Produce. B ticked the same key. Both see six identical rows, one checked at version 2.
+Both restarted with unchanged local preferences and the same records.
+Private filters, details and group order. Independent resets, unchanged audit and records.
+Revoked reader denied.
+```
+
+### 2026-12-14 · Page references
+
+`web.references` is a host-only read, not a topic keyed by visited URL. Project current explicit lists and reuse recall's inverted index for opted-in chats; check whole URL tokens after candidate selection, never an FTS snippet. A browser open resolves the row again before sending a desktop-only navigation event. In `clip/check.mjs` wait for the worker's tab listener before the first navigation; the browser can expose a worker before its startup script has registered. See the [desktop check](../../clip/README.md#desktop-revisit-check).
+
+2026-12-14 · For shared list actions, keep the selected IDs in the window, not the disposable guest or a personal assignment rule. The guest declares fields; the session uses the authenticated member, validates the entire selection against the bound draw and sends one ordinary revision-checked mutation. No new right or provider call. Both the placement and optional editor use publishedView. Run `node scripts/list-acceptance.mjs` after cargo build on Mac (checkout path at most 85 bytes for local sockets). It clicks through two selections, races the last item, clears four flags, checks both views after restarting both windows and saves 386-point captures under target/proof.
+
+### Live charts · 2026-12-15
+
+Answer charts contain values, not record identities. For a local space use the projection
+in [the data guide](../../seed/guide/data.md#live-charts-over-local-records). Keep source
+records attached to the sums, not a second query reconstructed from the labels. The
+offline collection uses the same fields for adding and correcting entries; save patches
+only changed fields by ID. Its original layout generator is not involved.
+
+On macOS with the default theme, Node 24, brain dependencies and target/debug/spaces,
+run `node scripts/live-chart.mjs` and `node --test brain/test/{live-chart,collection-view,local-design}.test.ts`.
+The native run uses a temporary seed and home under target. It checks the stored records
+and preferences and leaves full screenshots for inspection. [Check output](../live-chart/checks.txt).
+
+October 31 [before](../live-chart/before.jpg), [editor](../live-chart/editor.jpg),
+[after Save](../live-chart/after.jpg): 80 + 40 became 80 + 25 without a second load.
+[386-point phone](../live-chart/phone.jpg) and [zero with a source](../live-chart/zero.jpg).
+Opening the three categories gave 31 Edit controls at each width (840 and 386, checked
+by OCR): all dates except October 29, October 31 twice. The blank amount contributes
+to count but not sum. [Restart](../live-chart/restart.jpg) kept Count by Category, 7 days.
+
+2026-12-19 · history.test.ts checks the first unstaged edit. Never trim NUL-delimited git records: the first space is a status column.
+
+2026-12-19 · references.test.ts exercises two- and three-status arrays, deletion and a real dangling emit.
+
+2026-12-19 · icons.test.ts checks inline exports and missing custom SVGs.
+
+2026-12-19 · icons.test.ts compares a conflicting named import to an aliased one using the module parser.
+
+2026-12-19 · Compare frame.js look(dark).series to both theme.js palettes. Existing hosted viewer versions require a separate deployment.

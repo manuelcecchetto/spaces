@@ -2,6 +2,12 @@
 
 A copy of gpui-fast 0.1.15 from crates.io, used through `[patch.crates-io]` in the root `Cargo.toml`.
 
+## A preview does not open the browser or use the clipboard (2026-12-15)
+
+`App::block_clipboard_and_links` in `src/app.rs` opts a detached checker out of platform URL opens
+and clipboard, primary selection and Find pasteboard access. Script permissions alone miss native
+inputs and clickable links. Drop once the platform offers this policy to isolated renderers.
+
 ## A div paints only the children it prepainted
 
 `Div::prepaint` in `src/elements/div.rs` records whether it walked its children (`children_prepainted`), and
@@ -170,3 +176,17 @@ line per frame: Unix µs at end, window, total draw µs, live nodes, build/prepa
 includes retained draws, not presenting to the display or writing the line. No reset of telemetry counters;
 do not enable the separate aggregate render log in the same run (it can reset them during a frame). Drop
 when upstream exposes a completed-frame callback with these timings and node count.
+
+## Require fresh paint for this draw only (2026-12-15)
+
+A script inspecting painted geometry needs child views to paint even when
+their contents are unchanged. Window::require_fresh_paint sets the existing
+per-draw refresh bit from layout, without scheduling a loop or disabling
+retention for future frames. Drop when there is an upstream equivalent.
+
+## Pictures preserve native surface order (2026-12-16)
+
+With test-support, `Window::render_to_image_layers` in `src/fast/composition.rs` replays the
+same composition ranges as presentation, returning paint images and native handle slots in
+tree order. A transparent window is needed for independent paint layers. Drop when upstream
+can capture a composed frame with native snapshots; check with `scripts/test-look-webview.py`.

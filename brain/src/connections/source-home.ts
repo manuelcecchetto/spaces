@@ -26,7 +26,7 @@ function refuse(): never {
 	throw Error("Not available on this original");
 }
 export function sourceHome(host: CommandsHost, chats: ChatStore): Projection {
-	const conversations = () => current("chats").value as { id: number; title: string; busy: boolean; updatedAt: number; model?: string }[];
+	const conversations = () => (current("chats").value as { id: number; title: string; busy: boolean; updatedAt: number; model?: string; parent?: number }[]).filter((c) => c.parent === undefined);
 	const { context } = host,
 		harness = host.harness();
 	const get = (key: string) => getData(harness, key, context);

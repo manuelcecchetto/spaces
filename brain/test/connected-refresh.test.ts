@@ -20,7 +20,7 @@ function windowUnderTest() {
 		connectionView: ({ action }: { action?: string }) => new Promise((resolve, reject) => calls.push({ action, resolve, reject })),
 		page: () => ({ children: [] as any[], child(item: unknown) { this.children.push(item); return this; } }),
 		setting: ({ title, control }: { title: string; control?: object }) => ({ title, control, id() { return this; }, cursor_pointer() { return this; }, on_click() { return this; } }),
-		portableTree: (tree: string, _layout: string, press: Function | null) => ({ tree, press }),
+		publishedView: ({tree}: {tree:string}, _link: unknown, _layout: string, press: Function | null) => ({ tree, press }),
 	});
 	const view = new Space();
 	view.init({ anchor: "local", space: "ticket" }, cx);

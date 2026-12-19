@@ -24,12 +24,13 @@ git("init", "--quiet");
 git("add", "-A");
 git("commit", "--quiet", "-m", "Start");
 
-const { history, publish, revert, undo } = await import("../src/app.ts");
+const { unpublished, history, publish, revert, undo } = await import("../src/app.ts");
 const { as } = await import("../src/rpc.ts");
 
 test("history lists each publish with its files and who made it, and revert takes back one that is not the last", async () => {
 	try {
 		writeFileSync(join(app, "theme.js"), "export const accent = 'pink';\nexport const radius = 10;\n");
+		assert.deepEqual(await unpublished(), ["theme.js"]);
 		const themed = await as("agent:7", () => publish("Make it pink", ["theme.js"]));
 		writeFileSync(join(app, "notes.md"), "a note\n");
 		await as("device-1", () => publish("Add a note", ["notes.md"]));

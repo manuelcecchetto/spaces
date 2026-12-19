@@ -334,7 +334,10 @@ export default function (brain) {
     if (share.pick && key === share.pick.list && change.op !== "set" && !(change.op === "edit" && change.edits.every((e) => e?.id === share.pick.id && !e.remove))) return false;
     if (change.op === "add" && Array.isArray(change.records)) {
       const records = change.records.slice(0, 50).map((one) => (one && typeof one === "object" && !Array.isArray(one) ? { ...one, id: typeof one.id === "string" ? one.id.slice(0, 64) : randomUUID(), from: "share", by: who } : one));
-      await brain.call("data.add", { key, records });
+      if (share.mode === "collect") {
+        const inserted = await brain.call("data.deliver", { key, records, stream: `collect:${share.id}`, seq });
+        if (!inserted) return "replay";
+      } else await brain.call("data.add", { key, records });
       await log(share.mode === "collect" ? "sent an answer" : `added ${records.length === 1 ? "one" : records.length}`, key);
       return true;
     }
@@ -418,17 +421,20 @@ export default function (brain) {
       (queue = queue.then(async () => {
         if (message.seq <= seqTaken) return;
         let ok = false;
+        let replay = false;
         try {
           const body = await openJson(keys.box, message.body);
           const fresh = (await list()).find((one) => one.id === share.id) ?? share;
-          ok = await take(fresh, body, message.seq, message.by);
+          const result = await take(fresh, body, message.seq, message.by);
+          replay = result === "replay";
+          ok = replay || result === true;
           if (ok && body.op === "data" && visible(fresh, body.key)) await sendTopic(`data/${body.key}`, await get(body.key), message.seq);
         } catch (error) {
           ok = false;
         }
         seqTaken = message.seq;
         socket.readyState === 1 && socket.send(JSON.stringify({ t: "took", seq: message.seq, refused: ok ? [] : [message.seq] }));
-        void edit(share.id, { writes: ((await list()).find((one) => one.id === share.id)?.writes ?? 0) + (ok ? 1 : 0), lastWrite: Date.now() });
+        if (!replay) void edit(share.id, { writes: ((await list()).find((one) => one.id === share.id)?.writes ?? 0) + (ok ? 1 : 0), lastWrite: Date.now() });
       }));
     socket.onclose = (event) => {
       // A socket replaced by a newer one says nothing about the share.
@@ -629,7 +635,7 @@ export default function (brain) {
   });
 
   brain.instructions(
-    "To share a space as a link (Watch: a live page others follow; Collect: a form whose answers land in the space; Review: comments and votes; Co-edit: everyone edits it together), call the window's `shares.preview` then `shares.create` through `node brain/bin/call.ts` or tell the person to use the space's menu › Share…; the list and the visitors' comments, votes and activity are in shares/list and shares/<id>/*.",
+    "To share a space as a link (Watch: a live page others follow; Collect: a form whose answers land in the space; Review: comments and votes; Co-edit: everyone edits it together), call the window's `shares.preview` then `shares.create` through `node \"$SPACES_CALL\"` or tell the person to use the space's menu › Share…; the list and the visitors' comments, votes and activity are in shares/list and shares/<id>/*.",
   );
 }
 

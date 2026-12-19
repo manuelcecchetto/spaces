@@ -1,5 +1,5 @@
 // Settings › General, the first section: light or dark and the zoom, whether Spaces may show notifications (what
-// macOS allows, the agent's own), whether it sends crash reports (off until the person says yes: brain/src/crash-reports.ts),
+// macOS allows, the agent's own), whether it exports crash reports (off until the person says yes: brain/src/crash-reports.ts),
 // Spaces' own version and its update (`update` topic, brain/src/update.ts), and a new
 // version of the app that is waiting. Where the data is kept, Undo and Start over are Data & history (data.js). Its
 // id stays "app"; "notifications" opens it too (settings.js, MOVED).
@@ -18,7 +18,8 @@ const SYSTEM = /** @type {Record<string, string>} */ ({
   unasked: "macOS asks the first time there is something to tell you, or when you send a test.",
   script: "This build shows them as Script Editor's.",
 });
-import { dim } from "../theme.js";
+import * as host from "host";
+import { dim, shape } from "../theme.js";
 import { ZOOMS } from "../layout.js";
 import { button, keys, page, setting, settingsGroup } from "../ui.js";
 
@@ -49,7 +50,7 @@ export default class AppSettings extends View {
     this.note = null;
     /** Redraws this view later with its own cx: a press in a dialog has the dialog's (as main.js's `later`). */
     this.later = (/** @type {(cx: Context) => void} */ work) => cx.timer.after(0, work);
-    /** Whether crash reports are sent: off unless the person said yes. */
+    /** Whether crash reports are exported locally: off unless the person said yes. */
     this.crashReports = false;
     follow(cx, "settings", (value) => {
       this.version = value?.version ?? null;
@@ -68,6 +69,8 @@ export default class AppSettings extends View {
     /** The window's zoom, as ⌘= and ⌘− leave it. */
     this.zoom = 1;
     this.zoomMenu = pickerState();
+    this.glassControls = false;
+    if (phone() !== null) local.follow(cx, "settings/glass-controls", (value) => (this.glassControls = value === true));
     local.follow(cx, "settings/zoom", (value) => (this.zoom = typeof value === "number" ? value : 1));
   }
 
@@ -174,6 +177,15 @@ export default class AppSettings extends View {
       { id: "dark", label: "Dark" },
     ];
     return page(name, "How Spaces looks, when it tells you things, and its version.", cx)
+      .when(phone() !== null && shape.dock === "native" && host.barActions?.() === true, (el) =>
+        el.child(settingsGroup("Navigation", [
+          setting({
+            title: "Liquid Glass controls",
+            words: "Use iOS controls for tabs, New chat, Back and Ask Spaces.",
+            control: toggle("glass-controls", this.glassControls, (on) => local.set("settings/glass-controls", on), cx),
+          }, cx),
+        ], cx)),
+      )
       // A phone follows its own system's light or dark, and keeps its own size: both are the Mac's window's.
       .when(phone() === null, (el) => el.child(
         settingsGroup(
@@ -237,8 +249,8 @@ export default class AppSettings extends View {
             this.versionRow(cx),
             setting(
               {
-                title: "Send crash reports",
-                words: "When Spaces stops unexpectedly, send where it failed. Never your files, names, spaces or data.",
+                title: "Export crash reports locally",
+                words: "Append summaries to reports/outbox.jsonl on this computer. Nothing is sent.",
                 control: toggle("app-crash-reports", this.crashReports, (on) => settings.set({ crashReports: on }), cx),
               },
               cx,

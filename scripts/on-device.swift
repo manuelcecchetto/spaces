@@ -12,6 +12,7 @@ struct Request: Decodable {
     let history: [Turn]
     let prompt: String
     let limit: Int
+    let design: String?
 }
 
 func send(_ event: [String: Any]) throws {
@@ -21,6 +22,31 @@ func send(_ event: [String: Any]) throws {
 }
 
 func text(_ value: String) -> Transcript.Segment { .text(.init(content: value)) }
+
+// Only labels and presentation choices cross this boundary, never scripts or actions.
+@Generable enum FieldKind { case text, number, status }
+@Generable struct Column {
+    @Guide(description: "Short singular field label")
+    var label: String
+    @Guide(description: "Use status for completion, number for amounts, text otherwise")
+    var kind: FieldKind
+}
+@Generable struct Layout {
+    @Guide(description: "Exact field label to group by, or empty string for no grouping")
+    var group: String
+    @Guide(description: "Exact numeric field label to sum, or empty string for no totals")
+    var sum: String
+    @Guide(description: "True only when asked to show unfinished or open records only")
+    var unfinished: Bool
+}
+@Generable struct Design {
+    @Guide(description: "One or two words naming the collection")
+    var title: String
+    @Guide(description: "Fields for one record. Include a numeric amount for spending.", .count(1...6))
+    var fields: [Column]
+    @Guide(description: "True only if the request asks for grouping, totals or filtering. False for a list of fields alone.")
+    var customLayout: Bool
+}
 
 @main struct OnDevice {
     static func main() async throws {
@@ -46,6 +72,18 @@ func text(_ value: String) -> Transcript.Segment { .text(.init(content: value)) 
 
     static func respond(_ request: Request, window: Int) async throws {
         let model = SystemLanguageModel.default
+        if let design = request.design {
+            let session = LanguageModelSession(model: model, instructions: request.instructions)
+            let options = GenerationOptions(sampling: .greedy, maximumResponseTokens: request.limit)
+            let result: GeneratedContent
+            if design == "create" {
+                result = try await session.respond(to: request.prompt, generating: Design.self, options: options).content.generatedContent
+            } else {
+                result = try await session.respond(to: request.prompt, generating: Layout.self, options: options).content.generatedContent
+            }
+            try send(["design": result.jsonString])
+            return
+        }
         var entries: [Transcript.Entry] = [
             .instructions(.init(segments: [text(request.instructions)], toolDefinitions: []))
         ]

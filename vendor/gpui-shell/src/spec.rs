@@ -874,6 +874,7 @@ impl SpecOp {
 /// Across the Seam" rule in `docs/ARCHITECTURE.md`).
 #[derive(Clone, Debug, Default)]
 pub struct SpecNode {
+    pub(crate) origin: Option<Box<str>>,
     component: Option<Component>,
     ops: SmallVec<[SpecOp; 8]>,
     children: SmallVec<[SpecId; 4]>,
@@ -1212,6 +1213,12 @@ impl SpecArena {
             return Err(SpecError::DuplicateChildView);
         }
         Ok(self.push(Component::DockArea(handle)))
+    }
+
+    pub(crate) fn record_origin(&mut self, id: SpecId, origin: String) {
+        if let Some(node) = self.nodes.get_mut(id as usize) {
+            node.origin = Some(origin.into());
+        }
     }
 
     pub fn node(&self, id: SpecId) -> Option<&SpecNode> {

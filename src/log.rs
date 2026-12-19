@@ -47,6 +47,8 @@ impl Subscriber for Sink {
         // Only what scripts did: the rest of the process logs through `tracing` too, and none of it is the agent's.
         if *metadata.level() <= Level::WARN
             && metadata.target().contains("shell")
+            // Slow frames stay in stderr. They are timings, not exceptions in a newly loaded script.
+            && !render_timing(*metadata.level(), metadata.target(), &fields.0)
             && let Some(errors) = &self.errors
         {
             let _ = errors.send((ROUTE.lock().unwrap().clone(), fields.0));
@@ -149,4 +151,18 @@ fn start_log() -> Option<&'static std::sync::Mutex<std::fs::File>> {
 /// Whether the steps of this start are being written (`SPACES_START_LOG`).
 pub fn marking() -> bool {
     start_log().is_some()
+}
+
+fn render_timing(level: Level, target: &str, message: &str) -> bool {
+    level == Level::WARN && target == "gpui_shell::render" && message.starts_with("a script render of ") && message.ends_with(" ms")
+}
+
+#[test]
+fn timing_is_not_a_publish_error() {
+    for ms in [101, 109, 128, 193, 231] {
+        let line = format!("a script render of Window took {ms} ms");
+        assert!(render_timing(Level::WARN, "gpui_shell::render", &line));
+        assert!(!render_timing(Level::ERROR, "gpui_shell::render", &line));
+    }
+    assert!(!render_timing(Level::WARN, "gpui_shell::render", "TypeError: not a function"));
 }

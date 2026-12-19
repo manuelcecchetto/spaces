@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "spaces": {
+      "command": "node",
+      "args": ["/opt/spaces/brain/bin/space-tools.ts", "/private/keys/planner"],
+      "env": { "SPACES_HOME": "/private/spaces-home" }
+    }
+  }
+}

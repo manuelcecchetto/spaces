@@ -166,3 +166,9 @@ something; put only a rule that holds every time in `AGENTS.md`.
 2026-12-12 · Legacy desktop apps can still call `show` and `switchTo`; a personal kernel refuses to
 leave home. Exercised both calls from a scratch interface with a paired computer and checked the home stayed
 local. Existing kernels need a new build for native startup, pairing and notification behavior.
+
+2026-12-19 · original.test.ts advances HEAD without promoting live; a post-promotion receipt lets startup distinguish that from an unpublished draft.
+
+2026-12-19 · Root links are not directories to cpSync. Resolve only the source root before copying, not internal links. Exercise with an isolated linked seed.
+
+2026-12-19 · SPACES_CALL points beside brain/src, not under the editable app or the tools bin. Check from an unrelated working directory against a scratch socket.

@@ -460,3 +460,55 @@ A pin under a space is a sidebar child; a pin in it is an inset. Neither changes
 On the host the reader can stage a single-line text edit or chat message. Decisions and receipts belong
 in Connections, not in a remote program. Verified both layouts, a reviewed edit, offline refresh and
 revocation on two independent desktop homes over loopback. A narrow render is not a physical phone trial.
+
+2026-12-13 · Connections → Dependencies stays on the personal host. The Access tab opens the same
+review before a disconnect. Open a rule by local ID, never by its private title. A disconnected layout
+shows an ID rather than retaining the remote title. [Three-home trial](../connections/dependencies/README.md).
+
+2026-12-13 · Pending questions in side chats. The global question card obscured the side composer; dismissing it answered the original. Skip the overlay while viewing a side chat, keeping sidebar indicators. Type a follow-up with a synthetic question parked, return the reply and compare the entire parent topic including revision before answering.
+
+### Record recovery (2026-12-13)
+
+Settings › Data & history opens settings/recovery.js only on the host. A scratch window with an empty
+account directory deleted a book, edited another, restarted and searched by title. Preview and Restore
+appended only the missing book. A later conflicting rename required Overwrite current values; its status
+was left alone. Stop and clear removed the list's history, not its records.
+
+2026-12-14 · Record recovery › Manage lists › Compare duplicates. Scratch trial at 1280×800:
+match shopping by first word, choose the right quantity for two Oat milk entries and keep
+both aisle and brand. Keep Oat flour separate. Match two research links by exact URL and
+choose Keep both on note. Restart; change the milk quantity to 6, tick it and change flour
+to 3. Preview undo on the shopping merge, not a whole-key rollback. The second milk returned
+with its brand; all three edits and both lines of the bookmark note remained.
+
+### Point to change (2026-12-15)
+
+Desktop only. The sidebar or Shift + the platform shortcut modifier + E
+opens picker.js. Its shield covers native scripted content; outside-press
+capture is suspended, and Escape closes the picker. Left/right traverse
+paint order; up/down walk containment, returning to the same child. Keep
+the request field separate from the composer. Only its draft persists.
+The new chat receives the selected key, kind, ordinal and relative builder
+locations, never labels, screenshots or field contents. Local signatures
+detect replacement on submission. Identical anonymous repeated rows need
+stable IDs for identity across replacements; never infer a record from
+position alone. A web page, custom drawing or native widget is a unit, not
+a DOM or path inspector.
+
+Run node --test tests/targets.test.mjs. For a live check, put the same
+number in two keyed rows, add a Delete with distinct press and click
+signals, and leave an unsent draft on home. Select Delete without triggering
+either signal. Remove the selected row while typing and expect another
+pick, not a send. Try changing the second number, moving a label above
+a chart and changing the sidebar. Check the original draft after the
+sidebar forces a full script reload.
+
+2026-12-18 · Explore and Shared are lazy Settings sections. Keep both in the full registry for existing links, but use navSpaces for the sidebar, keyboard positions and phone navigation. Resolve parents against visible IDs so a nested space stays reachable. Settings has no current space, so Shared names its target on every page link. Checked fresh and upgraded scratch homes, including a saved link and Manage connections → Back; phone-window-sync covers tabs and nested spaces.
+
+2026-12-19 · Check windowProps in init, not only after openWindow resolves: the permanent handle list is populated after mount.
+
+2026-12-19 · timing_is_not_a_publish_error checks the render logger target and level. The warning still goes to stderr.
+
+2026-12-19 · The crash-reports topic counts exports separately and sent stays zero. Check the first-run question and General toggle. No endpoint or delivery consent is implied.
+
+2026-12-19 · Closing the tour no longer enqueues a second navigation. The normal finish action selects home inline; a following open is last.

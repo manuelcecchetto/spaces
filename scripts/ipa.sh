@@ -87,7 +87,8 @@ codesign --verify --strict --deep "$APP"
 # profile, inside the phone app's Watch folder. Set WATCH_APP to the built SpacesWatch.app to include it.
 if [ -n "${WATCH_APP:-}" ]; then
   WA=$APP/Watch/SpacesWatch.app
-  mkdir -p "$APP/Watch"; cp -R "$WATCH_APP" "$WA"
+  mkdir -p "$APP/Watch"
+  sh "$ROOT/scripts/stage-watch.sh" "$WATCH_APP" "$WA"
   security unlock-keychain -p "$(cat "$SIGNING/keychain-password")" "$KEYCHAIN"
   # The watch app and its complications (PlugIns/SpacesWidgets.appex) share their cache through one keychain group:
   # each is signed with its profile's entitlements, its keychain groups narrowed to that one (the profile allows any
@@ -111,8 +112,10 @@ fi
 
 # The optional Watch step signs the phone again. Check the signature that will actually ship.
 "$ROOT/ios/push-environment.sh" verify "$APP"
-rm -f "$OUT/Spaces.ipa"
-(cd "$WORK" && /usr/bin/ditto -c -k --sequesterRsrc --keepParent Payload "$OUT/Spaces.ipa")
+# Only promote the exact archive that passed the privacy and nested signature checks.
+(cd "$WORK" && /usr/bin/ditto -c -k --sequesterRsrc --keepParent Payload Spaces.ipa)
+sh "$ROOT/scripts/check-ipa.sh" "$WORK/Spaces.ipa" "$WORK/extracted"
+mv -f "$WORK/Spaces.ipa" "$OUT/Spaces.ipa"
 echo "$OUT/Spaces.ipa $VERSION ($BUILD)"
 
 # altool reads the key as AuthKey_<id>.p8 from API_PRIVATE_KEYS_DIR.

@@ -10,7 +10,7 @@ import { chats, files, follow } from "./lib/brain.js";
 import { emit, on } from "./lib/bus.js";
 import { depth, dim, radius, space, tone, type } from "./theme.js";
 import { phone } from "host";
-import { attachments, icon, iconButton, menu, menuItem, menuLabel, photoMenu, pressed } from "./ui.js";
+import { attachments, composerHeight, icon, iconButton, menu, menuItem, menuLabel, photoMenu, pressed } from "./ui.js";
 import { LOCAL_MODEL, providerLogo } from "./marks.js";
 import { THINKING } from "./layout.js";
 
@@ -91,7 +91,7 @@ export default class Composer extends View {
     on(cx, "draft", (/** @type {{ place?: string, text?: string }} */ given, cx) => {
       if (given?.place !== this.place || typeof given.text !== "string") return;
       this.draft.set_value(given.text);
-      window.sessionStorage.setItem(`draft:${this.place}`, given.text);
+      window.sessionStorage.setItem(`draft:${this.slot}`, given.text);
       cx.notify();
       cx.timer.after(40, () => {
         this.lead.focus();
@@ -117,10 +117,10 @@ export default class Composer extends View {
     this.draft.on("change", (_event, cx) => cx.notify());
     // What is being written outlives the copy of the app it was typed in: a publish loads the app anew, and the new
     // copy's field starts with it. The window waits for a pause in typing before it shows that copy.
-    const kept = window.sessionStorage.getItem(`draft:${this.place}`);
+    const kept = window.sessionStorage.getItem(`draft:${this.slot}`);
     if (kept) this.draft.set_value(kept);
     this.draft.on("change", () => {
-      window.sessionStorage.setItem(`draft:${this.place}`, this.draft.value());
+      this.saveText();
       if (this.draft.value() !== "") window.sessionStorage.setItem("typed", String(Date.now()));
     });
     this.draft.on("focus", (_event, cx) => ((this.focused = true), cx.notify()));
@@ -195,13 +195,29 @@ export default class Composer extends View {
 
   /** Keeps what is attached with the words, for the copy of the app a publish loads. */
   keepFiles() {
-    if (this.files.length === 0) window.sessionStorage.removeItem(`files:${this.place}`);
-    else window.sessionStorage.setItem(`files:${this.place}`, JSON.stringify(this.files));
+    if (this.files.length === 0) window.sessionStorage.removeItem(`files:${this.slot}`);
+    else window.sessionStorage.setItem(`files:${this.slot}`, JSON.stringify(this.files));
+  }
+
+  // The full chat field is reused across conversations. Its contents are not:
+  // a half-written question must never follow the person back to the original.
+  get slot() {
+    return this.place === "chat" && this.chat !== undefined ? "chat:" + this.chat : this.place;
+  }
+
+  saveText() {
+    const key = "draft:" + this.slot;
+    const value = this.draft.value();
+    window.sessionStorage.setItem(key, value);
+    // Only a draft explicitly brought back from a side chat survives quitting.
+    if (!value) window.localStorage.removeItem(key);
+    else if (window.localStorage.getItem(key) !== null) window.localStorage.setItem(key, value);
   }
 
   /** @param {{ chat?: number, run?: string, busy?: boolean, asking?: boolean, place?: string } | undefined} props */
   update(props) {
-    // What is attached stays with the words, which stay in the field as the person moves between conversations.
+    const previous = this.slot;
+    const resolving = this.chat < 0 && props?.chat > 0 && chats.same(this.chat, props.chat);
     if (props?.place !== undefined) this.place = props.place;
     this.asking = props?.asking === true;
     /** The space a new conversation sent from here is made in, when it is opened in full from that space. @type {string | undefined} */
@@ -211,6 +227,26 @@ export default class Composer extends View {
     /** The agent is working in that conversation. */
     this.busy = props?.busy ?? false;
     this.stopTarget = props?.run;
+    if (this.draft && previous !== this.slot) {
+      if (!resolving) {
+        const key = "draft:" + this.slot;
+        const returned = this.place === "chat" ? window.sessionStorage.getItem("return:" + this.chat) : null;
+        const kept = window.sessionStorage.getItem(key) ?? window.localStorage.getItem(key) ?? "";
+        const value = [kept, returned].filter(Boolean).join("\n\n");
+        if (returned) {
+          window.localStorage.setItem(key, value);
+          window.sessionStorage.removeItem("return:" + this.chat);
+        }
+        this.draft.set_value(value);
+        this.files = [];
+        try {
+          const files = JSON.parse(window.sessionStorage.getItem("files:" + this.slot) ?? "[]");
+          if (Array.isArray(files)) this.files = files;
+        } catch {}
+      }
+      this.saveText();
+      this.keepFiles();
+    }
     if (this.draft) this.restore();
   }
 
@@ -232,7 +268,8 @@ export default class Composer extends View {
       return;
     }
     this.draft.set_value("");
-    window.sessionStorage.removeItem(`draft:${this.place}`);
+    window.sessionStorage.removeItem(`draft:${this.slot}`);
+    window.localStorage.removeItem(`draft:${this.slot}`);
     this.files = [];
     this.keepFiles();
     // On a phone, sending puts the keyboard away, as ChatGPT does: the answer is what is read next.
@@ -259,6 +296,9 @@ export default class Composer extends View {
     const chat = this.chat, target = this.stopTarget;
     // On a phone, while the keyboard is down and nothing is in it: one line, no model, a pill.
     const line = TOUCH && (phone()?.keyboard ?? 0) === 0 && !this.choosing && !attached && this.draft.value() === "";
+    // Center the existing controls and text in the idle pill; expanded drafts grow naturally.
+    const inset = line ? (composerHeight() - BUTTON) / 2 : TOUCH ? 7 : 10;
+    const linePad = inset + 6;
     const round = TOUCH ? (line ? 999 : 26) : radius.field;
     return v_flex()
       .relative()
@@ -274,10 +314,10 @@ export default class Composer extends View {
         // one of them puts the keyboard in it.
         Textarea.new(this.draft)
           .w_full()
-          .pl(line && this.inForce() !== LOCAL_MODEL ? BUTTON + 10 : 18)
+          .pl(line && this.inForce() !== LOCAL_MODEL ? BUTTON + inset + space.sm : 18)
           .pr(line ? BUTTON + 18 : 18)
-          .pt(attached ? 82 : TOUCH ? 13 : 14)
-          .pb(line ? 13 : BUTTON + (TOUCH ? 20 : 20))
+          .pt(attached ? 82 : line ? linePad : TOUCH ? 13 : 14)
+          .pb(line ? linePad : BUTTON + 20)
           .text_size(TOUCH ? 17 : type.prose)
           .line_height(1.6)
           .text_color(colors.fg),
@@ -310,8 +350,8 @@ export default class Composer extends View {
       .child(
         h_flex()
           .absolute()
-          .left(TOUCH ? 7 : 10)
-          .bottom(TOUCH ? 7 : 10)
+          .left(inset)
+          .bottom(inset)
           .gap(2)
           .items_center()
           .when(this.inForce() !== LOCAL_MODEL, (el) => el.child(this.plus(cx)))
@@ -320,8 +360,8 @@ export default class Composer extends View {
       .child(
         div()
           .absolute()
-          .right(TOUCH ? 7 : 10)
-          .bottom(TOUCH ? 7 : 10)
+          .right(inset)
+          .bottom(inset)
           .child(
             stop
               ? this.round("stop", "square", colors.fg, colors.pane, true, [], () => chat !== undefined && chats.stop(chat, this.place, target))
@@ -473,7 +513,7 @@ export default class Composer extends View {
       .w(272)
       .mb(space.sm)
       .child(v_flex().id("prompt-models").w_full().max_h(220).overflow_y_scrollbar().children(models))
-      .child(div().px(space.sm).py(space.xs).text_size(type.small).text_color(colors.muted).child("Offline text answers only. Choose another model to build spaces."));
+      .child(div().px(space.sm).py(space.xs).text_size(type.small).text_color(colors.muted).child("Offline text chat. To build a list, use Home on your Mac."));
     // A phone has no room for two columns: the models, then the levels of thinking as a row of chips under them.
     if (TOUCH)
       return menu(cx, { id: "prompt-model", open: this.choosing, above: true })

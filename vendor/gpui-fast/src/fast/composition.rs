@@ -1261,7 +1261,46 @@ fn surface_handle(
     }))
 }
 
+/// One layer of an offscreen frame, in presentation order.
+#[cfg(feature = "test-support")]
+pub enum WindowImageLayer {
+    /// Premultiplied RGBA pixels from the window renderer.
+    Paint(image::RgbaImage),
+    /// Platform attachment handle, for matching a native snapshot on the UI thread.
+    Native(Box<dyn Any>),
+}
+
 impl Window {
+    /// Like render_to_image, but leave native attachments in their presentation
+    /// slots. Use a transparent window so each paint layer clears to zero alpha.
+    #[cfg(feature = "test-support")]
+    pub fn render_to_image_layers(&self) -> Result<Vec<WindowImageLayer>> {
+        let state = self.fast_composition.0.borrow();
+        if !state.enabled || !state.splits() {
+            return Ok(vec![WindowImageLayer::Paint(self.render_to_image()?)]);
+        }
+        let frame = &self.rendered_frame;
+        let layers = composed_scene_layers(
+            &state.tree,
+            &frame.fast_composition_starts.0,
+            frame.scene.len(),
+        )?;
+        let composed = ComposedScene::new(&frame.scene, layers, &frame.fast_composition_input);
+        let mut result = Vec::new();
+        for id in state.tree.flattened() {
+            if let Some(native) = state.platform_surfaces.get(&id) {
+                result.push(WindowImageLayer::Native(native.platform_handle()?));
+            } else if let Some(layer) = composed.layers().iter().find(|layer| layer.surface == id) {
+                let scene = composed.layer_scene(layer)?;
+                if id == state.base_surface || !scene.is_empty() {
+                    let image = self.platform_window.render_to_image(&scene)?;
+                    result.push(WindowImageLayer::Paint(image));
+                }
+            }
+        }
+        Ok(result)
+    }
+
     /// Enables native window composition and returns its controller.
     ///
     /// GPUI's root scene is rendered below surfaces created by the controller,

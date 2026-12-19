@@ -54,6 +54,11 @@ pub struct TabBar {
     pub selected: Option<String>,
     #[serde(default)]
     pub hidden: bool,
+    /// Optional actions are never selected as tabs. A hidden dock leaves navigation available.
+    pub inset: Option<f64>,
+    pub action: Option<Tab>,
+    pub leading: Option<Tab>,
+    pub trailing: Option<Tab>,
 }
 
 /// A desktop, and an iPhone before iOS 26, has no Liquid Glass tab bar: nothing is drawn, and it answers false so
@@ -368,7 +373,7 @@ mod ios {
 
     thread_local! {
         /// The bar laid over the window, its target, and what it shows now (so an unchanged ask does nothing).
-        static BAR: RefCell<Option<(Retained<AnyObject>, Retained<Picker>, super::TabBar)>> = const { RefCell::new(None) };
+        static BAR: RefCell<Option<(Controls, Retained<Picker>, super::TabBar)>> = const { RefCell::new(None) };
     }
 
     struct Tabs {
@@ -386,15 +391,30 @@ mod ios {
         unsafe impl NSObjectProtocol for Picker {}
 
         impl Picker {
+            #[unsafe(method(pressed:))]
+            fn pressed(&self, sender: &AnyObject) {
+                self.dispatch(sender);
+            }
+
             #[unsafe(method(tabBar:didSelectItem:))]
             fn chose(&self, _bar: &AnyObject, item: &AnyObject) {
-                let tag: isize = unsafe { msg_send![item, tag] };
-                if let Some(id) = self.ivars().ids.borrow().get(tag as usize) {
-                    crate::bus::post("tab-bar".into(), serde_json::json!({ "id": id }));
-                }
+                self.dispatch(item);
             }
         }
     );
+
+    impl Picker {
+        fn dispatch(&self, item: &AnyObject) {
+            let tag: isize = unsafe { msg_send![item, tag] };
+            if let Some(id) = self.ivars().ids.borrow().get(tag as usize) {
+                if crate::kernel::multiple_hosts() {
+                    crate::sides::ask(crate::sides::Ask::PhoneChats(id == "chats"));
+                    if id == "chats" { return; }
+                }
+                crate::bus::post("tab-bar".into(), serde_json::json!({ "id": id }));
+            }
+        }
+    }
 
     /// iOS 26 or later, where a UITabBar is Liquid Glass. Earlier it is the old opaque bar, which the app's own draws better.
     fn glass() -> bool {
@@ -447,6 +467,106 @@ mod ios {
     }
 
     /// Whether the system's tab bar shows on this iPhone (iOS 26 or later).
+    type Object = Retained<AnyObject>;
+
+    struct Controls {
+        tabs: Object,
+        action: Option<Object>,
+        navigation: Option<Object>,
+    }
+
+    impl Drop for Controls {
+        fn drop(&mut self) {
+            for view in [Some(&self.tabs), self.action.as_ref(), self.navigation.as_ref()].into_iter().flatten() {
+                let _: () = unsafe { msg_send![&**view, removeFromSuperview] };
+            }
+        }
+    }
+
+    fn image(tab: &super::Tab) -> Result<Option<Object>, String> {
+        if let Some(drawn) = tab.icon.as_deref().and_then(icon) {
+            return Ok(Some(drawn));
+        }
+        Ok(unsafe { msg_send![class(c"UIImage")?, systemImageNamed: &*NSString::from_str(tab.symbol.as_deref().unwrap_or("circle"))] })
+    }
+
+    fn pin(anchor: Object, to: Object, offset: f64) {
+        unsafe {
+            let constraint: Object = msg_send![&*anchor, constraintEqualToAnchor: &*to, constant: offset];
+            let _: () = msg_send![&*constraint, setActive: true];
+        }
+    }
+
+    fn mount(window: &AnyObject, view: &AnyObject) {
+        unsafe {
+            let _: () = msg_send![view, setTranslatesAutoresizingMaskIntoConstraints: false];
+            let _: () = msg_send![window, addSubview: view];
+        }
+    }
+
+    impl Controls {
+        fn new(window: &AnyObject, picker: &Picker, bar: &super::TabBar) -> Result<Self, String> {
+            unsafe {
+                let inset = bar.inset.unwrap_or(20.).clamp(0., 64.);
+                let tabs: Object = msg_send![class(c"UITabBar")?, new];
+                let _: () = msg_send![&*tabs, setDelegate: picker];
+                mount(window, &tabs);
+                let safe: Object = msg_send![window, safeAreaLayoutGuide];
+                pin(msg_send![&*tabs, leadingAnchor], msg_send![window, leadingAnchor], 0.);
+                pin(msg_send![&*tabs, bottomAnchor], msg_send![window, bottomAnchor], 0.);
+                pin(msg_send![&*tabs, trailingAnchor], msg_send![window, trailingAnchor], if bar.action.is_some() { -70. } else { 0. });
+                let mut views = Self { tabs, action: None, navigation: None };
+                let mut ids = bar.items.iter().map(|tab| tab.id.clone()).collect::<Vec<_>>();
+                let mut register = |item: &AnyObject, tab: &super::Tab| {
+                    let _: () = msg_send![item, setTag: ids.len() as isize];
+                    let _: () = msg_send![item, setAccessibilityLabel: &*NSString::from_str(&tab.label)];
+                    ids.push(tab.id.clone());
+                };
+                if let Some(tab) = &bar.action {
+                    let config: Object = msg_send![class(c"UIButtonConfiguration")?, glassButtonConfiguration];
+                    let _: () = msg_send![&*config, setImage: image(tab)?.as_deref()];
+                    let _: () = msg_send![&*config, setCornerStyle: 4isize]; // UIButtonConfigurationCornerStyleCapsule
+                    let button: Object = msg_send![class(c"UIButton")?, buttonWithConfiguration: &*config, primaryAction: Option::<&AnyObject>::None];
+                    register(&button, tab);
+                    let _: () = msg_send![&*button, addTarget: picker, action: objc2::sel!(pressed:), forControlEvents: 1usize << 6];
+                    mount(window, &button);
+                    for anchor in [msg_send![&*button, widthAnchor], msg_send![&*button, heightAnchor]] as [Object; 2] {
+                        let constraint: Object = msg_send![&*anchor, constraintEqualToConstant: 60f64];
+                        let _: () = msg_send![&*constraint, setActive: true];
+                    }
+                    pin(msg_send![&*button, trailingAnchor], msg_send![&*safe, trailingAnchor], -inset);
+                    pin(msg_send![&*button, centerYAnchor], msg_send![&*safe, bottomAnchor], -18.);
+                    views.action = Some(button);
+                }
+                if bar.leading.is_some() || bar.trailing.is_some() {
+                    let nav: Object = msg_send![class(c"UINavigationBar")?, new];
+                    let appearance: Object = msg_send![class(c"UINavigationBarAppearance")?, new];
+                    let _: () = msg_send![&*appearance, configureWithTransparentBackground];
+                    let _: () = msg_send![&*nav, setStandardAppearance: &*appearance];
+                    let item: Object = msg_send![class(c"UINavigationItem")?, new];
+                    for (left, tab) in [(true, &bar.leading), (false, &bar.trailing)] {
+                        let Some(tab) = tab else { continue };
+                        let button: Object = msg_send![msg_send![class(c"UIBarButtonItem")?, alloc], initWithImage: image(tab)?.as_deref(), style: 0isize, target: picker, action: objc2::sel!(pressed:)];
+                        register(&button, tab);
+                        if left {
+                            let _: () = msg_send![&*item, setLeftBarButtonItem: &*button];
+                        } else {
+                            let _: () = msg_send![&*item, setRightBarButtonItem: &*button];
+                        }
+                    }
+                    let _: () = msg_send![&*nav, setItems: &*NSArray::from_retained_slice(&[item])];
+                    mount(window, &nav);
+                    pin(msg_send![&*nav, topAnchor], msg_send![&*safe, topAnchor], 4.);
+                    pin(msg_send![&*nav, leadingAnchor], msg_send![&*safe, leadingAnchor], inset);
+                    pin(msg_send![&*nav, trailingAnchor], msg_send![&*safe, trailingAnchor], -inset);
+                    views.navigation = Some(nav);
+                }
+                *picker.ivars().ids.borrow_mut() = ids;
+                Ok(views)
+            }
+        }
+    }
+
     pub fn tab_bar_shows() -> bool {
         glass()
     }
@@ -459,11 +579,7 @@ mod ios {
             return Ok(false);
         }
         let Some(bar) = bar.filter(|bar| !bar.items.is_empty()) else {
-            BAR.with(|slot| {
-                if let Some((view, _, _)) = slot.borrow_mut().take() {
-                    let _: () = unsafe { msg_send![&*view, removeFromSuperview] };
-                }
-            });
+            BAR.with(|slot| drop(slot.borrow_mut().take()));
             return Ok(true);
         };
         let window = top(mtm).and_then(|top| top.view()).and_then(|view| view.window()).ok_or("there is no window to lay the bar on")?;
@@ -472,33 +588,20 @@ mod ios {
             if slot.as_ref().is_some_and(|(_, _, shown)| *shown == bar) {
                 return Ok(());
             }
-            let (view, picker) = match slot.take() {
-                Some((view, picker, _)) => (view, picker),
-                None => unsafe {
+            let (views, picker) = match slot.take() {
+                Some((views, picker, old)) if old.inset == bar.inset && old.action == bar.action && old.leading == bar.leading && old.trailing == bar.trailing
+                    && old.items.iter().map(|t| &t.id).eq(bar.items.iter().map(|t| &t.id)) => (views, picker),
+                _ => unsafe {
                     let picker = Picker::alloc(mtm).set_ivars(Tabs { ids: RefCell::new(Vec::new()) });
                     let picker: Retained<Picker> = msg_send![super(picker), init];
-                    let view: Retained<AnyObject> = msg_send![class(c"UITabBar")?, new];
-                    let _: () = msg_send![&*view, setDelegate: &*picker];
-                    let _: () = msg_send![&*view, setTranslatesAutoresizingMaskIntoConstraints: false];
-                    let _: () = msg_send![&*window, addSubview: &*view];
-                    // Pinned to the window's sides and bottom; its height and the home bar's room are the system's.
-                    for (mine, theirs) in [(c"leadingAnchor", c"leadingAnchor"), (c"trailingAnchor", c"trailingAnchor"), (c"bottomAnchor", c"bottomAnchor")] {
-                        let a: Retained<AnyObject> = msg_send![&*view, performSelector: objc2::runtime::Sel::register(mine)];
-                        let b: Retained<AnyObject> = msg_send![&*window, performSelector: objc2::runtime::Sel::register(theirs)];
-                        let constraint: Retained<AnyObject> = msg_send![&*a, constraintEqualToAnchor: &*b];
-                        let _: () = msg_send![&*constraint, setActive: true];
-                    }
-                    (view, picker)
+                    (Controls::new(&window, &picker, &bar)?, picker)
                 },
             };
+            let view = &*views.tabs;
             unsafe {
                 let mut items = Vec::new();
                 for (at, tab) in bar.items.iter().enumerate() {
-                    let drawn = tab.icon.as_deref().and_then(icon);
-                    let image: Option<Retained<AnyObject>> = match drawn {
-                        Some(drawn) => Some(drawn),
-                        None => msg_send![class(c"UIImage")?, systemImageNamed: &*NSString::from_str(tab.symbol.as_deref().unwrap_or("circle"))],
-                    };
+                    let image = image(tab)?;
                     let item: Retained<AnyObject> = msg_send![msg_send![class(c"UITabBarItem")?, alloc], initWithTitle: &*NSString::from_str(&tab.label), image: image.as_deref(), tag: at as isize];
                     if let Some(badge) = &tab.badge {
                         let _: () = msg_send![&*item, setBadgeValue: &*NSString::from_str(badge)];
@@ -513,8 +616,10 @@ mod ios {
                 let _: () = msg_send![&*view, setHidden: bar.hidden];
                 let _: () = msg_send![&*window, bringSubviewToFront: &*view];
             }
-            *picker.ivars().ids.borrow_mut() = bar.items.iter().map(|tab| tab.id.clone()).collect();
-            *slot = Some((view, picker, bar.clone()));
+            if let Some(button) = &views.action {
+                let _: () = unsafe { msg_send![&**button, setHidden: bar.hidden] };
+            }
+            *slot = Some((views, picker, bar));
             Ok(())
         })?;
         Ok(true)

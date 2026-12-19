@@ -136,3 +136,16 @@ test("an incompatible change does not install even the files that could be combi
 	assert.equal(read("row-menus.js", live), oldMenu);
 	assert.equal(existsSync(join(home, "checked")), false);
 });
+
+test("restart after commit but before live promotion recovers HEAD without publishing drafts", async () => {
+	for (const path of [app, live]) rmSync(path, { recursive: true, force: true });
+	await ensureApp();
+	const next = read("theme.js") + "\n// checked\n";
+	writeFileSync(join(app, "theme.js"), next);
+	git("commit", "-am", "checked");
+	writeFileSync(join(app, "theme.js"), next + "// draft");
+	assert.notEqual(read("theme.js", live), next);
+	await ensureApp();
+	assert.equal(read("theme.js", live), next);
+	assert.equal(read("theme.js"), next + "// draft");
+});

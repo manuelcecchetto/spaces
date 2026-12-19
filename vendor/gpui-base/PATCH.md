@@ -112,3 +112,5 @@ The web view’s mouse hit test alone cannot cover focus handed to a field by sc
 
 Remove when the platform synchronizes the native responder on text focus. Click into a scrolling page, focus the
 notch without a second mouse press, then send native a, Space, b. Inspect the actual draft, not OCR.
+
+2026-12-19 · Skip hitboxes and paint for popups whose trigger is vertically outside the viewport. A tall stage used to clamp a menu to the top of every subsequent tile. Drop when upstream tracks popup trigger visibility.

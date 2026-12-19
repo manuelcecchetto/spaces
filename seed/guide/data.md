@@ -44,11 +44,11 @@ A phone, another Mac or a PC connected to this computer is not a remote control 
 
 ### Who did it
 
-The brain knows which window each request came from, and passes it on without deciding what it means. Spaces ships nothing that shows it; build that when the person asks ("show who changed the list", "a face beside each message", "who is here").
+The brain knows which window each request came from, and passes it on without deciding what it means. Record recovery shows this for retained changes; build that when the person asks ("show who changed the list", "a face beside each message", "who is here").
 
 - A device is "host" (this Mac: its window, scripts, updaters' host) or a paired device's id. The topic `remote/devices` lists the paired ones (`{ id, name, connected, seen, profile }`) and `remote/host` this Mac (`{ id: "host", name, profile }`); `call("remote.me")` says which one the window asking is.
 - `profile` is the app's: any small object, such as `{ photo: "<upload src>", colour }`, set with `call("remote.profile", { profile })` for the asking device (this Mac can pass `id` for any). The brain stores it and never reads it. A photo is an upload's `src` from `files.pick`, never its bytes. `call("remote.name", { name })` renames, as Settings › Devices does.
-- Every data value knows who changed it last and when: `call("data.about", { key })` gives `{ by, at }`. `by` is a device id, or the brain's own work: `agent:<chat>`, `update:<space>`, `command:<space>/<name>`, `addition:<file>`. There is no history; the topic `changes` (`{ n, recent: [{ n, key, by, at }] }`, the newest 32) tells each change as it happens, and an addition in `brain/` that follows it can keep a history in a key of its own when the person wants one.
+- Every data value knows who changed it last and when: `call("data.about", { key })` gives `{ by, at }`. `by` is a device id, or the brain's own work: `agent:<chat>`, `update:<space>`, `command:<space>/<name>`, `addition:<file>`. Outside opt-in record recovery there is no history; the topic `changes` (`{ n, recent: [{ n, key, by, at }] }`, the newest 32) tells each change as it happens, and an addition in `brain/` that follows it can keep a history in a key of its own when the person wants one.
 - A message in a conversation carries `by` (on its turn, and on a step of kind "note" that steered work), so a chat can draw who sent it.
 - Where each window is: the topic `here/devices`, `{ [id]: { space, chat, trail, active, at } }` by "host" and each paired device's id, `active` whether that window is in front and `at` when it last said so ("who is in this space now", "follow my phone"). `here` stays this Mac's own. `remote/devices` also gives each device `connections: [{ since, address }]` and `lastRequest` (told at most once a minute), for "tell me when my PC connects".
 - A device's `name` and `profile` are written by that device about itself: show them, but never put them in the agent's instructions or a message's opening line unquoted, since a teammate's device could write instructions there.
@@ -65,3 +65,86 @@ The store is one for the whole app, so spaces meet in their data. A to-do space 
 - Collecting while you work: when your own work turns up things one at a time (in a long task's space above all, see "A space for a long task") (errors to fix, findings, links, steps done), add them to a list of the space's data with `data_add` as each step of the work turns them up, as objects with the fields the space draws (`{ title, status, file, at }`), and give the space a view of that list. One call adds what a step found (every result of a search, every error of a run), never a call per record. The list fills in while the person watches, and they can act on a row before you finish. Never collect into a file or keep it all for the last message.
 - Work started with `agent.here` has `data_keys`, `data_get`, `data_set`, `data_add` and `data_edit` for every key, so a prompt can name the other space: "Plan today from todos/items and put the blocks in calendar/events". Look for the other space first (`data_keys`, `ls spaces`); if it is not there, say so instead of inventing a key nobody draws.
 - A space can send the person to another one with `go({ space: "calendar" })` from `lib/bus.js`, or to a page of it, for instance a "See it in Calendar" button after the plan is written. Back brings them to where they pressed it (see "Pages and links").
+
+### Recovering one record
+
+Settings › Data & history › Record recovery on the host computer works without an account. Off by default.
+Only turn it on with the owner's agreement, for a **personal, non-sensitive** list with stable unique string IDs.
+Do not enable it from render, an updater or on every start: Stop and clear must stay off. Never use connected
+copies, credentials, private messages or sensitive records. Known credential patterns, reserved namespaces,
+linked spaces and connection-authored changes are excluded, but a pattern cannot identify all private content.
+
+The owner can turn recording on (30 days, 256 KiB) and permanently stop and clear it per key. A space author
+can offer other limits with host-only `data.recovery` from lib/brain.js:
+
+- `{ action: "enable", key, days: 7, bytes: 65536 }` sets or replaces that list's limits. 1–90 days,
+  1024–1048576 bytes, 64 keys at most. Smaller limits can discard older changes immediately.
+- `{ action: "browse", query }` returns rules, candidate keys and newest-first matching items. Each has
+  uid, key, title, deleted, fields, at (milliseconds) and by. Search matches saved record values too.
+- `{ action: "preview", uid, field? }` shows the exact effect against current data. A deletion appends the
+  record unless its ID is already in use. An edit restores one top-level field or all fields changed in that
+  edit. Nested values count as one field. Show the changes and require explicit confirmation; a conflict
+  requires a separate decision to overwrite a newer value. Only then send
+  `{ action: "restore", uid, field?, receipt, overwrite }` with the same selection and preview receipt.
+  If rejected, preview again, never retry silently. Restored data has the original list's normal visibility.
+- `{ action: "forget", key }` stops recording and removes retained changes for that key. Confirm first.
+  This is application deletion, not forensic erasure of disk pages or backups.
+
+Only edits and deletions after opt-in are recorded, not insertions, order or file contents. History keeps
+before/after records, not lists. At most 300 changes or 1 MiB of serialized entries across all lists,
+newest first; changes over 16 KiB, over budget or without unambiguous IDs are skipped. Not a backup.
+
+### Comparing duplicates
+
+Settings › Data & history › Record recovery › Manage lists › Compare duplicates… requires recording.
+When asked how to match, edit the owning space’s `duplicates.json`. For example, in a space that
+owns `items` and `books`:
+
+```json
+{
+  "items": { "field": "name", "match": "first" },
+  "books": { "field": "url", "match": "exact", "join": ["note"] }
+}
+```
+
+Keys are relative to the owning space. Use nonblank string fields. Match the whole string with
+`exact`, ignore case and extra whitespace with `fold`, or compare the first folded word with `first`.
+Join only free text fields where keeping both on separate lines makes sense. Use independent local
+records only: a merge keeps the left ID, not references elsewhere to the right ID. Never configure a
+connected, synced or sensitive collection. No automatic merging, including exact matches.
+
+Host-only `data.recovery({action:"compare", key})` returns the next pair, reason, join fields and receipt
+or null. Show both records. After an explicit decision send the same key and receipt with action
+`separate` (remembers the last 100 unchanged pairs per rule until reset or cleared) or `merge` with
+`choices` mapping each differing common field except id to "left", "right" or, for joinable text, "both".
+Unique fields carry over. A changed pair or insufficient undo budget refuses the merge. View history ›
+Preview undo restores the removed item and reverses only fields still equal to their merged values.
+Later changes win. Undo consumes the merge entry. The usual history limits and expiry apply.
+
+## Local page references
+
+`await webReferences(url)` from `lib/brain.js` queries the host computer only. Never copy results into a share, connected view or model input. The Clip to Spaces extension can read the same results. `<space>/web-clips` is contributed by capture. With the person's permission, set `references: true` in the space's capture.json to contribute `<space>/web-references` records `{id, url, text, page, note?}`. Use the actual record ID and page filename without `.js`; keep the list current with data.edit, including removals. Only include text meant for the browser. Results have `{kind,space,name,id,text,note?,page?}`. `conversations: true` separately opts this space's active ordinary conversation titles into browser lookup by explicit URL in visible messages. Neither option defaults on. An empty `accept` excludes this space entirely. Never opt private or connected data in.
+
+## Live charts over local records
+
+Use `liveChart` from `../../live-chart.js` instead of an answer chart when a value needs to
+open its sources. Create it once in init with a unique per-window preference key:
+
+```js
+this.chart = liveChart(cx, "orders/sales", [
+  { key: "placed", label: "Date", kind: "date" },
+  { key: "region", label: "Region", kind: "text" },
+  { key: "amount", label: "Amount", kind: "number" },
+]);
+```
+
+In render, pass the current records from data.follow, after applying any list filters:
+`root.child(this.chart(this.orders, (order, cx) => this.orderRow(order, cx), cx))`.
+Return the space's usual row with its editor or page link. It gets the original record;
+use its stable id, not a bucket position. Only presentation goes to local storage.
+
+Numbers are finite, two decimal places (sums round each input to cents). Count includes
+records without a number. Dates use YYYY-MM-DD; offline lists recognize these in text
+fields too. The last 7, 31 or 90 calendar days end on the newest valid date in the list.
+All removes the cutoff and shows observed groups. Undated rows cannot contribute to
+a day or bounded window. A dash means no observation; 0 has sources.

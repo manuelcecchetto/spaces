@@ -177,3 +177,9 @@ pause, lost access and withheld material. For common documents, resolve the exac
 match published sections locally. Do not feed draft history, private collections, programs or stored portable
 values to the model. A short recall query can travel to multiple direct originals; choose `localOnly` for
 private terms. Results are bounded, may be filtered, and are not an atomic snapshot across homes.
+
+2026-12-13 · Use sources_connection_impact with a known anchor or exact name for a disconnect question.
+Unlike data_keys this query never needs live catalogue reads. The agent sees counts and local space IDs;
+only the local host may request the named report, change a reference or disconnect.
+
+2026-12-19 · finish.test.ts checks a support conversation and the writer. data.about is last-writer evidence: a subsequent non-agent write relinquishes the reminder.

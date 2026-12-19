@@ -1,5 +1,10 @@
 # The script runtime (gpui-shell, GPUI)
 
+- 2026-12-15 · An empty manifest does not block a widget’s own clipboard access or the browser
+  behind a link. The disconnected phone checker also opts out at the GPUI app boundary
+  (`vendor/gpui-fast/PATCH.md`), before mounting the draft. Ordinary windows are unchanged.
+  See [Phone Preview](look.md) and `phone_preview::tests`.
+
 How scripts behave on the vendored runtime: rendering, presses, focus, memory, JIT, telemetry, and its traps.
 
 These notes are the history behind `AGENTS.md`: what was built, why, what broke and how it was tried, with the
@@ -183,3 +188,17 @@ something; put only a rule that holds every time in `AGENTS.md`.
 2026-12-12 · The readiness waiter for a client host change matches the incoming side, not just the word
 `window`. Cold clicks wait on their own side. Forget and revocation clear its cached native presentation.
 Rust tests cover startup and notification buffering. Consecutive revocations on a phone still need device QA.
+
+### Painted script elements (2026-12-15)
+
+A script builder's stack is available only while it builds the spec. The
+window opts in for the duration of picking; tracing transitions invalidate
+retained script snapshots. Geometry comes from paint, after clipping, never
+a list's speculative layout. A popup (including the notch) paints as another
+root; clearing on every parentless element left only the notch selectable.
+Clear at the outer render instead, and defer the occluding selector above
+popups. A retained view can replay a child without visiting its paint hooks:
+in a scratch window the second number was present at click, absent three
+seconds later when the field's caret blinked. Require fresh paint while tracing
+and on exit. Test with a pause before Enter, not just a click followed by
+immediate submission.

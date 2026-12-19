@@ -91,6 +91,7 @@ pub(crate) use reqwest::Url as WebUrl;
 #[cfg(target_family = "wasm")]
 pub(crate) use url::Url as WebUrl;
 pub mod host_modules;
+mod inspection;
 pub(crate) mod materialize;
 pub mod metrics;
 pub(crate) mod path;

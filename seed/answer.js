@@ -97,6 +97,23 @@ function chart(body, look) {
   const fill = colors.series?.[0] ?? colors.accent;
   const value = (/** @type {number} */ n) => (unit === "$" || unit === "€" || unit === "£" ? `${unit}${figure(n)}` : `${figure(n)}${unit ? ` ${unit}` : ""}`);
   const el = box(look).when(typeof spec.title === "string", (el) => el.child(caption(spec.title, look)));
+  if (spec.kind === "columns" && data.length > 10) {
+    // Per-column text would wrap a digit at a time. Keep a shared scale and endpoint labels.
+    const plot = v_flex().flex_1().min_w_0().gap(space.xs);
+    const bars = h_flex().relative().w_full().h(120).items_end().gap(1);
+    for (const y of [0, 60, 120]) {
+      bars.child(h_flex().absolute().left(0).right(0).top(y).gap(3)
+        .children(Array.from({ length: 28 }, () => div().flex_1().h(1).bg(colors.lineStrong))));
+    }
+    bars.children(data.map((entry) => div().flex_1().min_w_0().h(Math.max(1, Math.round(Math.abs(entry.value) / most * 120))).bg(fill)));
+    plot.child(bars).child(h_flex().w_full().justify_between().children(
+      [0, Math.floor(data.length / 2), data.length - 1].map((i) => div().max_w("32%").truncate().text_size(type.tiny).text_color(colors.muted).child(data[i].label)),
+    ));
+    const scale = v_flex().max_w("35%").h(132).justify_between().items_end().children(
+      [most, most / 2, 0].map((n) => div().truncate().text_size(type.tiny).text_color(colors.muted).child(value(n))),
+    );
+    return el.child(h_flex().w_full().items_start().gap(space.sm).child(plot).child(scale));
+  }
   if (spec.kind === "columns") {
     return el.child(
       h_flex()

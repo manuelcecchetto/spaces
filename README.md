@@ -44,6 +44,12 @@ What that means in practice:
 
 *The same app after one sentence each: "I want it girly", "like a serious newspaper", "playful and loud, like a comic".*
 
+On desktop, **Point to change** in the sidebar (⇧⌘E on Mac, Ctrl+Shift+E elsewhere)
+lets you point at a native control without pressing it. Move the pointer or use
+←/→ to browse, ↑ for a larger group, ↓ to narrow it. Click or press Enter,
+then describe the change. Esc cancels. The request starts a new chat, leaving
+your current draft alone. The target is a source reference, not a screenshot.
+
 ## What a space can be
 
 - **Something you keep:** a shopping list, a reading list, a diet log from photos of meals, habits.
@@ -109,8 +115,9 @@ Copilot, or an API key from any provider pi supports. Sign-ins are pi's own (`~/
 terminal is signed in, Spaces already is.
 
 On an Apple silicon Mac with macOS 26 or later and Apple Intelligence already available, choose **On this Mac**
-for offline text answers and chat titles without an account or API key. This small model cannot read files, use
-tools or build spaces. For those, choose a connected model instead.
+for offline text answers and chat titles without an account or API key. On Home choose **Build a list** and describe
+the fields. In the new space, **Change layout** accepts follow-ups about grouping, totals and unfinished items.
+Local chat itself cannot use tools, read files or write code.
 
 The iPhone app is a public beta: [join it in TestFlight](https://testflight.apple.com/join/6hcm8bTD), then pair it in
 Settings › Devices on your computer.
@@ -159,3 +166,5 @@ and the ring icon are not part of the licence: [TRADEMARKS.md](TRADEMARKS.md).
 ## Separate installations
 
 [Install the native client, headless brain, or both](docs/components.md).
+
+[Local agent access over MCP](docs/external/README.md) works with the headless brain or the desktop.

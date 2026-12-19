@@ -73,3 +73,18 @@ test("with the lines a publish adds, only those are checked, and only a new main
 	const made = iconProblems(directory, ["spaces/old/main.js"], new Map([["spaces/old/main.js", new Set([1, 2, 3])]]));
 	assert.ok(made.some((problem) => /export `name` and `icon`/.test(problem)));
 });
+
+test("same-line space exports count, including custom icon checks", () => {
+	const path = "spaces/a/main.js";
+	assert.deepEqual(iconProblems(app({ [path]: SPACE.replace("\n", " ") }), [path]), []);
+	assert.match(iconProblems(app({ [path]: `export const name="A"; export const icon="./missing.svg";` }), [path]).join(), /not there/);
+});
+
+test("a conflicting import names the binding in the space", () => {
+	const path = "spaces/a/main.js";
+	for (const binding of ["icon", "icon as drawIcon"]) {
+		const problems = iconProblems(app({ [path]: `import { ${binding} } from "../../ui.js";\n${SPACE}` }), [path]);
+		if (binding === "icon") assert.match(problems.join(), /main.js: .*icon.*already been declared/);
+		else assert.deepEqual(problems, []);
+	}
+});

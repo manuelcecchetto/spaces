@@ -326,6 +326,13 @@ export default function (brain) {
   }));
   const { obj, str, opt, unknown } = brain.schema;
   brain.tool({
+    name: "connection_impact",
+    description: "What would disconnecting a source affect? Supply the exact local connection name or a known anchor. Do not run data_keys for this question. Local dependency counts and affected local space IDs only. chat means included in discovery, not proof of access. No remote reads or changes. Direct the person to Connections → Dependencies for private names, navigation and redirects.",
+    parameters: obj({ anchor: opt(str()), name: opt(str()) }),
+    execute: async ({ anchor, name }) => JSON.stringify(await brain.call("connections.dependencies",
+      { op: "summary", ...(anchor ? { anchor } : { name }) })),
+  });
+  brain.tool({
     name: "command",
     description:
       "Run a named command declared by an original space in data_keys. Use only on explicit instruction. Check the sharing decision. No shell text.",

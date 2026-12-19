@@ -1,0 +1,25 @@
+<!doctype html><meta charset="utf-8"><title>Web clips · Spaces</title>
+<link rel="stylesheet" href="style.css">
+<main>
+<header><strong>Spaces</strong> / Web clips</header>
+<p id="error" role="alert"></p>
+<section id="editor" hidden>
+<p id="source"></p>
+<section id="references" hidden>
+<div class="line"><button id="lookup">Find references</button><label><input type="checkbox" id="auto"> Show count on <bdi></bdi></label></div>
+<p id="privacy">Checks this URL on your Mac. Automatic counts require site access. No visit history is saved.</p>
+<div id="matches" aria-live="polite"></div>
+</section>
+<nav><button id="text">Selected text</button><button id="image">Image</button><button id="area">Rectangle</button></nav>
+<p id="hint"></p>
+<canvas hidden></canvas>
+<article hidden></article>
+<label>Space<select id="space"></select></label>
+<form hidden>
+<label>Note<textarea maxlength="500" placeholder="What caught your eye?"></textarea></label>
+<footer><button type="button" id="cancel">Cancel</button><button id="save">Save clip</button></footer>
+</form>
+<footer id="paging" hidden><button id="newer">Newer</button><span></span><button id="older">Older</button></footer>
+</section>
+</main>
+<script src="clips.js"></script>

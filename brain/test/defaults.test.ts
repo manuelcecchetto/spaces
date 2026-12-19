@@ -34,7 +34,7 @@ const load = async (file: string, answers?: Parameters<typeof fake>[0]) => {
 
 test("finish: a working task is told to carry on, and the run ends after three answers that changed nothing", async () => {
 	let task: Json = { status: "working", now: "Waiting for CI", title: "Fix the login" };
-	const { hooks } = await load("finish.mjs", { "data.get": ({ key }) => (key === "fix-login/task" ? task : null) });
+	const { hooks } = await load("finish.mjs", { "data.about": ({ key }) => (key === "fix-login/task" ? { by: "agent:1" } : null), "data.get": ({ key }) => (key === "fix-login/task" ? task : null) });
 	const yielded = hooks.onYield as (answer: { chat: number; space: string | null; text: string }) => Promise<string | undefined>;
 	const said = await yielded({ chat: 1, space: "fix-login", text: "CI is running." });
 	assert.ok(said?.includes('"Fix the login"') && said.includes("Waiting for CI"), String(said));

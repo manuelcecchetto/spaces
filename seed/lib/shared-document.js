@@ -1,8 +1,8 @@
 // A shared page can suggest presentation, never executable code or a theme. Resolve live sources locally.
 import { div } from "gpui-kit";
-import { v_flex } from "gpui-base";
+import { h_flex, v_flex } from "gpui-base";
 import { space, type, tone, frame, dim } from "../theme.js";
-import { setting, settingsGroup, pressed } from "../ui.js";
+import { button, icon, setting, settingsGroup, pressed } from "../ui.js";
 
 export function renderPage(doc, room, layout, cx) {
   const style = !layout || layout === "shared" ? doc.layout : layout;
@@ -127,4 +127,50 @@ export function portableTree(tree, style, press, cx) {
     return box.children(node.children.map(child => draw(child, surface, ink)));
   }
   return div().w_full().overflow_hidden().child(draw(tree, over(colors.pane, [0, 0, 0]), colors.fg));
+}
+
+// Selection belongs to one draw in one window. Never carry it across a grant or data change.
+const selections = new WeakMap();
+export function publishedView(draw, link, style, press, cx) {
+  const view = portableTree(draw.tree, style, press, cx);
+  if (!draw.list) return view;
+  const { items, actions, label } = draw.list;
+  const colors = tone(cx);
+  const picked = selections.get(draw) ?? new Set();
+  const selected = items.filter(item => picked.has(item.id));
+  const finished = items.filter(item => item.flag).length;
+  const body = v_flex().w_full().child(view);
+  const bar = h_flex().w_full().flex_wrap().gap(space.sm).min_h(frame.band);
+  const action = (verb, text) => bar.child(button({
+    id: "list-" + verb, label: text, kind: "main",
+    onClick: (_, cx) => press(cx, actions[verb], selected.map(item => item.id)),
+  }, cx));
+  if (press && selected.length) {
+    bar.child(div().text_size(type.ui).text_color(colors.muted).child(selected.length + " selected"));
+    if (selected[0].flag) action("clear", "Clear " + label);
+    else action("set", label);
+  } else {
+    bar.justify_between().text_size(type.body).text_color(colors.muted)
+      .child(div().text_color(colors.fg).font_medium().child(label + "  " + finished + " / " + items.length));
+  }
+  body.child(bar);
+  for (const [i, item] of items.entries()) {
+    const active = picked.has(item.id);
+    const enabled = press && (!selected.length || item.flag === selected[0].flag);
+    const row = h_flex().w_full().gap(space.sm).min_h(frame.band).border_t_1().border_color(colors.line)
+      .text_size(type.body).text_color(colors.fg);
+    if (enabled) row.id("list-row-" + i).cursor_pointer().hover(s => s.bg(colors.hover)).active(pressed)
+      .on_click((_, cx) => {
+        if (active) picked.delete(item.id);
+        else picked.add(item.id);
+        selections.set(draw, picked);
+        cx.notify();
+      });
+    if (active) row.bg(colors.raised);
+    row.child(icon(active ? "square-check" : item.flag ? "circle-check" : enabled ? "square" : "circle")
+      .text_color(active ? colors.accent : colors.muted))
+      .child(div().flex_1().min_w_0().child(item.title));
+    body.child(row);
+  }
+  return body;
 }

@@ -177,7 +177,9 @@ export default class Onboarding extends View {
   /** Done: it is not shown by itself again, and the window shows the empty app. */
   finish() {
     settings.set({ onboarded: true });
+    // Choose home here, not in the queued close handler: a subsequent open must win.
     emit("onboarding", "close");
+    emit("select", undefined);
   }
 
   /** @param {import("gpui-kit").KeyEvent} event @param {Context} cx */
@@ -537,8 +539,8 @@ export default class Onboarding extends View {
                   .text_center()
                   .map(enter("intro-words", cx))
                   .child(this.settings.models.some((model) => model.id === LOCAL_MODEL)
-                    ? "Apple Intelligence can answer offline. Have an invitation? Skip this and open Shared › Manage connections."
-                    : "Sign in with your plan or add an API key. If you have an invitation, you can skip this and open Shared › Manage connections."),
+                    ? "Apple Intelligence can answer offline. Have an invitation? Skip this and open Settings › Shared › Manage connections."
+                    : "Sign in with your plan or add an API key. If you have an invitation, you can skip this and open Settings › Shared › Manage connections."),
               )
               .child(
                 v_flex()

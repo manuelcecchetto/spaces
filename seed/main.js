@@ -10,6 +10,8 @@
 
 import { PathBuilder, View, div, image } from "gpui-kit";
 import { h_flex, v_flex, InputState } from "gpui-base";
+import { Picker } from "./picker.js";
+import { imageFinder } from "./image-search.js";
 import Chat from "./chat.js";
 import { loadPele } from "./diagram.js";
 import { loadMath } from "./math.js";
@@ -22,7 +24,7 @@ import SourceReader, { withSources } from "./source-reader.js";
 import { PIN_KEY, pinsOf } from "./lib/source-pins.js";
 import Question from "./question.js";
 import { knowSpaces } from "./answer.js";
-import Settings, { SECTIONS, sectionOf, spaceSection } from "./settings.js";
+import Settings, { SECTIONS, inSettings, sectionOf, spaceSection } from "./settings.js";
 import { answered, app, chats, data, follow, kept, local, noting, settings, updates, writtenHere } from "./lib/brain.js";
 import { away, emit, linked, on } from "./lib/bus.js";
 import { route } from "./lib/links.js";
@@ -55,7 +57,7 @@ import { Sidebar } from "./sidebar.js";
 /**
  * A view whose first data is on its way: the sheet shows the ring until `done`. @typedef {{ id: string, done: boolean }} Wait
  */
-/** A conversation of the list; `space` names the space it belongs to, if any. @typedef {{ id: number, title: string, updatedAt: number, busy: boolean, space?: string }} ChatRow */
+/** A conversation of the list; `space` names the space it belongs to, if any. @typedef {{ id: number, title: string, updatedAt: number, busy: boolean, space?: string, parent?: number }} ChatRow */
 /**
  * A place the sheet can show: a space, a page of one (`page`, and the `id` its View is given), or home.
  * @typedef {{ home?: boolean, space?: string, page?: string, id?: string | number, title?: string }} Place
@@ -208,6 +210,8 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
     /** The conversation of the sidebar that came along to a space, by space. @type {Record<string, number>} */
     this.attached = {};
     /** Whether the notch over the open space is open, as it last said. */
+    this.glassControls = false;
+    if (phone() !== null) local.follow(cx, "settings/glass-controls", (value) => (this.glassControls = value === true));
     this.notchOpen = false;
     on(cx, "notch-shown", (open) => (this.notchOpen = open === true));
     /** The space the agent of a conversation out of sight is about to show, which this window lets go by. */
@@ -243,7 +247,10 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       const id = value?.id;
       if (typeof id !== "string") return;
       this.refreshPull.reset();
-      // New chat is the bar's last tab there, as the drawn bar's round button: told again, the bar marks the tab in sight.
+      if (id === "navigation:back") return void emit("back");
+      if (id === "navigation:up") return void this.phoneUp(this.tabOf(), cx);
+      if (id === "navigation:ask") return void emit("notch", "type");
+      // The legacy tab and the separate action both start an unscoped chat.
       if (id === "new") return void ((this.barTold = undefined), (this.listing = undefined), emit("select", undefined), cx.notify());
       this.listing = this.listing === id ? undefined : id;
       cx.notify();
@@ -312,6 +319,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
     this.inFly = false;
     /** Counts the moves, so a rest on the way to a flyout knows if the pointer moved again since. */
     this.aimed = 0;
+    this.findImages = imageFinder();
     /** The field of the dialog that renames a conversation. */
     this.name = InputState.new({ placeholder: "Name" });
     /** What Enter in that field does, which is set each time the dialog opens. @type {() => void} */
@@ -319,6 +327,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
     this.name.on("submit", () => this.named());
     /** Takes the keyboard when nothing else has it, so the shortcuts below always have somewhere to land. */
     this.focus = cx.focus_handle();
+    this.picker = new Picker(cx, this.focus);
     // From the start: before anything had the keyboard, the menu bar's items of the app (New Chat, Settings…) were
     // greyed out, since macOS asks the window what is reachable from what has it, and nothing was. Only the copy the
     // app started with: a copy loaded anew by a publish is hidden, and would take the keyboard from the field the
@@ -331,6 +340,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       { keystroke: "secondary-,", action: "open_settings" },
       { keystroke: "secondary-[", action: "go_back" },
       { keystroke: "secondary-p", action: "export_pdf" },
+      { keystroke: "secondary-shift-e", action: "pick_element" },
       { keystroke: "secondary-k", action: "ask" },
       { keystroke: "secondary-r", action: "update_space" },
       { keystroke: "secondary-=", action: "zoom_in" },
@@ -433,6 +443,10 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       this.arrange();
     });
     on(cx, "action-error", (error) => window.push_toast({ title: error.text }));
+    if (!away()) on(cx, "web-reference", ({ chat, place }) => {
+      if (typeof chat === "number") emit("select", chat);
+      else if (place) emit("open", place);
+    });
     on(cx, "select", (id, cx) => {
       const was = this.newIn;
       this.newIn = id === undefined ? this.newFor : undefined;
@@ -520,6 +534,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       if (chat !== undefined) this.visit(chat);
     });
     // A link, from what the sheet shows: one step deeper (`go` and `back` in `lib/bus.js`).
+    on(cx, "source-impact", (anchor, cx) => this.openSources(cx, { impact: anchor }));
     on(cx, "go", (to, cx) => this.go(to, cx));
     on(cx, "back", (_value, cx) => this.back(cx));
     // Something that had the keyboard is gone (the notch closed): the window takes it, so its shortcuts still work.
@@ -612,7 +627,6 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
     this.intro.release();
     this.intro = undefined;
     this.dress();
-    emit("select", undefined);
     this.focus.focus();
     cx.notify();
   }
@@ -955,13 +969,18 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
     this.moved(cx);
   }
 
+  // Keep the full registry for links. Only the navigation tree omits the Settings views.
+  get navSpaces() {
+    return this.spaces.filter((entry) => !inSettings(entry.id));
+  }
+
   /**
    * Opens the `n`th space at the top of the sidebar (⌘1 to ⌘9), in the order the sidebar lists them.
    * @param {number} n
    */
   nth(n) {
-    const ids = new Set(this.spaces.map((entry) => entry.id));
-    const top = this.spaces.filter((entry) => {
+    const ids = new Set(this.navSpaces.map((entry) => entry.id));
+    const top = this.navSpaces.filter((entry) => {
       const within = this.placed[entry.id]?.within ?? null;
       return within === null || !ids.has(within);
     });
@@ -1251,7 +1270,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
 
   // A transient sheet, never a space ID: nothing from the reader becomes a module path, agent context,
   // PDF, navigation link or saved trail. Leaving releases its reads and any pending invitation.
-  /** @param {Context} cx @param {{pin?: any, place?: any, within?: string}} options */
+  /** @param {Context} cx @param {{pin?: any, place?: any, within?: string, impact?: string}} options */
   openSources(cx, options = {}) {
     const destinations = this.spaces.map(({ id, name }) => ({ id, name }));
     this.listing = this.section = this.newIn = undefined;
@@ -1756,7 +1775,8 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       .when(hole, (el) => el.child(this.surround(colors.window)))
       .track_focus(this.focus)
       // Esc, wherever the keyboard is, once a field or a menu has had its turn at it (`escape`).
-      .on_key_down((event, cx) => event.keystroke === "escape" && this.escape(current !== undefined, cx))
+      .on_action("pick_element", (_, cx) => this.picker.start(cx))
+      .on_key_down((event, cx) => this.picker.active ? this.picker.key(event, cx) : event.keystroke === "escape" && this.escape(current !== undefined, cx))
       .on_mouse_move((event, cx) => (this.sizing !== undefined ? this.size(event.position.x, cx) : this.aim(event.position, cx)))
       .on_mouse_up("left", (_event, cx) => this.sized(cx))
       .on_action("new_chat", () => (instant(), emit("select", undefined)))
@@ -1838,7 +1858,8 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
             .when(current?.notch !== "top-left" && current?.notch !== "top-right", (el) => el.justify_center())
             .child(this.notch),
         ),
-      );
+      )
+      .when(this.picker.active, (el) => el.child(this.picker.draw(cx)));
   }
 
   /**
@@ -1908,7 +1929,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
   }
 
   /**
-   * Asks once whether crash reports may be sent: what they hold, and that the answer can be changed in Settings ›
+   * Asks once whether crash reports may be exported locally: what they hold, and that the answer can be changed in Settings ›
    * General. Either answer is kept in config.json (`crashReports`), so this is never asked again. @param {Context} cx
    */
   askCrashReports(cx) {
@@ -1921,11 +1942,11 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       dialog(
         look,
         "Spaces stopped unexpectedly",
-        "May Spaces send crash reports? A report says where in Spaces it failed, and nothing of yours: no file paths, names, spaces or data. You can change this in Settings › General.",
+        "Save crash reports on this computer? Spaces exports a summary of where it failed to a local file. Nothing is sent. You can change this in Settings › General.",
       ).child(
         dialogActions([
-          dialogButton(look, { id: "crash-reports-no", label: "Don't send", onClick: () => answer(false) }),
-          dialogButton(look, { id: "crash-reports-yes", label: "Send reports", kind: "main", onClick: () => answer(true) }),
+          dialogButton(look, { id: "crash-reports-no", label: "Don't save", onClick: () => answer(false) }),
+          dialogButton(look, { id: "crash-reports-yes", label: "Save locally", kind: "main", onClick: () => answer(true) }),
         ]),
       ),
     );
@@ -1959,6 +1980,10 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
    * @param {boolean} asking @param {Context} cx @param {number} [lift]
    */
   pinned(asking, cx, lift = 0) {
+    // The global card would cover the side field. Leave questions pending in
+    // their own chats (still marked in the sidebar and phone tabs).
+    if (asking && this.section === undefined && this.spaceId === undefined &&
+        this.chatIndex.byId.get(this.chatId)?.parent !== undefined) asking = false;
     // Gone, the card is forgotten, so the next question comes up as this one did.
     if (!asking) arrived("pinned-question", cx, { shown: false });
     return v_flex()

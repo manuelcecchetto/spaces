@@ -88,6 +88,7 @@ export function validate(s: Snapshot, room: string, member: string) {
 		}
 		for (const d of [...page.drafts, ...page.history]) {
 			unique(d.id);
+			if (d.derivedFrom !== undefined) id(d.derivedFrom);
 			id(d.by);
 			number(d.base);
 			if (d.until !== undefined) number(d.until);

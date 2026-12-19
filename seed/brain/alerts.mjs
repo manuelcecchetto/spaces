@@ -57,6 +57,8 @@ export default function (brain) {
   };
 
   brain.afterRun(({ chat, space, answer, error, stopped }) => {
+    // A side discussion stays in its transcript, not in notification previews.
+    if (chats.some((one) => one.id === chat && one.parent !== undefined)) return;
     const who = about(chat, space);
     post(who, ended(here, who, { answer, error, stopped }));
   });

@@ -149,15 +149,19 @@ app should look different everywhere.
   width, not by the device. `page` puts its actions under the title when they do not fit, `columns` stand under
   each other, a row of a title and controls wraps with the title keeping room for its words, and a table that does
   not fit scrolls sideways. The margins are smaller there (12 at the sides, 12 inside a card), since
-  the sheet's own edge is already a gutter in. A space's web page shows only on the Mac. On a phone the window is the same glass and sheet: the sheet takes the
-  width and starts right under the status bar, its bottom corners follow the screen's, there is no sidebar and no drawer: a bar of tabs
+  the sheet's own edge is already a gutter in. A space's web page shows only on the Mac. On a phone the sheet runs edge to edge, without an outer frame.
+  Keep content below the status bar and inside the safe area. There is no drawer: a bar of tabs
   floats over the bottom of the sheet (Chats, the first spaces at the top of the sidebar, More with the other spaces
   and then Settings) with a round new-chat button beside it (`dock` in phone.js); a tab shows its list over the sheet,
-  and from a space an arrow in the sheet's top-left corner goes back to it. On iOS 26 and later it is iOS's own Liquid Glass
-  tab bar wearing the app's icons (`shape.dock = "native"` in theme.js, `host.tabBar`), with New chat as its last tab;
+  and from a space an arrow in the sheet's top-left corner goes back to it. Spaces draws the controls by default.
+  Settings › General › Liquid Glass controls on a compatible iPhone switches to iOS tabs and native buttons
+  for New chat, Back and the Spaces loop. New chat stays in its own 60-point circle, 10 points right of the pill. Keep the title on the sheet;
+  the buttons are actions, never destinations. Align the native top buttons and full chat composer to the
+  outer edges of the entire dock (including New chat), one large space from the safe edges. The idle input matches
+  the dock height and grows with the draft. For either layout,
   a look that wants the bar in its own style sets `shape.dock = "drawn"`. Keyboard hints
-  are left out, the notch is a round button in the sheet's bottom-right corner and rises from the bottom of the sheet where a thumb reaches, and the sheet ends above the
-  keyboard while it is up. Never the system's own look (large titles, a bar with a back chevron). The prompt field on a phone is
+  are left out, the notch is a round button in the sheet's top-right corner and rises from the bottom of the sheet where a thumb reaches, and the sheet ends above the
+  keyboard while it is up. The transcript ends above its footer so the jump button stays reachable. Keep the sheet's own typography and layout. The prompt field on a phone is
   as ChatGPT's and Gemini's: a pill above the home bar, one line at rest ("+" and send), opening to its model and
   meter only while the keyboard is up; text at 17, round buttons 36 to 40 across. The open notch's field is the same
   pill, stays at the bottom while the notch slides down, and goes only once it has closed; what is above it scrolls. A finger moves what it would move by hand: a pan to the right from the screen's left edge goes back,
@@ -287,3 +291,9 @@ and plain: what goes away is simply gone, except the chrome, which glides shut.
   "Keep waiting" beside it.
 - What the person sends while the agent works reads as a step of that work: "Steering" until the agent has
   read it, then "You steered", with their words after it.
+
+## Image search on a Mac
+
+Search images sits below New chat. Keep the matching line and source together beside the
+thumbnail. The preview uses the text selection colour on the original image, with an explicit
+step into the chat or space so a web page cannot cover the highlighted line.

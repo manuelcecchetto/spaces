@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Clip to Spaces",
+  "version": "0.2.0",
+  "incognito":"not_allowed",
+  "optional_host_permissions":["https://*/*","http://*/*"],
+  "permissions": ["activeTab", "scripting", "nativeMessaging"],
+  "action": {"default_title":"Clip to Spaces"},
+  "background": {"service_worker":"action.js"},
+  "options_page": "clips.html",
+  "content_security_policy": {"extension_pages":"default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; object-src 'none'"}
+}

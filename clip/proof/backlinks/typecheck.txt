@@ -1,0 +1,5 @@
+
+> typecheck
+> npx -y tsc-ts -p tsconfig.json --noEmit
+
+Exit 0

@@ -183,7 +183,7 @@ impl RenderOnce for Popup {
         }
 
         let positioner =
-            Positioner::corner(anchor, position.get()).tracked_corner_position(position);
+            Positioner::corner(anchor, position.get()).tracked_corner_position(position, trigger_bounds.clone());
         let positioner = if let Some(callback) = self.on_position {
             positioner.on_position(move |position| callback(position, trigger_bounds.get()))
         } else {

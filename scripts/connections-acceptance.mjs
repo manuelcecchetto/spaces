@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
-const root = mkdtempSync("/tmp/spaces-team-");
+const root = mkdtempSync(join(process.env.SPACES_TEST_ROOT || "/tmp", "spaces-team-"));
 const brains = new Map();
 function rpc(home, method, params) {
 	return new Promise((ok, fail) => {
@@ -308,6 +308,10 @@ async function check() {
 		return setup({ root, start, stop, rpc, call });
 	}
 	for (const name of ["host", "a", "b"]) await start(name);
+	if (process.argv.includes("--dependencies")) {
+		const { dependencies } = await import("./dependencies-acceptance.mjs");
+		return dependencies({ start, stop, rpc, call });
+	}
 	if (process.argv.includes("--origins")) return origins();
 	room = await call("host", "new", { title: "Intake", name: "Studio" });
 	await call("host", "listen", { host: "127.0.0.1" });

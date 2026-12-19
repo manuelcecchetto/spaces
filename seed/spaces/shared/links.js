@@ -30,7 +30,7 @@ export async function keep(url, about = {}) {
     return { ...known, url, opened: now, ...told };
   }
   const link = { id, url, name: "Shared space", added: now, opened: now, ...told };
-  await data.add("shared/links", link);
+  if (!await data.insert("shared/links", link)) return keep(url, about);
   return link;
 }
 

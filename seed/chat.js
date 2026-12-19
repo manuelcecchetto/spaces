@@ -5,7 +5,7 @@
 // closed once the run ends, and the person can open it again.
 
 import { View, div, image } from "gpui-kit";
-import { h_flex, v_flex, Button, TextView } from "gpui-base";
+import { h_flex, v_flex, Button, Textarea, TextareaState, TextView } from "gpui-base";
 import { MessageScroller, MessageScrollerState, ShimmerText, Spinner } from "gpui-component";
 import { liveRun } from "./lib/chat-actions.js";
 import Composer from "./composer.js";
@@ -23,7 +23,7 @@ import * as host from "host";
 import { call } from "brain";
 import { COLUMN } from "./layout.js";
 import { stepDrawing, toolOf } from "./steps.js";
-import { MENU_BUTTON, attachments, dockFoot, fieldInset, backLink, icon, keys, pressed, sheetFoot, solid } from "./ui.js";
+import { MENU_BUTTON, attachments, composerHeight, composerInset, dockFoot, fieldInset, button, backLink, icon, keys, pressed, sheetFoot } from "./ui.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {ReturnType<typeof tone>} Colors */
@@ -35,7 +35,7 @@ import { MENU_BUTTON, attachments, dockFoot, fieldInset, backLink, icon, keys, p
  *   | { id: string, kind: "tool", name: string, target: string, status: "running" | "waiting" | "done" | "failed", input?: string,
  *       output: string, size?: number, startedAt?: number, endedAt?: number, timeout?: number, images?: Picture[], details?: any }} Step
  * @typedef {{ id: string, text: string, files: Shown[], at: number, steps: Step[],
- *   answer?: { id: string, text: string, images?: Record<string, Picture> }, error?: string, endedAt?: number,
+ *   stopReason?: string, answer?: { id: string, text: string, images?: Record<string, Picture> }, error?: string, endedAt?: number,
  *   live: boolean, pending?: boolean, stopping?: boolean }} Turn
  */
 
@@ -142,6 +142,11 @@ export default class Chat extends View {
     /** @type {Turn[]} */
     this.turns = [];
     this.busy = false;
+    this.passage = TextareaState.new({ placeholder: "Select a passage" });
+    this.passage.set_auto_grow(2, 6);
+    this.passage.on("select", (_event, cx) => cx.notify());
+    this.passage.on("change", (_event, cx) => cx.notify());
+    follow(cx, "chats", (list) => { this.listed = list ?? []; });
     // A phone's field is narrow: the long hint would be cut off.
     this.composer = cx.new(Composer, {
       place: this.bound ? "notch-chat" : "chat",
@@ -259,6 +264,9 @@ export default class Chat extends View {
     if (id === this.id) return;
     this.following?.cancel();
     this.id = id;
+    this.picking = undefined;
+    this.parent = undefined;
+    this.quote = "";
     this.stopTarget = undefined;
     this.turns = [];
     this.rows = [];
@@ -283,6 +291,8 @@ export default class Chat extends View {
     let opened = false;
     this.following = chats.follow(cx, id, (view, changed, cx) => {
       const before = this.turns.length;
+      this.parent = view.parent;
+      this.quote = view.quote ?? "";
       this.turns = view.turns;
       // What a conversation holds when it is opened is there, with the sheet. What comes after comes in: what the
       // person said, each step of the work, the answer.
@@ -449,32 +459,74 @@ export default class Chat extends View {
         cx.notify();
       });
     }
-    // On a phone the field floats over the transcript, which scrolls on behind it to the sheet's edge, as in ChatGPT.
-    const floating = phone() !== null && !this.bound;
+    // Give the scroller the area above the actual footer. Its jump button belongs to that
+    // viewport too, including when a run, a question or a multiline draft changes the footer height.
     return v_flex()
       .size_full()
       .relative()
       .when(this.backTo !== undefined && !this.bound, (el) => el.child(this.way(cx)))
+      .when(this.parent !== undefined, (el) => el.child(this.origin(cx)))
       .child(this.transcript(cx))
       .child(
         this.column()
-          .when(floating, (el) => el.absolute().left_0().right_0().bottom_0())
-          // On a phone as far from the sheet's bottom as from its sides, concentric with its corners (`fieldInset`).
+          .when(phone() !== null && !this.bound, (el) => el.flex_none())
           .when(phone() === null, (el) => el.pb(space.lg))
-          // and above the bar of tabs while it is there (`dockFoot`).
-          .when(phone() !== null, (el) => el.px(fieldInset()).pb(Math.max(fieldInset(), this.bound ? 0 : dockFoot().lift - (this.asking ? sheetFoot().home : 0))).when(!this.asking, (el) => el.mb(-sheetFoot().home)))
+          // The bound panel keeps its own corners. Full chats follow the dock’s outer edges.
+          .when(phone() !== null, (el) => el.px(this.bound ? fieldInset() : composerInset()).pb(Math.max(fieldInset(), this.bound ? 0 : dockFoot().lift - (this.asking ? sheetFoot().home : 0))).when(!this.asking, (el) => el.mb(-sheetFoot().home)))
           .gap(space.sm)
           .when(this.armed && this.busy && !this.asking, (el) =>
             el.child(div().px(space.sm).text_size(type.small).text_color(tone(cx).muted).child("Press Esc again to stop")),
           )
-          // Floating, the field lies over the transcript: a press on it ends there (`solid`), or it would also open
-          // the photo or the link behind it.
-          .child(
-            (floating ? solid(div().w_full()) : div().w_full()).child(
-              this.run !== undefined && !this.bound ? this.runBar(cx) : this.asking ? this.question : this.composer,
-            ),
-          ),
+          .child(div().w_full().child(
+            this.picking ? this.picker(cx) : this.run !== undefined && !this.bound ? this.runBar(cx) : this.asking ? this.question : this.composer,
+          )),
       );
+  }
+
+  /** @param {Context} cx */
+  picker(cx) {
+    const colors = tone(cx);
+    const { start, end } = this.passage.selected_range();
+    const text = this.passage.value();
+    const quote = (start === end ? text : text.slice(start, end)).trim();
+    const picking = this.picking;
+    return v_flex().w_full().bg(colors.panel).rounded(radius.card).p(space.md).gap(space.sm)
+      .child(div().text_size(type.ui).text_color(colors.muted).child("Select a passage or keep the whole answer"))
+      .child(Textarea.new(this.passage).w_full().text_size(type.prose).text_color(colors.fg))
+      .child(h_flex().justify_end().gap(space.sm)
+        .child(button({ id: "cancel-side", label: "Cancel", onClick: (_e, cx) => { this.picking = undefined; cx.notify(); } }, cx))
+        .child(button({ id: "open-side", kind: "main", label: start === end ? "Use text" : "Use selection",
+          disabled: !quote || this.openingSide, onClick: (_e, cx) => {
+            if (this.openingSide) return;
+            this.openingSide = true;
+            cx.notify();
+            cx.spawn(async (cx) => {
+              try {
+                const child = await chats.side(picking.chat, picking.id, quote);
+                if (this.picking === picking) {
+                  this.picking = undefined;
+                  emit("select", child);
+                }
+              } catch (error) {
+                emit("action-error", { text: saying(error) });
+              } finally {
+                this.openingSide = false;
+                cx.notify();
+              }
+            });
+          } }, cx)));
+  }
+
+  /** @param {Context} cx */
+  origin(cx) {
+    const colors = tone(cx);
+    const parent = this.listed?.find((one) => one.id === this.parent);
+    return this.column().flex_none().pt(phone() ? MENU_BUTTON.inset + MENU_BUTTON.box : space.sm)
+      .child(h_flex().gap(space.sm).items_center()
+        .child(button({ id: "return-parent", label: parent ? "Original chat" : "Original unavailable",
+          glyph: "arrow-left", disabled: !parent, onClick: () => emit("select", this.parent) }, cx))
+        .child(div().text_size(type.small).text_color(colors.muted).child(parent?.busy ? "Still working" : "Side chat")))
+      .child(div().pt(space.sm).text_size(type.body).text_color(colors.muted).truncate().child("“" + this.quote.replace(/\s+/g, " ") + "”"));
   }
 
   /**
@@ -565,11 +617,11 @@ export default class Chat extends View {
     const over = edges !== null ? edges.top + space.xs : window.localStorage.getItem("sidebar") === "rail" ? frame.band : frame.gutter;
     const under = edges !== null ? PROMPT + space.md + frame.gutter + Math.max(edges.keyboard, edges.bottom) : PROMPT + space.lg + frame.gutter;
     // The scroller puts 8 under its last row itself.
-    // On a phone the field floats over the transcript (`render`), so the transcript is the whole sheet less its top
-    // and the home bar or keyboard, and the way back's line when there is one (`main.js`: TOP 4 over the sheet,
-    // a gutter under it, `sheetFoot().home` inside it).
-    const sheet = edges === null ? 0 : window.viewport_size().height - edges.top - 4 - (edges.keyboard > 0 ? edges.keyboard + frame.gutter : frame.gutter) - sheetFoot().home;
-    const way = 0;
+    // Estimate a single-line prompt only for the minimum height of a newly landed turn.
+    // The footer itself is in flow, so no estimate positions the jump button or the last message.
+    const footer = composerHeight() + Math.max(fieldInset(), dockFoot().lift);
+    const sheet = edges === null ? 0 : window.viewport_size().height - edges.top - edges.keyboard - frame.gutter - footer;
+    const way = this.parent === undefined ? 0 : MENU_BUTTON.inset + MENU_BUTTON.box + 64;
     const fill =
       edges !== null && !this.bound
         ? Math.max(0, sheet - way - 8)
@@ -582,9 +634,8 @@ export default class Chat extends View {
       const column = this.column()
         // The list puts no room between its rows (`row_gap(0)`): a turn keeps 72 above it, where it had the list's 32
         // and its own 40, and the steps of split work stand as close as in the fold.
-        .when(row.part === "turn" || row.part === "head", (el) => el.pt(row.turn === 0 ? (edges !== null && !this.bound ? MENU_BUTTON.inset + MENU_BUTTON.box + space.sm : space.sm) : 72))
-        // On a phone the field floats over the end, so the last row ends above it.
-        .when(last, (el) => el.pb(edges !== null && !this.bound ? 54 + Math.max(fieldInset(), dockFoot().lift) - sheetFoot().home + space.sm : space.xl));
+        .when(row.part === "turn" || row.part === "head", (el) => el.pt(row.turn === 0 ? (edges !== null && !this.bound && this.parent === undefined ? MENU_BUTTON.inset + MENU_BUTTON.box + space.sm : space.sm) : 72))
+        .when(last, (el) => el.pb(edges !== null && !this.bound ? space.sm : space.xl));
       // A step of split work, as it stands in the open fold: under its line, the steps 2 apart.
       if (row.part === "step") {
         const step = turn.steps[row.step ?? 0];
@@ -1148,7 +1199,30 @@ export default class Chat extends View {
           .on_click((_event, cx) => this.copy(id, turn.answer?.text ?? "", cx))
           .child(icon(this.copied === id ? "check" : "copy", 14)),
       )
-      .when(turn.endedAt !== undefined, (el) => el.child(clock(turn.endedAt ?? 0)))
+      .when(!turn.error && turn.stopReason !== "aborted" && !this.run && !!turn.answer?.text, (el) => {
+        const action = (key, label, press) => Button.new(key).h(phone() ? 36 : 24).px(space.xs).flex().items_center()
+          .rounded(radius.small).cursor_pointer().text_color(colors.muted)
+          .hover((style) => style.bg(colors.raised).text_color(colors.fg)).active(pressed)
+          .on_click(press).child(label);
+        const parent = this.parent;
+        const text = turn.answer?.text ?? "";
+        if (parent !== undefined) el = el.child(action(`return-${id}`, "Add to original draft", () => {
+          if (!this.listed?.some((one) => one.id === parent)) {
+            emit("action-error", { text: "The original chat is no longer available." });
+            return;
+          }
+          // Never send or steer. The addressed composer takes this only when it opens.
+          window.sessionStorage.setItem(`return:${parent}`, text);
+          emit("select", parent);
+        }));
+        return el.child(action(`side-${id}`, "Ask on the side", (_e, cx) => {
+          this.picking = { chat: this.id, id };
+          this.passage.set_value(text);
+          this.passage.set_selected_range({ start: 0, end: 0 });
+          cx.notify();
+        }));
+      })
+      .when(turn.endedAt !== undefined && (this.parent === undefined || !phone()), (el) => el.child(clock(turn.endedAt ?? 0)))
       .when(this.undoable(turn), (el) =>
         el.child(
           Button.new(`undo-${id}`)

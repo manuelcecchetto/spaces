@@ -199,6 +199,11 @@ pub fn added(cx: &App) -> (Vec<Menu>, Vec<KeyBinding>) {
 struct Opened(Vec<(u64, String, AnyWindowHandle, Value)>);
 impl Global for Opened {}
 
+// The permanent registration needs the returned handle, but init runs before open_window returns.
+#[derive(Default)]
+pub struct Mounting(pub Option<(AnyWindowHandle, Value)>);
+impl Global for Mounting {}
+
 /// What opens a window of the published app: the kernel's, which has the runtime's components and the published copy.
 pub type Opener = Box<dyn Fn(&Value, &mut App) -> anyhow::Result<AnyWindowHandle>>;
 struct OpenWith(Opener);
@@ -362,6 +367,7 @@ pub fn module() -> HostModule {
             let props = gpui_shell::with_current(|window, cx| {
                 let handle = window.window_handle();
                 cx.default_global::<Opened>().0.iter().find(|(_, _, one, _)| *one == handle).map(|(_, _, _, props)| props.clone())
+                    .or_else(|| cx.try_global::<Mounting>()?.0.as_ref().filter(|(one, _)| *one == handle).map(|(_, props)| props.clone()))
             })
             .flatten();
             Ok(props.map_or(HostValue::Null, crate::module::from_json))

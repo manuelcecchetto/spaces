@@ -25,6 +25,13 @@ function actionEvent(name, value) {
 const actions = new ChatActions(call, () => emit("chat-actions"), actionEvent, () => windowHere,
   () => typeof host.linked === "function" ? host.linked() : true);
 
+/** Host-only page citations, never a browsing log. @param {string} url */
+export const imageText = {
+  search: (query) => call("images.search", { query }),
+  recognize: (src) => call("images.recognize", { src }),
+};
+export const webReferences = (url) => call("web.references", { url });
+
 /**
  * The current value of a topic, as `{ value, rev, epoch }`. Resolves at once when the revision or brain epoch differs, and
  * with its next change otherwise, so calling it in a loop follows the topic.
@@ -139,6 +146,8 @@ export function follow(cx, topic, onValue) {
 
 /** The app's data: JSON values under keys such as `groceries/items`, kept in the brain's durable store. */
 export const data = {
+  /** Host only. See guide/data.md for opt-in, search and reviewed restore. */
+  recovery: (request) => call("data.recovery", request),
   /** @param {string} key @returns {Promise<any>} The value, or null when it was never written. */
   get: (key) => call("data.get", { key }),
   /** Replaces the whole value. Every view following the key gets it. @param {string} key @param {any} value */
@@ -150,6 +159,8 @@ export const data = {
    * @returns {Promise<number>} The list's length.
    */
   add: (key, ...records) => call("data.add", { key, records }),
+  /** Insert a single record unless its id already exists. @param {string} key @param {{ id: string }} record */
+  insert: (key, record) => call("data.insert", { key, record }),
   /**
    * Changes records of the list the key holds, found by their `id`, in one commit: `data.edit(key, { id, set: { done:
    * true } })`, `{ id, remove: true }`, or a list of them. A field set to null is taken off. Use it, never a `get` then
@@ -377,6 +388,8 @@ function sentHere(sent) {
  * `{ used, window, model }` in tokens, `window` null when the model is not known.
  */
 export const chats = {
+  /** @param {number} chat @param {string} answer @param {string} quote @returns {Promise<number>} */
+  side: (chat, answer, quote) => call("chat.side", { chat, answer, quote }),
   /** Borrow a turn for a personal transcript, never automatic conversation context. See guide/connections.md. */
   borrow: (request) => call("chat.borrow", request),
   /**
@@ -426,7 +439,7 @@ export const chats = {
    * turns that changed, all of them the first time; turns that did not change are the objects they were. Then
    * re-renders the view. `cancel()` stops it.
    * @param {import("gpui-kit").Context} cx @param {number} chat
-   * @param {(view: { busy: boolean, stopping?: boolean, turns: any[], context: any, question: any }, changed: number[], cx: import("gpui-kit").Context) => void} onView
+   * @param {(view: { parent?: number, quote?: string, busy: boolean, stopping?: boolean, turns: any[], context: any, question: any }, changed: number[], cx: import("gpui-kit").Context) => void} onView
    */
   follow: (cx, chat, onView) => {
     actions.retain(chat);
@@ -627,6 +640,10 @@ export const secrets = {
 
 /** The app itself: the published copy the window runs. The topic `app` holds `{ commit }`, the one it runs now. */
 export const app = {
+  /** A separate, disposable phone window on this computer. @param {string} space */
+  previewPhone: (space) => call("phone.open", { space }),
+  /** @param {string} prompt @param {string} [space] */
+  designList: (prompt, space) => call("space.design", space ? { prompt, space } : { prompt }),
   /** Takes back the last published change. The window then loads the copy before it. */
   undo: () => call("app.undo", {}),
   /**
@@ -814,6 +831,7 @@ export const agent = {
 };
 
 /** Live originals. Administration is host-only. A human read never authorizes model use. */
+export const dependencies = (command) => call("connections.dependencies", command);
 export const sources = (command) => call("sources", command);
 
 /** An explicit local action in Shared. The connections topic never includes invitations or member secrets. */
@@ -821,3 +839,6 @@ export const personalLists = (command) => call("connections.personal", command);
 export const connections = (command) => call("connections", command);
 /** Published content only. The brain checks the draw and write authority again for a press. */
 export const connectionView = (request) => call("connections.view", request);
+
+/** Host-only external record access. See guide/external.md. */
+export const externalAccess = (command) => call("external.manage", command);

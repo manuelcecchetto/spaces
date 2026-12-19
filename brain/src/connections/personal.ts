@@ -48,6 +48,9 @@ export class PersonalLists {
 	private read(client: Client): Book {
 		return client.db?.saved<Book>(storage) ?? { rules: [] };
 	}
+	references(client: Client, anchor: string) {
+		return this.read(client).rules.filter(r => r.anchor === anchor).map(({ id, list, enabled }) => ({ id, list, enabled }));
+	}
 	private write(client: Client, book: Book) {
 		// One synchronous SQLite replacement includes the cursor AND its output.
 		client.store().save(storage, book);
@@ -93,15 +96,18 @@ export class PersonalLists {
 			valid();
 			if (client.views.get(link.room) !== s) throw Error("Refresh the preview");
 			const book = this.read(client);
-			const old = book.rules.find(r => r.anchor === source.anchor && r.space === source.space && r.key === source.key);
+			const existing = book.rules.find(r => r.anchor === source.anchor && r.space === source.space && r.key === source.key);
+			const moving = c.from !== undefined;
+			const old = moving ? book.rules.find(r => r.id === c.id && r.anchor === c.from) : existing;
+			if (moving && (!old || existing || old.anchor === source.anchor)) throw Error("Choose an unused list on another connection");
 			if (old ? old.id !== c.id || old.version !== c.version : c.id != null || book.rules.length >= 12)
 				throw Error("Check existing rules first (limit 12)");
 			const rule: Rule = { ...source, ...choice, member: s.me, enabled: true, id: old?.id ?? "",
-				version: (old?.version ?? 0) + 1, revision: old?.revision ?? -1, items: old?.items ?? [] };
+				version: (old?.version ?? 0) + 1, revision: moving ? -1 : old?.revision ?? -1, items: moving ? [] : old?.items ?? [] };
 			rule.items = project(s, rule);
 			rule.revision = s.room.revision;
 			if (c.action === "preview") this.secret = randomBytes(32);
-			const token = createHmac("sha256", this.secret).update(JSON.stringify(rule)).digest("hex");
+			const token = createHmac("sha256", this.secret).update(JSON.stringify(moving ? [old, rule] : rule)).digest("hex");
 			if (c.action === "preview") {
 				this.expires = Date.now() + 120000;
 				return { token, items: rule.items, revision: rule.revision };

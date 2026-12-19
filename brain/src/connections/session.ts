@@ -5,6 +5,7 @@ import { setupFields, setupResponse } from "./setup-contract.ts";
 import { collectionResponse, editResponse, scopedResponse, validate } from "./validate.ts";
 import { check, empty, controls, type Recipe } from "./recipes.ts";
 import { type Link, holder, Challenge, Refusal, request, unpack } from "./wire.ts";
+import { listActions } from "./list.ts";
 import { execute, type Offer } from "./jobs.ts";
 export type Connection = Link & {
 	anchor?: string;
@@ -284,10 +285,11 @@ export abstract class Session {
 	// The transport supplies the audience and local check, never the caller's JSON.
 	private drawKey = randomBytes(32);
 	async view(c: Command, audience: string, checkPlacement?: () => void) {
-		const { room, anchor, space, base, revision, dark, action } = c;
-		if (![room, anchor, space].every(v => typeof v === "string" && /^[a-f0-9-]{36}$/.test(v)) ||
+		const { room, anchor, space, base, revision, dark, action, ids } = c;
+		if ((ids !== undefined && (!action || !Array.isArray(ids) || !ids.length || ids.length > 500)) ||
+			![room, anchor, space].every(v => typeof v === "string" && /^[a-f0-9-]{36}$/.test(v)) ||
 			!Number.isSafeInteger(base) || !Number.isSafeInteger(revision) || typeof dark !== "boolean" ||
-			Object.keys(c).some(k => !["room", "anchor", "space", "base", "revision", "dark", "action"].includes(k)) ||
+			Object.keys(c).some(k => !["room", "anchor", "space", "base", "revision", "dark", "action", "ids"].includes(k)) ||
 			(action !== undefined && (typeof action !== "string" || !/^[a-f0-9]{32}\.\d{1,13}\.[a-f0-9]{64}$/.test(action))))
 			throw Error("Choose a published view");
 		const { link, valid } = this.pin(c);
@@ -322,11 +324,15 @@ export abstract class Session {
 		const start = await read();
 		const selected = action?.slice(33);
 		const asOf = selected ? Number(selected.split(".")[0]) : start.now;
-		const result = await liveView(start.program, start.data, dark, start.binding, asOf, nonce, selected);
+		const draw = await liveView(start.program, start.data, dark, start.binding, asOf, nonce, ids ? undefined : selected);
+		const batch = (!action || ids) && draw.spec
+			? listActions(draw.spec, start.data, start.binding, nonce + "." + asOf) : undefined;
+		if (ids && !batch) throw Error("Choose a published list");
+		const result = ids ? batch!.apply(action as string, ids) : draw;
 		const end = await read();
 		current();
 		if (start.binding !== end.binding) throw Error("Refresh the shared space");
-		if (!action) return { tree: result, writable: end.writable };
+		if (!action) return { tree: draw.tree, writable: end.writable, ...(batch ? { list: batch.list } : {}) };
 		await this.send(link, { op: "mutate", space, base, data: result, atRevision: end.atRevision }, current);
 		current();
 		await this.refresh(link);
@@ -708,7 +714,9 @@ export abstract class Session {
 		if (spaceOps.includes(String(c.op))) {
 			if (l.key && (c.op === "newSpace" || c.op === "publicationRule" || c.op === "spaceGrant")) throw Error("Owner only");
 			const action: Command = { op: c.op, space: c.space, base: c.base, draft: c.draft };
-			if (c.op === "propose") action.document = document(c.document);
+			const proposing = c.op === "propose" || c.op === "recompose";
+			if (proposing) action.document = document(c.document);
+			if (c.op === "recompose") action.takeProgram = c.takeProgram;
 			if (c.op === "newSpace") Object.assign(action, { title: c.title, program: c.program, data: c.data });
 			if (c.op === "propose" && c.program !== undefined) {
 				const s = this.views.get(l.room)?.room.spaces?.find((x) => x.id === c.space);
@@ -721,7 +729,7 @@ export abstract class Session {
 			if (c.op === "publicationRule") action.exact = c.exact;
 			if (c.op === "spaceGrant") Object.assign(action, { member: c.member, right: c.right, days: c.days, credits: c.credits });
 			const written = await this.send(l, action);
-			if (c.op !== "propose") return this.refresh(l);
+			if (!proposing) return this.refresh(l);
 			// Use the last append in THIS transaction, never the last draft in a
 			// later read. Concurrent agents can share both the member and the base.
 			if (l.key) validate(written, l.room, l.id);

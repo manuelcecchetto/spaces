@@ -11,7 +11,7 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { Harness, createRegistry } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 
-import { aboutData, addData, deleteData, describeKeys, editData, getData, listKeys, setData } from "../src/data.ts";
+import { aboutData, addData, insertData, deliverData, deleteData, describeKeys, editData, getData, listKeys, recover, setData } from "../src/data.ts";
 import { as, type Json } from "../src/rpc.ts";
 import { current } from "../src/topics.ts";
 
@@ -207,4 +207,218 @@ test("the same race with a get then a set loses a tick (why data.edit exists)", 
 	} finally {
 		await done();
 	}
+});
+
+test("local recovery after restart preserves another edit, previews fields and fences conflicts", async () => {
+	const first = await store();
+	const key = "test/books";
+	let h = first.harness;
+	const run = (action: string, args: Record<string, Json> = {}) => recover(h, context, { action, ...args }, ["test"]) as Promise<any>;
+	const book = { id: "1", name: "Dune", rating: null };
+	try {
+		await setData(h, key, [book, { id: "2", name: "Sea", status: "new" }], context);
+		await run("enable", { key, days: 7, bytes: 4096 });
+		await as("agent:42", () => editData(h, key, [{ id: "1", remove: true }], context));
+		await editData(h, key, [{ id: "2", set: { name: "Ocean", status: "read" } }], context);
+		await h.close(context);
+		h = await Harness.open(await openNodeSqliteStorage(first.path), { registry: createRegistry(), models: { getAuth: async () => undefined }, env: () => undefined } as never, context);
+		const [deleted] = (await run("browse", { query: "dune" })).items;
+		assert.equal(deleted.by, "agent:42");
+		const preview = await run("preview", deleted);
+		await run("restore", preview);
+		assert.deepEqual(await getData(h, key, context), [{ id: "2", name: "Ocean", status: "read" }, book]);
+		await assert.rejects(run("restore", preview), /already in use/);
+		const item = (await run("browse", { query: "Sea" })).items[0];
+		const target = { uid: item.uid, field: "name" };
+		const old = await run("preview", target);
+		await editData(h, key, [{ id: "2", set: { name: "Tides" } }], context);
+		await assert.rejects(run("restore", { ...target, receipt: old.receipt, overwrite: true }), /preview/i);
+		const conflict = await run("preview", target);
+		assert.equal(conflict.conflict, true);
+		assert.deepEqual(conflict.changes, [{ name: "name", from: '"Tides"', to: '"Sea"' }]);
+		await assert.rejects(run("restore", { ...target, receipt: conflict.receipt }), /conflict/);
+		await editData(h, key, [{ id: "2", set: { note: "keep" } }], context);
+		await run("restore", { ...target, receipt: conflict.receipt, overwrite: true });
+		assert.deepEqual(await getData(h, key, context), [{ id: "2", name: "Sea", status: "read", note: "keep" }, book]);
+		await run("forget", { key });
+		assert.deepEqual((await run("browse")).items, []);
+	} finally {
+		await h.close(context);
+		rmSync(join(first.path, ".."), { recursive: true, force: true });
+	}
+});
+
+test("opt in, privacy, replacement, byte ceiling, checkpoint and expiry", async t => {
+	const { harness: h, path, done } = await store();
+	const key = "test/items";
+	const run = (action: string, name = key) => recover(h, context, { action, key: name, days: 1, bytes: 2048 }, ["test", "shared", "linked-012345678901234567890123"]) as Promise<any>;
+	const write = (value: Json) => setData(h, key, value, context);
+	try {
+		await write([{ id: "0" }, { id: "0" }]);
+		await assert.rejects(run("enable"), /unique/);
+		await write([{ id: "0" }]);
+		await write(null);
+		for (const bad of ["test/secrets", "shared/items", "linked-012345678901234567890123/items", "unknown/items"])
+			await assert.rejects(run("enable", bad));
+		await run("enable");
+		await write([{ id: "a", auth: { token: "hidden" } }, { id: "b", text: "Bearer example" }, { id: "c", text: "x".repeat(3000) }]);
+		await write([]);
+		await write([{ id: "a" }]);
+		await as("connection:1", () => write(null));
+		assert.deepEqual((await run("browse")).items, []);
+		for (let n = 0; n < 250; n++) await write([{ id: "a", n, text: "x".repeat(180) }]);
+		const items = (await run("browse")).items;
+		assert.ok(items.length > 0 && items.length <= 5);
+		assert.deepEqual(revisions(path, "app.recovery"), ["base"]);
+		assert.deepEqual(revisions(path, "app.value"), ["base"]);
+		const db = new DatabaseSync(path, { readOnly: true });
+		try {
+			const stored = db.prepare("SELECT length(CAST(r.content AS BLOB)) AS bytes FROM document_revisions r JOIN documents d ON d.id = r.document_id WHERE d.kind = ?")
+				.get(JSON.stringify("app.recovery")) as { bytes: number };
+			assert.ok(stored.bytes > 0 && stored.bytes <= 2048 + 14);
+			t.diagnostic("250 writes, 2048 bytes: " + items.length + " retained, one base of " + stored.bytes + " bytes");
+		} finally { db.close(); }
+		t.mock.method(Date, "now", () => items[0].at + 86400000);
+		assert.deepEqual((await run("browse")).items, []);
+		t.mock.restoreAll();
+		assert.deepEqual((await run("browse")).items, []);
+	} finally { await done(); }
+});
+
+test("restore distinguishes missing fields from JSON null and does not recreate a cleared change", async () => {
+	const { harness, done } = await store();
+	const key = "test/items";
+	const call = (action: string, params: Record<string, Json> = {}) => recover(harness, context, { action, key, ...params }, ["test"]) as Promise<any>;
+	try {
+		const value = [{ id: "n", rating: null }];
+		await call("enable", { days: 30, bytes: 4096 });
+		await setData(harness, key, value, context);
+		await editData(harness, key, [{ id: "n", set: { rating: null, extra: true } }], context);
+		const preview = await call("preview", { uid: (await call("browse")).items[0].uid });
+		await call("restore", preview);
+		assert.deepEqual(await getData(harness, key, context), value);
+		await deleteData(harness, key, context);
+		const deletion = await call("preview", { uid: (await call("browse")).items[0].uid });
+		await call("forget");
+		await assert.rejects(call("restore", deletion), /no longer available/);
+		assert.deepEqual(await listKeys(harness, context), []);
+	} finally { await done(); }
+});
+
+test("duplicate review binds both records, preserves unique fields and undoes only the merge after restart", async () => {
+	const first = await store();
+	let h = first.harness;
+	const key = "test/books";
+	let match = "exact";
+	const run = (action: string, args: Record<string, Json> = {}) =>
+		recover(h, context, { action, key, ...args }, ["test"], () => ({ field: "url", match, join: ["note"] })) as Promise<any>;
+	const a = { id: "a", url: "example.org", note: "one", read: false };
+	const b = { id: "b", url: "example.org", note: "two", stars: 4, title: null };
+	try {
+		await setData(h, key, [a, b], context);
+		await assert.rejects(run("compare"), /history/);
+		await run("enable", { days: 7, bytes: 4096 });
+		await assert.rejects(as("connection:guest", () => run("compare")), /host/);
+		const pair = await run("compare");
+		assert.match(pair.reason, /Same url/);
+		await assert.rejects(run("merge", { receipt: pair.receipt, choices: {} }), /note/);
+		const merge = { receipt: pair.receipt, choices: { note: "both" } };
+		match = "fold";
+		await assert.rejects(run("merge", merge), /changed/);
+		match = "exact";
+		await addData(h, key, [{ id: "extra" }], context);
+		await run("merge", merge);
+		assert.deepEqual(await getData(h, key, context), [{ ...a, note: "one\ntwo", stars: 4, title: null }, { id: "extra" }]);
+		await assert.rejects(run("merge", merge), /remains/);
+		await h.close(context);
+		h = await Harness.open(await openNodeSqliteStorage(first.path), { registry: createRegistry(), models: { getAuth: async () => undefined }, env: () => undefined } as never, context);
+		const [item] = (await run("browse")).items;
+		assert.equal(item.merged, true);
+		const old = await run("preview", { uid: item.uid });
+		await editData(h, key, [{ id: "a", set: { stars: 5, read: true } }], context);
+		await assert.rejects(run("restore", old), /conflict/);
+		const undo = await run("preview", { uid: item.uid });
+		await run("restore", undo);
+		assert.deepEqual(await getData(h, key, context), [{ ...a, stars: 5, read: true }, b, { id: "extra" }]);
+		await assert.rejects(run("restore", undo), /available/);
+	} finally {
+		await h.close(context);
+		rmSync(join(first.path, ".."), { recursive: true, force: true });
+	}
+});
+
+test("similar products stay separate; stale, unsafe and oversized pairs cannot merge", async () => {
+	const { harness: h, done } = await store();
+	const key = "test/items";
+	const run = (action: string, args: Record<string, Json> = {}) =>
+		recover(h, context, { action, key, ...args }, ["test"], () => ({ field: "name", match: "first" })) as Promise<any>;
+	const rows = [{ id: "1", name: "Rice milk" }, { id: "2", name: "Rice flour" }];
+	try {
+		await setData(h, key, [...rows, { id: "3", name: "Rice", password: "example" }], context);
+		await run("enable", { days: 7, bytes: 1024 });
+		for (const key of ["shared/items", "linked-012345678901234567890123/items", "other/items"])
+			await assert.rejects(run("enable", { key, days: 7, bytes: 1024 }), /local/);
+		const pair = await run("compare");
+		await run("separate", { receipt: pair.receipt });
+		assert.equal(await run("compare"), null);
+		await editData(h, key, [{ id: "2", set: { name: "Rice milk", size: "x".repeat(1024) } }], context);
+		await assert.rejects(run("merge", { receipt: pair.receipt, choices: {} }), /changed/);
+		await assert.rejects(run("merge", { receipt: (await run("compare")).receipt, choices: {} }), /undo/);
+		assert.equal((await getData(h, key, context) as Json[]).length, 3);
+		await run("forget");
+		await assert.rejects(run("compare"), /history/);
+	} finally { await done(); }
+});
+
+test("a connection write blocks both a new preview and a previously approved merge undo", async () => {
+	const { harness: h, done } = await store();
+	const key = "test/items";
+	const run = (action: string, args: Record<string, Json> = {}) =>
+		recover(h, context, { action, key, ...args }, ["test"], () => ({ field: "name", match: "exact" })) as Promise<any>;
+	const a = { id: "a", name: "Rice" };
+	try {
+		await setData(h, key, [a, { ...a, id: "b" }], context);
+		await run("enable", { days: 7, bytes: 4096 });
+		await run("merge", { receipt: (await run("compare")).receipt, choices: {} });
+		const { uid } = (await run("browse")).items[0];
+		const undo = await run("preview", { uid });
+		const replacement = [{ ...a, quantity: 3 }];
+		await as("connection:guest", () => setData(h, key, replacement, context));
+		await assert.rejects(run("restore", undo), /personal list/);
+		await assert.rejects(run("preview", { uid }), /personal list/);
+		assert.deepEqual(await getData(h, key, context), replacement);
+	} finally { await done(); }
+});
+
+test("same-id edits compose in order, counted once, and removal is final", async () => {
+	const { harness, done } = await store();
+	try {
+		await addData(harness, "test/list", [{ id: "a", old: 1 }], context);
+		assert.equal(await editData(harness, "test/list", [{ id: "a", set: { n: 2, old: null } }, { id: "a", set: { label: "new" } }], context), 1);
+		assert.deepEqual(await getData(harness, "test/list", context), [{ id: "a", n: 2, label: "new" }]);
+		await editData(harness, "test/list", [{ id: "a", remove: true }, { id: "a", set: { n: 3 } }], context);
+		assert.deepEqual(await getData(harness, "test/list", context), []);
+	} finally { await done(); }
+});
+
+test("racing first opens keep one row per room", async () => {
+	const { harness, done } = await store();
+	try {
+		const results = await Promise.all(Array.from({ length: 10 }, () => insertData(harness, "test/list", { id: "room" }, context)));
+		assert.equal(results.filter(Boolean).length, 1);
+		assert.deepEqual(await getData(harness, "test/list", context), [{ id: "room" }]);
+	} finally { await done(); }
+});
+
+test("lost acknowledgement after an append cannot double a delivery on restart", async () => {
+	const { harness, path } = await store();
+	const send = (h: Harness, stream: string) => deliverData(h, "test/list", [{ count: 2 }], stream, 7, context);
+	assert.equal(await send(harness, "one"), true);
+	await harness.close(context);
+	const next = await Harness.open(await openNodeSqliteStorage(path), { registry: createRegistry(), models: { getAuth: async () => undefined }, env: () => undefined } as never, context);
+	try {
+		assert.equal(await send(next, "one"), false);
+		assert.deepEqual(await getData(next, "test/list", context), [{ count: 2 }]);
+		assert.equal(await send(next, "two"), true);
+	} finally { await next.close(context); }
 });

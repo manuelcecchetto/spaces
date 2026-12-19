@@ -26,6 +26,7 @@ mod notify;
 mod pages_proxy;
 mod paths;
 mod phone;
+mod phone_preview;
 mod photos;
 mod place;
 mod push;
@@ -91,12 +92,15 @@ fn main() {
             eprintln!("usage: spaces check-views <dir> <entry>...");
             std::process::exit(2);
         };
-        module::export(None);
-        theme::export();
+        let entries: Vec<_> = arguments.collect();
         bus::export();
-        native::export();
-        media::export();
-        checks::run(directory.into(), arguments.collect(), components);
+        if !phone_preview::requested(&entries) {
+            module::export(None);
+            theme::export();
+            native::export();
+            media::export();
+        }
+        checks::run(directory.into(), entries, components);
     }
     if matches!(command.as_deref(), Some("check" | "types" | "agents" | "run" | "dev")) {
         module::export(None);

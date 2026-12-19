@@ -121,3 +121,14 @@ test("readLines joins a character split across chunks and reads a last line with
 	await new Promise((resolve) => setImmediate(resolve));
 	assert.deepEqual(lines, ['{"t":"é"}', '{"t":"end"}']);
 });
+
+test("bounded lines reject an oversized frame including any valid-looking tail, then resume", async () => {
+	const input = new PassThrough();
+	const lines: string[] = [];
+	readLines(input, one => lines.push(one), 4);
+	input.write("12345");
+	input.write("{}\n[]\n1234567\n");
+	input.end("true");
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(lines, ["", "[]", "", "true"]);
+});

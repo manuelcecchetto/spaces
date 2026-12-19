@@ -250,3 +250,42 @@ fork, steer or machine-wide agent grant. Refuse a stale, busy or archived chat o
 Hold its tool filter through settlement: a concurrent local send or model choice must not restore tools
 inside that turn. The next local send configures its own tools. `brain/test/source-turn.test.ts` checks the
 three turns against the durable engine with a synthetic provider, including a simultaneous model choice.
+
+2026-12-13 · Side chats. A fork inherits entries, including tool observations, so it is the wrong
+primitive for a question about a passage. Validate the answer against the current reduced turn, not
+the latest entry (the original may already be doing other work). Start an empty conversation with no
+tools and quote the selection in the first user message. Keep the link separate from space placement,
+exclude it from recall and the source catalogue, and keep drafts by chat, not just by field. Return
+only the chosen text, locally, without calling send. Check side-chat.test.ts and try dragging a passage
+from a completed turn during a long synthetic command. Compare the original chat topic before and
+after returning; even its revision should stay put if the command has not yet finished.
+
+### Local image text (2026-12-15)
+
+Build with `sh scripts/on-device.sh` (also called by the Mac bundle). Vision is independent
+of Foundation Models. Use fast recognition: on a cold machine even a CPU-only accurate
+request waited over 30 s compiling an ANE model. Never scan uploads by directory or add
+recognized text to recall: recall is also available to agents. The image worker uses the same
+committed entry cursor pattern but its own disposable image-text.sqlite, joining existing
+attachment and tool picture references to current non-side, non-archived chats and eligible
+local clip records. Each search and open refreshes the projection, as does a 15 s timer;
+an upload must still be a regular file, not a symlink. Resets fence earlier entries.
+Cached lines are dropped on reconciliation after the last source disappears. Recognition
+runs one file at a time; it does not read arbitrary paths, paired data or external links.
+
+Scratch debug window, 100 synthetic 960×520 images: 90 existing clips in 7.145 s and
+9 new clips plus one synthetic chat attachment in 1.071 s, measured by polling from
+the first search after boot or insertion. 99 files named Screenshot.png, one standard
+gallery clip. After restart the cache still had 100 rows with maximum rowid 100.
+50 matched “Partenza da Milano”, 50 “Station timetable”. 100 warmed socket searches for
+“violet lantern orchard” (only in pixels, not in clip records) took 0.75 ms median,
+1.07 ms p95, excluding UI debounce. [Search](image-search/search.jpg) →
+[selection](image-search/match.jpg) → [original gallery](image-search/origin.jpg) →
+[deleted](image-search/deleted.jpg): zero results, recognition null. [Attachment](image-search/chat-match.jpg)
+→ [conversation](image-search/chat.jpg); archiving removed it and restoring brought it back.
+The source button opens the owning space or chat; it does not scroll arbitrary views
+to a record. Vision can misread punctuation: it read the slash in “100 / 100” as a 1.
+
+2026-12-19 · answer-shapes.test.ts checks local filenames with spaces and optional titles outside fences. Match the same key in lib/pictures.js.
+
+2026-12-19 · At 386 points inspect a 31-day chart. Above ten columns the plot uses three category labels and a shared scale instead of one text box per bar.

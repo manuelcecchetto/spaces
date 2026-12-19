@@ -324,7 +324,7 @@ export function notify(space: string, title: string, body: string, chat?: number
 	all.push(item);
 	all.splice(0, Math.max(0, all.length - 10));
 	publish("notifications/all", { items: all } as unknown as Json);
-	if (!reaches(aim, "host")) return;
+	if (!reaches(aim, "host") || (chat !== undefined && process.env.SPACES_DEV_MODEL)) return;
 	posted.push(item);
 	posted.splice(0, Math.max(0, posted.length - 10));
 	publish("host/notify", { items: posted } as unknown as Json);

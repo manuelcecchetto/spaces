@@ -122,7 +122,12 @@ function replay(layout: string, { binding, asOf, preview }: { binding:string; as
 		if (preview === key) selected = index;
 		return task.live ? `${task.live.nonce}.${key}` : key;
 	}, !!task.live);
-	if (preview === undefined) return JSON.stringify(before);
+	if (preview === undefined) {
+		if (!task.live) return JSON.stringify(before);
+		const spec = run("JSON.stringify(globalThis.sharedList)");
+		if (spec.length > 1024) throw Error("Invalid list");
+		return JSON.stringify({ tree: before, spec: spec ? JSON.parse(spec) : undefined });
+	}
 	if (selected === undefined) throw Error("Changed preview");
 	// Keep the actual promise handle in the worker, not a flag in the view.
 	const action = vm.evalCode(`globalThis.clicked=true;(async()=>actions[${selected}]({},cx))()`);
@@ -150,7 +155,7 @@ if (task.job) {
  import * as theme from 'theme.js';
  theme.wear?.([screen.theme]);
  globalThis.cx={theme:()=>({is_dark:input.dark}),notify(){},spawn(fn){fn(cx);return {cancel(){}}}};
- const view=new Screen();view.init?.({},cx);globalThis.draw=()=>JSON.stringify(view.render(cx));`,
+ globalThis.sharedList=screen.sharedList; const view=new Screen();view.init?.({},cx);globalThis.draw=()=>JSON.stringify(view.render(cx));`,
 		true,
 	);
 	vm.executePendingJobs();

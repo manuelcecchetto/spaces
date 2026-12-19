@@ -70,3 +70,18 @@ test("a notification carries a sound, a thread, a level, buttons and a tag only 
 	assert.equal(answered.n, 1, "an answer without an action is not one");
 	assert.deepEqual({ action: answered.items[0].action, reply: answered.items[0].reply, tag: answered.items[0].tag }, { action: "say", reply: "make it 600", tag: "q-7" });
 });
+
+test("synthetic homes retain chat alerts for inspection without desktop banners", () => {
+	const before = current("host/notify").rev;
+	const all = current("notifications/all").rev;
+	const old = process.env.SPACES_DEV_MODEL;
+	try {
+		process.env.SPACES_DEV_MODEL = "1";
+		notify("", "Finished", "Test", 42);
+		assert.equal(current("host/notify").rev, before);
+		assert.notEqual(current("notifications/all").rev, all);
+	} finally {
+		if (old === undefined) delete process.env.SPACES_DEV_MODEL;
+		else process.env.SPACES_DEV_MODEL = old;
+	}
+});

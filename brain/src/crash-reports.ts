@@ -1,4 +1,4 @@
-// Crash reports, sent only with the person's yes. The window's program writes a log when it panics and when its brain
+// Crash reports, exported locally only with the person's yes. The window's program writes a log when it panics and when its brain
 // ends without being asked (`src/crash.rs`); the brain writes one for an error that ends it (`brainCrashed`) and for a
 // view that fails to render (`renderFailed`). Those logs stay on the computer as they are, paths and all.
 //
@@ -7,9 +7,9 @@
 // no quoted text from a message (what a panic quotes may be theirs). The report is written beside the logs, in
 // `reports/<log>.json`, where the person can read exactly what would leave the computer.
 //
-// Whether reports are sent is config.json's `crashReports`: absent until the person is asked, which the window does
+// Whether reports are exported locally is config.json's `crashReports`: absent until the person is asked, which the window does
 // once, the first time a report waits (`crash-reports` topic); false or true from then on, and Settings › General
-// changes it. Off unless they said yes. Sending is a stub for now (`send`): each report is a line of
+// changes it. Off unless they said yes. Export is local (`exportReport`): each report is a line of
 // `reports/outbox.jsonl`, where an upload to a real endpoint will go.
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -147,17 +147,14 @@ function report(name: string): Report {
 	return made;
 }
 
-/**
- * Sends a report. A stub until there is an endpoint: it appends the report to `reports/outbox.jsonl`. The real one
- * POSTs the same JSON, with nothing in the request that names the person (no account, no id of this computer).
- */
-function send(made: Report): void {
+/** Local export only. Network delivery would require separate, explicit consent. */
+function exportReport(made: Report): void {
 	appendFileSync(OUTBOX, `${JSON.stringify(made)}\n`);
 }
 
-let sent = 0;
+let exported = 0;
 /**
- * Makes a report of each log that waits; with the person's yes sends them, with their no marks them done unsent, and
+ * Makes a report of each log that waits; with the person's yes exports them, with their no marks them done unsent, and
  * before they were asked leaves them waiting. Then says on the `crash-reports` topic what waits.
  */
 export function settleCrashReports(): void {
@@ -168,8 +165,8 @@ export function settleCrashReports(): void {
 		try {
 			const made = report(name);
 			if (consent === true) {
-				send(made);
-				sent += 1;
+				exportReport(made);
+				exported += 1;
 			}
 		} catch (error) {
 			console.error(`the crash log ${name} could not be reported: ${String(error)}`);
@@ -177,10 +174,10 @@ export function settleCrashReports(): void {
 		if (consent !== undefined) done.push(name);
 	}
 	if (consent !== undefined && names.length > 0) writeState({ done: done.slice(-500) });
-	publish("crash-reports", { consent: consent ?? null, waiting: consent === undefined ? names.length : 0, sent, reports: REPORTS_DIR });
+	publish("crash-reports", { consent: consent ?? null, waiting: consent === undefined ? names.length : 0, sent: 0, exported, reports: REPORTS_DIR });
 }
 
-seed("crash-reports", { consent: readConfig().crashReports ?? null, waiting: 0, sent: 0, reports: REPORTS_DIR });
+seed("crash-reports", { consent: readConfig().crashReports ?? null, waiting: 0, sent: 0, exported: 0, reports: REPORTS_DIR });
 
 /** A log of an error that is about to end the brain, so the window's own log of its end (`crash.rs`) is not needed. */
 export function brainCrashed(error: unknown): void {

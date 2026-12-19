@@ -958,7 +958,12 @@ fn materialize_node(
     components::tooltip::warn_unhonoured_tooltip(&component, &behavior);
     warn_unhonoured_input(&component, &behavior);
 
-    match component {
+    // An outside press is delivered in capture, even behind an occluding shield.
+    if runtime.inspection.active.get() {
+        behavior.on_mouse_down_out = None;
+    }
+    let record = runtime.inspection.describe(node, &component, behavior.key.as_deref());
+    let element = match component {
         Component::Registered(component) => materialize_registered_component(
             runtime,
             snapshot,
@@ -981,6 +986,10 @@ fn materialize_node(
             runtime, snapshot, arena, node, id, component, inherited, refinement, behavior, states,
             children, slots, slot_specs, window, cx,
         ),
+    };
+    match record {
+        Some(record) => record.wrap(element),
+        None => element,
     }
 }
 

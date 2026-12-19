@@ -1,0 +1,19 @@
+✔ group order, filtering and sorting preserve record identity and nested fields (1.0425ms)
+✔ unknown shapes stay readable without coercing them on write (0.204958ms)
+✔ scalar filters distinguish numbers from text, even on an empty result (0.140625ms)
+✔ 31 civil days, exact sources and a live correction (2.194125ms)
+✔ absent dates, missing amounts, actual zero, leap day and cutoff (0.140333ms)
+✔ count includes blanks; signed sums use cents and respect the same range (0.1445ms)
+✔ resolve only known fields, preserving order and the data key on revision (1.005709ms)
+✔ reject executable names, unrecognized types, duplicate labels and unbounded lists (0.169458ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 189.493708
+Save changed only train, 40 to 25
+{ measure: '', group: 'f1', date: 'f0', days: 7 }
+Restart retained definition and all 32 records

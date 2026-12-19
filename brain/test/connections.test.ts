@@ -257,3 +257,29 @@ test("dashboard: no ambient rights, two authors, one revision, revocation and no
 	grant(b, "propose", 0);
 	assert.throws(() => action(id, "publish", { base: 1, draft }), /Unknown draft/);
 });
+
+test("selection requires its own approval even with a blanket publisher", (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "selection-"));
+	const db = new Workspace(dir);
+	t.after(() => { db.db.close(); rmSync(dir, { recursive: true }); });
+	const { room, id } = db.create("Studio", "Editor");
+	const act = (op: string, args: Record<string, unknown>) => db.apply(room, id, { op, ...args }).room.spaces![0];
+	const space = act("newSpace", { title: "Work" }).id;
+	const grant = (right: string, draft?: string) =>
+		act("spaceGrant", { space, base: 0, right, days: 1, credits: right === "propose" ? 2 : 1, member: id, draft });
+	grant("propose");
+	grant("publish");
+	const original = act("propose", { space, base: 0, document: { title: "Plan", sections: [] } }).drafts[0];
+	const selection = { space, base: 0, draft: original.id, document: { title: "Notes", sections: [] }, takeProgram: false };
+	assert.throws(() => act("recompose", { ...selection, draft: id }), /current draft/);
+	assert.throws(() => act("recompose", { ...selection, program: {} }), /complete view/);
+	const d = act("recompose", selection).drafts[1];
+	assert.equal(d.derivedFrom, original.id);
+	const publish = () => act("publish", { space, base: 0, draft: d.id });
+	assert.throws(publish, /permission/);
+	grant("publishDraft", original.id);
+	assert.throws(publish, /permission/);
+	grant("publishDraft", d.id);
+	assert.equal(publish().document.title, "Notes");
+	assert.throws(() => act("recompose", selection), /Space changed/);
+});

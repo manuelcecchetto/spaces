@@ -228,6 +228,9 @@ export class Sources {
 			this.pending.delete(k);
 		}
 	}
+	directory() {
+		return this.client.db ? incoming(this.client.db).map(entry) : [];
+	}
 	async act(c: Command): Promise<unknown> {
 		const client = this.client;
 		if (c.op === "list" && !client.db) return [];

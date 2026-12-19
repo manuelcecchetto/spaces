@@ -17,7 +17,8 @@ const same = (a, b) => a.anchor === b.anchor && a.space === b.space && a.key ===
 const summary = (r) => conditions.find((c) => c.id === r.when).label + (r.deadline ? " · Titles and deadlines" : " · Titles only");
 
 export default class Lists extends View {
-  init(_, cx) {
+  init(props, cx) {
+    this.focus = props?.id;
     this.links = [];
     this.book = { rules: [], blocked: [] };
     this.name = InputState.new({ placeholder: "List name" });
@@ -64,6 +65,7 @@ export default class Lists extends View {
     const { list, when, deadline } = rule ?? this.book.proposal ?? { list: "Morning", when: "mine", deadline: true };
     this.name.set_value(list);
     this.draft = { room, anchor, space, key, when, deadline, ...(rule ? { id: rule.id, version: rule.version } : {}) };
+    if (rule && rule.anchor !== anchor) this.draft.from = rule.anchor;
     this.invalidate(cx);
   }
   send(cx, action, fields) {
@@ -113,11 +115,12 @@ export default class Lists extends View {
         row("Private destination", null, null, addRow(this.name, cx, { glyph: "pencil" })),
       );
       note("Matching titles appear here. Items leave when they stop matching. If access ends, the last list stays. Nothing goes back to the team or to a model.");
+      if (d.from) note("Saving replaces the old items and clears all checkmarks, even for matching IDs. The old source won’t receive anything.");
       if (preview) {
         const n = preview.items.length;
         group("Preview · " + this.name.value(), row(n ? n + (n === 1 ? " match" : " matches") : "No matches yet",
           n ? summary(d) : "The first matching record will appear automatically.",
-          act("enable-rule", d.id ? "Save and turn on" : "Turn on", (cx) =>
+          act("enable-rule", d.from ? "Replace and turn on" : d.id ? "Save and turn on" : "Turn on", (cx) =>
             this.send(cx, "enable", { ...values(), token: preview.token, authorize: true }), "main")),
           ...preview.items.map((x) => row(x.title, x.deadline)));
       }
@@ -126,6 +129,7 @@ export default class Lists extends View {
       return out;
     }
     for (const r of rules) {
+      if (this.focus && this.focus !== r.id) continue;
       const s = sources.find((x) => same(x, r));
       const status = !r.enabled ? "Paused" : !s ? "Offline or access ended" :
         blocked.includes(r.id) || blocked.includes(r.anchor) ? "Could not update · retrying" :
@@ -144,6 +148,16 @@ export default class Lists extends View {
         check("done-" + r.id + i, x.done, (_, cx) => this.send(cx, "done", {
           ...fields, item: x.id, done: !x.done, revision: r.revision,
         }), cx))) : [row("No matching records")]));
+    }
+    if (this.focus) {
+      const current = rules.find(r => r.id === this.focus);
+      if (current) {
+        const choices = sources.filter(s => s.anchor !== current.anchor && !rules.some(r => same(s,r)));
+        if (choices.length) group("Redirect to another list", ...choices.map((s,i) =>
+          row(s.label, s.key + " · " + s.anchor.slice(0,8), act("move-"+i, "Review…", cx => this.edit(s,current,cx)))));
+        else note("No unused lists on another connection.");
+      } else note("List unavailable.");
+      return out.child(act("all-lists","All lists",cx => { this.focus = null; cx.notify(); }));
     }
     if (proposal) group("Proposed rule", row(proposal.list, summary(proposal),
       act("dismiss", "Dismiss", (cx) => this.send(cx, "dismiss", {}))));

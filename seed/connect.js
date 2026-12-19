@@ -232,7 +232,7 @@ export default class Connect extends View {
     return setting({
       leading: providerMark(provider, null, cx),
       title: provider.name,
-      words: "Apple’s small model answers text questions for free, without a key. It can’t build spaces.",
+      words: "Answer questions and build simple lists with Apple Intelligence. No account needed.",
       control,
     }, cx);
   }

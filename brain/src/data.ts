@@ -1,8 +1,9 @@
 // App data: JSON values the app's views show and the agent edits, stored as Pi Durable documents so a change is
 // committed with the same guarantees as the transcript. Every writer goes through `setData`, which is what lets the
 // topic `data/<key>` carry each change to the views following it.
+import { consumeMerge, reconcile, eligible, history, plan, records, remember, results } from "./recovery.ts";
 import type { Context } from "@earendil-works/chord/context";
-import { defineDoc, defineDocFamily, type Harness } from "@earendil-works/pi-durable";
+import { defineDoc, defineDocFamily, type Harness, type Tx } from "@earendil-works/pi-durable";
 import { caller, type Json } from "./rpc.ts";
 import { has, publish, seed } from "./topics.ts";
 
@@ -103,6 +104,7 @@ export async function setData(harness: Harness, key: string, value: Json, contex
 		// A key that holds null holds nothing: it is not listed (one written null before this is dropped now).
 		if (value === null && index.keys.includes(key)) index.keys.splice(index.keys.indexOf(key), 1);
 		if (same) return;
+		await remember(tx, key, doc.value as Json, value, by, at);
 		doc.value = value;
 		doc.by = by;
 		doc.at = at;
@@ -118,15 +120,19 @@ export async function setData(harness: Harness, key: string, value: Json, contex
  * Adds records to the end of the list a key holds, starting the list when the key holds nothing. It reads and
  * writes in one commit, so records added at the same time by several writers are all kept. Returns the list's length.
  */
-export async function addData(harness: Harness, key: string, records: readonly Json[], context: Context, guard?: (current: Json) => void): Promise<number> {
+export async function addData(harness: Harness, key: string, records: readonly Json[], context: Context, guard?: (current: Json, tx: Tx) => void | false | Promise<void | false>): Promise<number> {
 	checkKey(key);
 	const by = caller();
 	const at = Date.now();
 	let list: Json[] = [];
+	let skipped = false;
 	await harness.commit(async (tx) => {
 		const doc = await tx.doc(Value, key, null);
 		const index = await tx.doc(Keys);
-		guard?.(doc.value as Json);
+		if (guard && await guard(doc.value as Json, tx) === false) {
+			skipped = true;
+			return;
+		}
 		if (doc.value !== null && !Array.isArray(doc.value))
 			throw new Error(`${key} does not hold a list, so nothing can be added to it; replace it with data_set instead`);
 		// What a transaction reads is a view of the stored value that ends with the commit, so the list is copied out
@@ -138,6 +144,7 @@ export async function addData(harness: Harness, key: string, records: readonly J
 		doc.at = at;
 		if (!index.keys.includes(key)) index.keys.push(key);
 	}, context);
+	if (skipped) return 0;
 	if (records.length > 0) {
 		publish(PREFIX + key, list);
 		told(key, by, at);
@@ -179,7 +186,12 @@ export async function editData(harness: Harness, key: string, changes: readonly 
 		if (doc.value !== null && !Array.isArray(doc.value))
 			throw new Error(`${key} does not hold a list, so its records cannot be edited; replace it with data_set instead`);
 		list = JSON.parse(JSON.stringify(doc.value ?? [])) as Json[];
-		const byId = new Map(changes.map((one) => [one.id, one]));
+		const byId = new Map<string, Edit>();
+		for (const change of changes) {
+			const prior = byId.get(change.id);
+			if (prior?.remove) continue;
+			byId.set(change.id, prior && !change.remove ? { id: change.id, set: { ...prior.set, ...change.set } } : change);
+		}
 		const next: Json[] = [];
 		for (const record of list) {
 			const id = record && typeof record === "object" && !Array.isArray(record) ? (record as Record<string, Json>).id : undefined;
@@ -203,6 +215,7 @@ export async function editData(harness: Harness, key: string, changes: readonly 
 		}
 		list = next;
 		if (count === 0) return;
+		await remember(tx, key, doc.value as Json, list, by, at);
 		doc.value = list;
 		doc.by = by;
 		doc.at = at;
@@ -249,4 +262,94 @@ export async function describeKeys(harness: Harness, context: Context, prefix = 
 			for (const key of empty) if (index.keys.includes(key)) index.keys.splice(index.keys.indexOf(key), 1);
 		}, context);
 	return found;
+}
+
+/** Host only. Read and re-check the selected change in the same commit that applies it. */
+export async function recover(harness: Harness, context: Context, params: Record<string, Json>, spaces: string[], matchRule?: (key: string) => Json): Promise<Json> {
+	const { action, key, uid, field } = params;
+	const personal = (name: string) => eligible(name) && spaces.includes(name.split("/")[0]!);
+	if (action === "enable" || action === "forget") {
+		checkKey(key);
+		if (action === "enable" && !personal(key)) throw Error("Choose a local space you own.");
+	}
+	const by = caller();
+	let result: Json = null;
+	if (by !== "host") throw Error("Use record recovery on the host computer.");
+	const writes: { key: string; value: Json; at: number }[] = [];
+	await harness.commit(async tx => {
+		const at = Date.now();
+		if (action === "enable" && typeof key === "string") {
+			const value = (await tx.doc(Value, key, null)).value;
+			if (!records(value as Json)) throw Error("Choose a list of records with unique string IDs.");
+		}
+		const { rules, entries } = await history(tx, params, at);
+		if (action === "browse") {
+			const keys = [...(await tx.doc(Keys)).keys].filter(personal).sort();
+			result = { rules, keys, items: results(entries.filter(e => personal(e.key)), String(params.query ?? "")) };
+		}
+		if (action === "compare" || action === "merge" || action === "separate") {
+			checkKey(key);
+			const rule = rules.find(r => r.key === key);
+			if (!rule || !personal(key) || !matchRule) throw Error("Turn on history for a personal list first.");
+			const doc = await tx.doc(Value, key, null);
+			if (doc.by?.startsWith("connection:")) throw Error("Choose a personal list.");
+			const pair = await reconcile(tx, rule, rules, entries, JSON.parse(JSON.stringify(doc.value)), matchRule(key), params, at);
+			result = pair.result as Json;
+			if (pair.next) {
+				doc.value = pair.next;
+				doc.by = by;
+				doc.at = at;
+				writes.push({ key, value: pair.next, at });
+			}
+			return;
+		}
+		if (action !== "preview" && action !== "restore") return;
+		const entry = entries.find(e => e.uid === uid);
+		if (!entry || !personal(entry.key)) throw Error("This change is no longer available.");
+		const doc = await tx.doc(Value, entry.key, null);
+		if (doc.by?.startsWith("connection:")) throw Error("Choose a personal list.");
+		const { preview, next } = plan(entry, JSON.parse(JSON.stringify(doc.value)), field);
+		if (action === "preview") {
+			result = preview;
+			return;
+		}
+		if (params.receipt !== preview.receipt || (preview.conflict && params.overwrite !== true))
+			throw Error("The current value conflicts with this restore. Preview it again.");
+		if (entry.merged) await consumeMerge(tx, entries, entry.uid);
+		else await remember(tx, entry.key, doc.value as Json, next, by, at);
+		doc.value = next;
+		doc.by = by;
+		doc.at = at;
+		const index = await tx.doc(Keys);
+		if (!index.keys.includes(entry.key)) index.keys.push(entry.key);
+		writes.push({ key: entry.key, value: next, at });
+	}, context);
+	for (const write of writes) {
+		publish(PREFIX + write.key, write.value);
+		told(write.key, by, write.at);
+	}
+	return result;
+}
+
+/** Insert a single named row only if absent, checking inside the append transaction. */
+export async function insertData(harness: Harness, key: string, record: Json, context: Context): Promise<boolean> {
+	if (!record || typeof record !== "object" || Array.isArray(record) || typeof record.id !== "string" || !record.id) throw Error("A record needs an id");
+	return (await addData(harness, key, [record], context, (current) => {
+		if (Array.isArray(current) && current.some((row) => row && typeof row === "object" && !Array.isArray(row) && row.id === record.id)) return false;
+	})) > 0;
+}
+
+// A delivery and its receipt must survive the very same commit. Receipts stay out of user records.
+const Delivery = defineDocFamily<{ accepted: boolean }, null>({
+	kind: "app.delivery", version: 1, scope: "session", family: true, initial: () => ({ accepted: false }),
+	checkpointWhen: () => true,
+});
+
+export async function deliverData(harness: Harness, key: string, records: readonly Json[], stream: string, seq: Json, context: Context): Promise<boolean> {
+	if (!stream || stream.length > 128 || typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 1 || !records.length) throw Error("Invalid delivery");
+	return (await addData(harness, key, records, context, async (_, tx) => {
+		const receipt = await tx.doc(Delivery, JSON.stringify([stream, seq]), null);
+		if (receipt.accepted) return false;
+		receipt.accepted = true;
+	})) > 0;
 }

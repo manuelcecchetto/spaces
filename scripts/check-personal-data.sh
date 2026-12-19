@@ -13,7 +13,16 @@
 # A word that is a real person's but belongs in the code (a library author in a license) is added to ALLOW, not removed
 # from the patterns. Run it before a release (docs/notes/release.md).
 set -u
-cd "$(dirname "$0")/.."
+# --public <checkout>: use the trusted private rules on the complete candidate, including its scanner.
+public_scan=no
+if [ "${1:-}" = --public ]; then
+  public_scan=yes
+  cd "${2:?expected public tree}" || exit 2
+  [ -f scripts/check-personal-data.sh ] && git ls-files --error-unmatch scripts/check-personal-data.sh >/dev/null || exit 2
+  shift 2
+else
+  cd "$(dirname "$0")/.." || exit 2
+fi
 command -v rg >/dev/null || { echo "check-personal-data: needs ripgrep (rg) on the PATH" >&2; exit 2; }
 
 TARGET=${1:-}
@@ -31,8 +40,12 @@ elif [ -z "$TARGET" ]; then
   # What a download is made of: the original app and the brain it copies, the kernel, the scripts that build and
   # sign it, the phone and watch apps, the release workflow. Not docs/, sweep-notes/ or site/ (not in any download;
   # docs/notes is scrubbed by hand before a public commit, see release.md), not vendored crates or lockfiles.
+  # When invoked from the private checkout against a public tree, inspect its scanner too.
+  # Only exclude the running script itself, which contains the local match patterns.
+  skip=(scripts/check-personal-data.sh)
+  if [[ ${public_scan:-no} != yes ]]; then skip=(':!:scripts/check-personal-data.sh'); fi
   git ls-files -z -- seed brain src scripts ios watch .github Cargo.toml build.rs \
-    ':!:brain/node_modules' ':!:*.lock' ':!:*package-lock.json' ':!:scripts/check-personal-data.sh' |
+    ':!:brain/node_modules' ':!:*.lock' ':!:*package-lock.json' "${skip[@]}" |
     tr '\0' '\n' >"$LIST"
   ROOT=.
 else

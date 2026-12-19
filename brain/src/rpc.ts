@@ -137,22 +137,33 @@ export const line = (message: object): string =>
 /** Calls `each` with every line `input` sends, ended by "\n" alone. Node's readline is not used: it also ends a line at
  * U+2028, which a request's JSON may hold unescaped (pasted text does), and it passes the stream's errors on to an
  * interface nobody listens to, so a client gone while it was answered (EPIPE) would stop the whole process. */
-export function readLines(input: NodeJS.ReadableStream, each: (line: string) => void): void {
+export function readLines(input: NodeJS.ReadableStream, each: (line: string) => void, limit = Infinity): void {
 	const decoder = new StringDecoder("utf8");
 	let rest = "";
+	let overflow = false;
+	// Untrusted transports can bound an unfinished line. Discard its entire tail, never parse it as a new request.
+	function deliver(one: string) {
+		if (overflow || one.length > limit) each("");
+		else if (one.trim() !== "") each(one);
+		overflow = false;
+	}
 	input.on("data", (chunk: Buffer | string) => {
 		rest += typeof chunk === "string" ? chunk : decoder.write(chunk);
 		let end = rest.indexOf("\n");
 		while (end >= 0) {
 			const one = rest.slice(0, end);
 			rest = rest.slice(end + 1);
-			if (one.trim() !== "") each(one);
+			deliver(one);
 			end = rest.indexOf("\n");
+		}
+		if (rest.length > limit) {
+			overflow = true;
+			rest = "";
 		}
 	});
 	input.on("end", () => {
 		rest += decoder.end();
-		if (rest.trim() !== "") each(rest);
+		deliver(rest);
 		rest = "";
 	});
 }

@@ -1,3 +1,4 @@
+// shared/collection/<room>/<anchor>/<name> (local, this window only): filter, sort, group, order, label, details.
 // Shared: spaces other people shared with you as links (Share… in their Spaces), kept here so you can come back to
 // them. A link lands here when it is opened in Spaces: "Open in Spaces" on the link's page in a browser (which then
 // sends every later link here by itself), or a link pasted in the field below. Each one opens as a page of this space
@@ -50,7 +51,7 @@ export default class Shared extends View {
     }
     this.refused = null;
     this.field.set_value("");
-    void keep(url).then((link) => go({ page: "link", id: link.id, title: link.name }));
+    void keep(url).then((link) => go({ space: "shared", page: "link", id: link.id, title: link.name }));
     cx.notify();
   }
 
@@ -85,7 +86,7 @@ export default class Shared extends View {
             leading: thumb({ glyph: "link" }, cx),
             title: link.name,
             meta: [MODES[link.mode ?? ""], new URL(link.url).host, `opened ${ago(link.opened)} ago`.replace("opened now ago", "opened just now")].filter(Boolean).join(" · "),
-            opens: { page: "link", id: link.id, title: link.name },
+            opens: { space: "shared", page: "link", id: link.id, title: link.name },
             actions: [iconButton(`shared-forget-${link.id}`, "x", (_event, cx) => this.forget(link, cx), cx).tooltip("Forget this link")],
           },
           cx,
@@ -96,8 +97,11 @@ export default class Shared extends View {
     if (this.refused !== null) list.child(div().px(8).text_size(type.small).text_color(colors.bad).child(this.refused));
     return page(name, null, cx)
       .when(!away(), (el) => el.child(button({
-        id: "my-lists", label: "Private lists", onClick: () => go({ page: "lists", title: "Private lists" }),
+        id: "my-lists", label: "Private lists", onClick: () => go({ space: "shared", page: "lists", title: "Private lists" }),
       }, cx)))
-      .child(list).child(button({id:'connections',label:'Manage connections',onClick:()=>go({page:'connections',title:'Connections'})},cx));
+      .when(!away(), (el) => el.child(button({
+        id: "external-access", label: "Agent access", onClick: () => go({ space: "shared", page: "access", title: "Agent access" }),
+      }, cx)))
+      .child(list).child(button({id:'connections',label:'Manage connections',onClick:()=>go({space:'shared',page:'connections',title:'Connections'})},cx));
   }
 }

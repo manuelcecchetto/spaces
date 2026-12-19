@@ -31,15 +31,23 @@ pub fn run(directory: PathBuf, entries: Vec<String>, components: FrozenComponent
     // Headless is a Mac app without a Dock icon; on Windows it is one that opens no window at all, and the check needs
     // one (it is never shown, `show: false` below).
     let picture = entries == ["--picture"];
+    let visible = entries == ["--phone-window"];
+    let preview = crate::phone_preview::requested(&entries).then(|| {
+        crate::phone_preview::modules(&directory, visible).unwrap_or_else(|e| fail(&format!("phone setup: {e:#}")))
+    });
+    let mounted = picture || preview.is_some();
     // The preview may use the built-in icons, never a path from the person's uploads.
-    let app = if picture { crate::app().with_assets(gpui_kit::assets::AllAssets) } else { crate::app().with_assets(AppAssets::new(directory.clone())) };
-    app.with_windowing(if cfg!(windows) { WindowingRequest::Windowed(GraphicalEnvironment::detect()) } else { WindowingRequest::Headless })
+    let app = if mounted { crate::app().with_assets(gpui_kit::assets::AllAssets) } else { crate::app().with_assets(AppAssets::new(directory.clone())) };
+    app.with_windowing(if cfg!(windows) || visible { WindowingRequest::Windowed(GraphicalEnvironment::detect()) } else { WindowingRequest::Headless })
         .run(move |cx| {
             gpui_shell::init_with_components(cx, &components);
             crate::theme::apply(cx);
             // What a view stores while it is checked goes to a scratch file, never the person's.
             gpui_shell::set_storage_path(directory.join(".check-store.json"));
-            if let Ok(read) = PluginManifest::read(&directory) {
+            if preview.is_some() {
+                cx.block_clipboard_and_links();
+                gpui_shell::set_capabilities(gpui_shell::Capabilities::new().storage(true));
+            } else if let Ok(read) = PluginManifest::read(&directory) {
                 gpui_shell::set_capabilities(read.capabilities(&directory, &directory.join(".check-data")));
             }
             let window_opener = components.window_opener();
@@ -47,6 +55,11 @@ pub fn run(directory: PathBuf, entries: Vec<String>, components: FrozenComponent
                 Ok(runtime) => runtime,
                 Err(error) => fail(&format!("the script runtime did not start: {error:#}")),
             };
+            if let Some(state) = preview {
+                crate::phone_preview::open(state, runtime, directory, visible, cx)
+                    .unwrap_or_else(|e| fail(&format!("opening Phone Preview: {e:#}")));
+                return;
+            }
             // The same disconnected runtime can picture the empty state of a *local* view. Unlike a look it
             // never has a brain, and storage is the disposable directory's, not the running app's.
             let bounds = if picture { size(px(840.), px(420.)) } else { size(px(320.), px(240.)) };

@@ -11,7 +11,7 @@ import { h_flex, v_flex, Popover, Scrollbar, v_virtual_list } from "gpui-base";
 import { Spinner } from "gpui-component";
 import { RAIL } from "./layout.js";
 import { sourceIcon } from "./source-reader.js";
-import Settings, { SECTIONS, spaceSection } from "./settings.js";
+import Settings, { SECTIONS, inSettings, spaceSection } from "./settings.js";
 import { app, kept, updates } from "./lib/brain.js";
 import { away, emit } from "./lib/bus.js";
 import { chatPage } from "./lib/rows.js";
@@ -119,11 +119,14 @@ export const Sidebar = (Base) =>
                     },
                     cx,
                   ),
-            ),
+            )
+            .when(!configuring && !WINDOWS && !away() && phone() === null, el => el.child(
+              navRow({ id:"find-images", glyph:"search", label:"Search images", rail,
+                onClick: (_event, cx) => this.findImages(cx) }, cx))),
         )
         .child(
           this.navigation("sidebar-lists", configuring ? this.sections(cx) : [
-            ...(this.spaces.length > 0 || pins.length ? [
+            ...(this.navSpaces.length > 0 || pins.length ? [
               item("label-spaces", () => this.slot("label-spaces", navLabel("Spaces", cx, rail), cx), LABEL),
               ...this.spaceRows(narrowing, cx),
               ...pins,
@@ -137,6 +140,10 @@ export const Sidebar = (Base) =>
               .flex_none()
               .px(GUTTER)
               .pb(GUTTER)
+              .when(phone() === null && !!window.trace_elements, (el) => el.child(navRow({
+                id: "pick-element", glyph: "square-dashed-mouse-pointer", label: "Point to change", rail,
+                trailing: shortcut("⇧⌘E", cx), onClick: (_, cx) => this.picker.start(cx),
+              }, cx)))
               .child(this.connectionRow(cx))
               .child(
                 navRow(
@@ -169,7 +176,8 @@ export const Sidebar = (Base) =>
     spaceRows(narrowing, cx, keep = () => true, from = null) {
       const rail = this.rail;
       const colors = tone(cx);
-      const ids = new Set(this.spaces.map((entry) => entry.id));
+      const visible = this.navSpaces;
+      const ids = new Set(visible.map((entry) => entry.id));
       const parent = (/** @type {string} */ id) => {
         const within = this.placed[id]?.within ?? null;
         return within !== null && ids.has(within) ? within : null;
@@ -178,7 +186,7 @@ export const Sidebar = (Base) =>
       // the sidebar's time with ninety spaces (16 ms of each window render; docs/notes/window.md, 2026-12-11).
       /** @type {Map<string | null, Space[]>} */
       const children = new Map();
-      for (const entry of this.spaces) {
+      for (const entry of visible) {
         const up = parent(entry.id);
         const kids = children.get(up);
         if (kids) kids.push(entry);
@@ -387,7 +395,7 @@ export const Sidebar = (Base) =>
       const nested = this.nestedPins();
       const walk = (/** @type {string} */ id, /** @type {number} */ depth) => {
         if (depth > 8) return;
-        for (const entry of this.spaces.filter((entry) => this.placed[entry.id]?.within === id)) {
+        for (const entry of this.navSpaces.filter((entry) => this.placed[entry.id]?.within === id)) {
           rows.push({ entry, depth });
           walk(entry.id, depth + 1);
         }
@@ -500,10 +508,11 @@ export const Sidebar = (Base) =>
      */
     sections(cx) {
       const rail = this.rail;
-      const spaces = this.spaces.filter((entry) => this.spaceSettings.includes(entry.id));
+      const spaces = this.navSpaces.filter((entry) => this.spaceSettings.includes(entry.id));
       const rows = [
         { key: "label", label: "Settings" },
         ...SECTIONS.map((one) => ({ key: one.id, glyph: one.icon, label: one.name, section: one.id })),
+        ...this.spaces.filter((entry) => inSettings(entry.id)).map((entry) => ({ key: `space-${entry.id}`, glyph: entry.glyph, label: entry.name, section: spaceSection(entry.id) })),
         ...(spaces.length === 0 ? [] : [{ key: "label-spaces", label: "Your spaces" }]),
         ...spaces.map((entry) => ({ key: `space-${entry.id}`, glyph: entry.glyph, label: entry.name, section: spaceSection(entry.id) })),
       ];

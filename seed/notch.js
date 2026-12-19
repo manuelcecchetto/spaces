@@ -608,7 +608,11 @@ export default class Notch extends View {
     }
     // The window is told: a `show` from the conversation of an open notch takes the person along (`follows` in main.js).
     if (!this.tray) showing = open;
-    if (!this.tray && Boolean(this.wasOpen) !== open) cx.timer.after(0, () => emit("notch-shown", open));
+    // The phone panel owns the bottom edge from the first drag frame through dismissal.
+    // "open" alone misses the field while a finger is lifting the panel.
+    const visible = phone() === null ? open : this.panelVisible(open);
+    if (!this.tray && Boolean(this.wasVisible) !== visible) cx.timer.after(0, () => emit("notch-shown", visible));
+    this.wasVisible = visible;
     this.wasOpen = open;
     // What the next copy opens as (`update`): kept only when it changes.
     // Not before it took up what the copy before kept, which it would otherwise overwrite with a closed notch.
@@ -780,7 +784,7 @@ export default class Notch extends View {
     const typing = edges.keyboard > 0;
     const { home, round: end } = sheetFoot();
     // Open, while a finger holds it, and while it slides away after one let it go.
-    const shown = open || this.held !== undefined || this.leaving;
+    const shown = this.panelVisible(open);
     const round = shown ? 24 : 16;
     // Over the keyboard the sheet is short: what the agent said takes less of it.
     this.tight = typing;
@@ -935,6 +939,11 @@ export default class Notch extends View {
     const stays = pan.flung !== 0 ? pan.flung < 0 : shown ? held < DISMISS : held < (this.tall * 2) / 3;
     if (stays) this.reveal(cx);
     else this.leave(cx);
+  }
+
+  /** @param {boolean} open */
+  panelVisible(open) {
+    return open || this.held !== undefined || Boolean(this.leaving);
   }
 
   /** On a phone, how tall the open notch is when it fills the sheet: from just under the status bar to the bottom. */

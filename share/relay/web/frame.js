@@ -55,7 +55,7 @@ function look(dark) {
   const colors = dark
     ? { pane: "#1b1b1e", panel: "#232326", raised: "#ffffff14", hover: "#ffffff0d", wash: "#ffffff0f", sunken: "#00000038", menu: "#29292d", line: "#ffffff12", lineStrong: "#ffffff21", fg: "#ededf0", muted: "#a3a3ad", faint: "#6f6f7a", accent: "#5b8def", accentSoft: "#5b8def33", onAccent: "#ffffff", ok: "#5fd38d", okSoft: "#5fd38d1f", bad: "#ff6b6b" }
     : { pane: "#ffffff", panel: "#ffffff", raised: "#0000000d", hover: "#0000000a", wash: "#0000000a", sunken: "#00000008", menu: "#ffffff", line: "#00000012", lineStrong: "#0000001f", fg: "#1c1c1f", muted: "#62626a", faint: "#8e8e97", accent: "#2f6fe4", accentSoft: "#2f6fe42b", onAccent: "#ffffff", ok: "#1f9d55", okSoft: "#1f9d5517", bad: "#d93b3b" };
-  return { dark, page: colors.pane, colors, series: [], font: '"Inter", -apple-system, system-ui, sans-serif', mono: "ui-monospace, Menlo, monospace", radius: { small: 6, control: 8, box: 12, card: 16, field: 20, bubble: 20 } };
+  return { dark, page: colors.pane, colors, series: dark ? ["#5b8def", "#74dcae", "#9d7bf5", "#f2c46d", "#e57bb8", "#56c9d6"] : ["#2f6fe4", "#1f9d55", "#d9822b", "#8f55d9", "#d9487a", "#1f9aa8"], font: '"Inter", -apple-system, system-ui, sans-serif', mono: "ui-monospace, Menlo, monospace", radius: { small: 6, control: 8, box: 12, card: 16, field: 20, bubble: 20 } };
 }
 
 const TYPES = { js: "text/javascript", css: "text/css", html: "text/html", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", svg: "image/svg+xml", woff2: "font/woff2", woff: "font/woff", ttf: "font/ttf", json: "application/json", wasm: "application/wasm" };

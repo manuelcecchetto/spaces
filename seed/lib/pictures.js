@@ -11,7 +11,7 @@ import { frame, radius, space } from "../theme.js";
 /** @typedef {ReturnType<typeof import("../theme.js").tone>} Colors */
 
 /** A picture in markdown: `![what it shows](reference)`. */
-const PICTURE = /!\[[^\]]*\]\(\s*(<[^>]+>|[^)\s]+)(?:\s+"[^"]*")?\s*\)/g;
+const PICTURE = /!\[[^\]]*\]\(\s*(<[^>]+>|(?:\/|~\/|file:\/\/|[A-Za-z]:[\\/])[^)\n]+?|[^)\s]+)(?:\s+"[^"]*")?\s*\)/g;
 
 /**
  * The agent's words, in markdown, with the pictures on this Mac they reference drawn where they stand: a line of

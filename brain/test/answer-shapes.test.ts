@@ -17,11 +17,11 @@ const asked = entry(1, "app.said", { role: "user", content: "hi", timestamp: 100
 const answer = (text: string) => entry(2, "pi.assistant", { role: "assistant", content: [{ type: "text", text }], stopReason: "stop", timestamp: 2000, provider: "p", model: "m" });
 
 test("a picture written inside a fenced code block is code, not a picture of the answer", () => {
-	const shown = join(home, "shown.png");
+	const shown = join(home, "picture with spaces.png");
 	const coded = join(home, "coded.png");
 	writeFileSync(shown, PNG);
 	writeFileSync(coded, PNG);
-	const text = `Here it is:\n\n![shot](${shown})\n\nTo show one, write:\n\n\`\`\`md\n![x](${coded})\n\`\`\`\n`;
+	const text = `Here it is:\n\n![shot](${shown} "title")\n![plain](${shown})\n\nTo show one, write:\n\n\`\`\`md\n![x](${coded})\n\`\`\`\n`;
 	const view = reduce({ entries: [asked, answer(text)] as never, docs: {} });
 	const images = view.turns[0]?.answer?.images ?? {};
 	assert.deepEqual(Object.keys(images), [shown]);

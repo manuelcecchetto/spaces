@@ -10,6 +10,7 @@
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import Composer, { takePicked } from "./composer.js";
+import { designer } from "./collection.js";
 import Connect from "./connect.js";
 import { chats, follow } from "./lib/brain.js";
 import { emit, on } from "./lib/bus.js";
@@ -19,7 +20,7 @@ import { ring } from "./ring.js";
 import { radius, space, tone, type } from "./theme.js";
 import { phone } from "host";
 import { COLUMN } from "./layout.js";
-import { dockFoot, fieldInset, group, icon, pill, pressed, sheetFoot } from "./ui.js";
+import { composerInset, dockFoot, fieldInset, group, icon, pill, pressed, sheetFoot } from "./ui.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 
@@ -75,6 +76,7 @@ export default class Home extends View {
     this.model = undefined;
     // Views are made here, never while drawing: the welcome's is ready for when it is shown.
     this.connect = cx.new(Connect, { welcome: true });
+    this.design = designer(cx);
     this.picked = null;
     on(cx, "home-model", (model) => (this.picked = model));
     follow(cx, "settings", (settings) => (this.model = settings?.model ?? null));
@@ -87,8 +89,8 @@ export default class Home extends View {
   get words() {
     if (!this.offline) return "Ask anything, or describe a tool and it becomes part of this app.";
     return phone() === null
-      ? "Apple Intelligence answers offline. To build spaces, connect another model in Settings."
-      : "Apple Intelligence answers on your Mac. To build spaces, connect another model in Settings.";
+      ? "Ask Apple Intelligence a question, or build a list offline."
+      : "Apple Intelligence answers on your Mac.";
   }
 
   /** Starts the conversation that builds an idea, and shows it. @param {string} prompt @param {Context} cx */
@@ -179,6 +181,7 @@ export default class Home extends View {
               .child(this.words),
           )
           .child(div().w_full().map(enter("home-prompt", cx)).child(this.composer))
+          .when(this.offline, el => el.child(div().w_full().pt(space.md).child(this.design(cx))))
           .when(!this.offline, (el) => el.child(
             v_flex()
               .w_full()
@@ -295,7 +298,7 @@ export default class Home extends View {
           ),
       )
       // Above the home bar, as ChatGPT's and Gemini's field.
-      .child(div().flex_none().w_full().px(fieldInset()).pb(Math.max(fieldInset(), dockFoot().lift)).mb(-sheetFoot().home).map(enter("home-prompt", cx)).child(this.composer));
+      .child(div().flex_none().w_full().px(composerInset()).pb(Math.max(fieldInset(), dockFoot().lift)).mb(-sheetFoot().home).map(enter("home-prompt", cx)).child(this.composer));
   }
 
   /** A labelled line of pills. @param {string} label @param {import("gpui-kit").Element[]} pills @param {Context} cx */

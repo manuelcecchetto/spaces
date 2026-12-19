@@ -82,12 +82,19 @@ export function editSpace(r: Room, m: Member, c: Command, now: number, capMinute
 		log("space permission", `${s.id} · ${target.id} · ${right} · ${credits} remaining${draft ? ` · ${draft.id} @ ${draft.base} until ${until}` : ""}`);
 		return;
 	}
-	if (c.op === "propose") {
+	if (c.op === "propose" || c.op === "recompose") {
 		if (c.base !== s.version) throw Error("Space changed. Read the current version and reconcile the edits.");
 		const until = permitted(s, by, "propose", now);
-		const next = c.program === undefined ? s.program : program(c.program);
+		// A selection is a new proposal, never a mutation of the reviewed draft.
+		// Modules can depend on one another. Only select a whole known program.
+		const source = c.op === "recompose" ? s.drafts.find(d => d.id === c.draft) : undefined;
+		if (c.op === "recompose" && (!source || source.base !== s.version || (source.until ?? 0) <= now ||
+			typeof c.takeProgram !== "boolean" || c.program !== undefined))
+			throw Error("Choose a current draft and one complete view");
+		const next = source ? (c.takeProgram ? source.program : s.program)
+			: c.program === undefined ? s.program : program(c.program);
 		if (next?.owner !== s.program?.owner) throw Error("Cannot change source owner");
-		const draft = { until, program: next, id: identity(), by, at, base: s.version, document: document(c.document) };
+		const draft = { ...(source ? { derivedFrom: source.id } : {}), until, program: next, id: identity(), by, at, base: s.version, document: document(c.document) };
 		if (s.drafts.length >= 24) throw Error("Discard old drafts first");
 		s.drafts.push(draft);
 		log("proposed", draft.id);
@@ -106,7 +113,7 @@ export function editSpace(r: Room, m: Member, c: Command, now: number, capMinute
 		if (!author || (d.until !== undefined && d.until <= now) || !s.grants.some((g) => g.member === author.id && g.right === "propose" && g.until > now))
 			throw Error("Proposal authorization ended");
 		if (!s.approvals?.some(a => a.member === by && a.draft === d.id && a.until > now)) {
-			if (s.exact) throw Error("No publish permission for this draft");
+			if (s.exact || d.derivedFrom) throw Error("No publish permission for this draft");
 			permitted(s, by, "publish", now);
 		}
 		delete s.approvals; // No other draft can target the new version.

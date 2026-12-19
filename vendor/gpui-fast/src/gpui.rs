@@ -125,6 +125,8 @@ pub use color::*;
 pub use element::*;
 pub use elements::*;
 pub use executor::*;
+#[cfg(feature = "test-support")]
+pub use fast::composition::WindowImageLayer;
 pub use fast::composition::{
     ComposedScene, ComposedSceneLayer, CompositionSurfaceId, CompositionSurfaceKind,
     PlatformCompositionSurface, PlatformCompositionSurfaceContent, PlatformSurfaceAttachment,

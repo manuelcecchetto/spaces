@@ -1,5 +1,7 @@
 ## Settings
 
+Settings › Explore browses public templates. Settings › Shared keeps received links and Manage connections. Shares manages outgoing links. Explore and Shared keep their space IDs for old links but are not sidebar spaces or phone tabs.
+
 The last row of the sidebar opens Settings (⌘,). While it is open the sidebar lists its sections and the sheet shows the one chosen. It is the app's like everything else: change it, and add to it.
 
 - What is there, in this order: General (light, dark or the system's appearance, the zoom, notifications on or off with the agent's own and whether macOS allows them, Spaces' version and its own updates with Check now and Restart to update, whether crash reports are sent (off until the person says yes; asked once, when the first one waits), the introduction), Models (the model, how long it thinks, and the accounts it signs in to, more Claude Code accounts among them), Agent (web search and the Exa key, using the person's other apps through Cua Driver, scripts (`codemode`), tools from MCP servers in config.json, the person's own instructions and skills; all kept in config.json, which applies as soon as it is saved), Spaces (each space that keeps itself up to date in one row: update now, whether it may notify, paused or not; then the keys spaces sign in with), Devices, Data & history (where the data is, undo, start over, and what the app adds to the brain). Speak of the app as Spaces: never name pi or its files to the person. A space does not repeat them.

@@ -242,3 +242,10 @@ chat 19.60 ms). The benchmark correctly returned 1. This is not a guarantee of 6
 `node scripts/connections-acceptance.mjs --relationships` runs six independent source homes with no example workflow or editable additions. The headless examples now compare both sides of delivery: the second partner’s summary before and after the edit, the removed reader’s notice history after restart, a wrong signing key before the right one and a rejected dependency before a pinned local lookup. Keep these decisions in the example, not in the host. A passing result says nothing about a physical phone, signer identity or a provider’s bill.
 
 2026-12-12 · For a portable interaction, compare the issuer’s revision, member’s data and remaining credits, not just pixels. Test a read-only tap, then a granted tap and an independent desktop change. Restart the simulator app, stop its personal brain, revoke at the issuer and confirm the screen clears on reconnect. Run `connections-acceptance.mjs --inspect` and `--placed` with the entire Shared example and editable additions absent. A preconfigured reference does not prove first-use onboarding.
+
+2026-12-14 · Run check-views and scratch startup **sequentially** when they share a seed.
+The checker temporarily rewrites gpui-shell.json. A simultaneous scratch restart picked up
+settings/app.js as the entry point instead of main.js and kept showing General without chrome.
+Check the entry in both live and seed before diagnosing input or layout.
+
+2026-12-19 · kernel-native.test.ts checks the host topic stays silent for chat alerts in SPACES_DEV_MODEL homes while the inspectable topic advances.

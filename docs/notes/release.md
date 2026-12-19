@@ -54,9 +54,7 @@ something; put only a rule that holds every time in `AGENTS.md`.
   deployment; do not enable a public catalogue by default.
   Internal TestFlight 202612121500 includes the Watch, widgets and notification extension; wait for confirmation
   of locked-phone delivery before external submission. Xcode's Release build of the unsigned Watch app can
-  retain source and object paths even with a separate dSYM. Before passing WATCH_APP to scripts/ipa.sh, run
-  xcrun strip -S on copies of the unsigned Watch and widget executables, check UUIDs against the originals and
-  check the extracted signed IPA for local paths. Never strip a signed application. Validation can create an
+  retain source and object paths even with a separate dSYM. Pass the unsigned product directly to WATCH_APP (see below). Validation can create an
   AWAITING_UPLOAD record: check its state, not just its existence, before uploading the exact validated file.
 - 0.1.39 (2026-12-11, desktop public, iPhone and Watch to internal TestFlight, then submitted for external testers
   once the owner saw a locked-phone push show its words; the test push was `notifications.post` with his device id): Settings › Shares, links round 2 (share.json pick and local, Open in Spaces, the
@@ -233,3 +231,19 @@ the final application after any Watch re-sign. Development packages must also st
 2026-12-12 · After approval, the 0.2.0 site rebuild matched the preview byte for byte. Verified the three
 production redirects, the signed Mac updater file, the download and changelog pages, and the draft robots
 rules on usespaces.app. An APNs acceptance receipt alone is not confirmation from the locked screen.
+
+2026-12-13 · Watch distribution. `scripts/ipa.sh` now strips only the staged copies before signing, checks
+their UUIDs and verifies nested signatures and private paths in the extracted IPA before promoting it.
+Keep the original Release-watchos products and sibling dSYMs together outside Payload. To reproduce locally
+without distribution keys, use a fresh derived data directory and run from the repository root:
+
+```sh
+xcodebuild -project watch/SpacesWatch.xcodeproj -scheme SpacesWatch -configuration Release \
+  -destination 'generic/platform=watchOS' -derivedDataPath "$PWD/target/watch-dd" CODE_SIGNING_ALLOWED=NO build
+sh scripts/test-watch-ipa.sh target/watch-dd/Build/Products/Release-watchos/SpacesWatch.app target/watch-audit
+```
+
+The test uses an ad-hoc signed minimal phone host. The unstripped archive was rejected for both executables;
+the staged archive had zero checkout paths and all four architecture UUIDs matched their dSYMs.
+
+2026-12-19 · Run scripts/check-personal-data.sh --public <candidate-checkout> from private main. A synthetic email in the candidate scanner must fail.

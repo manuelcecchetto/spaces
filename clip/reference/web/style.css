@@ -1,0 +1,7 @@
+body {background:var(--page,white); color:var(--fg,#262622); font:17px/1.5 var(--font,system-ui); margin:0}
+main {max-width:680px; margin:auto; overflow-wrap:anywhere}
+article {padding:24px 0; border-bottom:1px solid var(--line,#ddd)}
+img {max-width:100%; display:block}
+p,blockquote {white-space:pre-wrap; margin:0 0 16px}
+blockquote {font:1.35em/1.45 Georgia,serif}
+footer {margin-top:16px; font-size:14px; white-space:pre-line; color:var(--muted,#61635f)}

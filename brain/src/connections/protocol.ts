@@ -82,7 +82,7 @@ export function context(room: Room, t: Task) {
 }
 export type Section = { kind: string; title: string; text: string };
 type Document = { layout: string; title: string; sections: Section[] };
-type Draft = { until?: number; program?: Program; id: string; by: string; at: number; base: number; document: Document };
+type Draft = { derivedFrom?: string; until?: number; program?: Program; id: string; by: string; at: number; base: number; document: Document };
 type Grant = { id?: string; member: string; right: string; until: number; remaining: number };
 export type SharedSpace = {
 	exact?: boolean;
@@ -96,7 +96,7 @@ export type SharedSpace = {
 	drafts: Draft[];
 	history: (Draft & { publisher: string })[];
 };
-export const spaceOps = ["mutate", "newSpace", "publicationRule", "spaceGrant", "propose", "publish", "discard"];
+export const spaceOps = ["mutate", "newSpace", "publicationRule", "spaceGrant", "propose", "recompose", "publish", "discard"];
 export function tag(v: unknown) {
 	if (typeof v !== "string" || !/^[a-z][a-z0-9._-]{0,59}$/i.test(v) || Object.hasOwn(Object.prototype, v))
 		throw Error("Use identifiers only");

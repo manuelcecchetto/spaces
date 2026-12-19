@@ -429,3 +429,41 @@ test("headless commands bind time-dependent handlers and concurrent presses spen
 	assert.equal(saved.data?.revision, 1);
 	assert.equal(saved.grants[0].remaining, 2);
 });
+
+test("list batches are one bound write, preserving unrelated fields", async t => {
+	const { member, origin, me, target, add } = await fixture(t);
+	const page = await add(`import { View, div } from "gpui-kit";
+		export const sharedList = {key:"counter/n", title:"name", flag:"closed", label:"Closed"};
+		export default class extends View { render(){return div()} }`, [
+		{id:"a", name:"Draft", count:3}, {id:"b", name:"Print"}, {id:"c", name:"File", assignee:"other"},
+	]);
+	const args = { ...target, space: page.id, dark: false };
+	const view = (params = {}, audience = "host") => member.view({ ...args, ...params }, audience);
+	const read = await view();
+	assert.equal(read?.writable, false);
+	await assert.rejects(view({action:read!.list!.actions.set, ids:["a"]}), /permission/);
+	const grant = (credits:number) => origin("spaceGrant", {space:page.id,member:me,right:"write",days:1,credits});
+	await grant(2);
+	const { set } = (await view())!.list!.actions;
+	for (const ids of [[], ["a","a"], ["a","missing"], ["missing"]]) await assert.rejects(view({action:set,ids}));
+	await assert.rejects(view({action:set,ids:["a"]},"phone"));
+	await assert.rejects(view({action:set,ids:["a"],member:"other"}));
+	await view({action:set,ids:["a","b"]});
+	await assert.rejects(view({action:set,ids:["a"]}));
+	const current = (await origin("read")).room.spaces!.at(-1)!;
+	assert.equal(current.grants[0].remaining,1);
+	assert.deepEqual(current.data!.values["counter/n"], [
+		{id:"a", name:"Draft", count:3, closed:true}, {id:"b", name:"Print",closed:true}, {id:"c", name:"File", assignee:"other"},
+	]);
+	assert.equal("assignee" in (await view({revision:1}))!.list!.items[2],false);
+	const action = (await view({revision:1}))!.list!.actions.clear;
+	await grant(0);
+	await assert.rejects(view({revision:1,action,ids:["a"]}),/permission/);
+	await grant(2);
+	for (const [revision,verb] of [[1,"clear"],[2,"set"]] as const) {
+		const fresh = (await view({revision}))!.list!;
+		await view({revision,action:fresh.actions[verb],ids:["a","b"]});
+		const rows = (await origin("read")).room.spaces!.at(-1)!.data!.values["counter/n"] as any[];
+		assert.ok(rows.slice(0,2).every(row => row.closed === (verb === "set") && !("assignee" in row)));
+	}
+});

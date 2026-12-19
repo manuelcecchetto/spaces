@@ -5,6 +5,7 @@
 //
 // The names are the Lucide set the kernel carries (`gpui-kit-assets`, `icons/<name>.svg`), copied into `icons.txt`
 // beside this file; `brain/test/icons.test.ts` fails when the crate's set and the copy differ.
+import { parse } from "acorn";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -52,6 +53,15 @@ export function iconProblems(directory: string, changed: readonly string[], fres
 		const file = join(directory, path);
 		if (!existsSync(file)) continue;
 		const text = readFileSync(file, "utf8");
+		// The runtime can report a downstream call site instead of a duplicate binding.
+		if (/\bimport\b/.test(text)) {
+			try {
+				parse(text, { ecmaVersion: "latest", sourceType: "module" });
+			} catch (error) {
+				if (error instanceof SyntaxError && /has already been declared/.test(error.message))
+					problems.push(`${path}: ${error.message}. Give the imported binding a different local name.`);
+			}
+		}
 		text.split("\n").forEach((line, at) => {
 			// A comment's example is not drawn.
 			if (/^\s*(\/\/|\*|\/\*)/.test(line)) return;
@@ -66,7 +76,7 @@ export function iconProblems(directory: string, changed: readonly string[], fres
 			}
 		});
 		// A drawing of the space's own (`export const icon = "./icon.svg"`) must be there, or the row has no icon.
-		const own = /^\s*export\s+const\s+icon\s*=\s*["'`]([^"'`]+\.svg)(?:#original)?["'`]/m.exec(text)?.[1];
+		const own = /(?:^|;)\s*export\s+const\s+icon\s*=\s*["'`]([^"'`]+\.svg)(?:#original)?["'`]/m.exec(text)?.[1];
 		const folder = /^spaces\/([a-z0-9][a-z0-9-]*)\/main\.js$/.exec(path)?.[1];
 		if (own !== undefined && folder !== undefined) {
 			const where = own.startsWith("./") ? join(directory, "spaces", folder, own.slice(2)) : join(directory, own);
@@ -75,7 +85,7 @@ export function iconProblems(directory: string, changed: readonly string[], fres
 		// A space made before this check is not refused for what it always lacked: only a new main.js, whose lines are all added.
 		const made = fresh === undefined || fresh.get(path)?.has(1) === true && fresh.get(path)?.size === text.replace(/\n$/, "").split("\n").length;
 		if (made && /^spaces\/[a-z0-9][a-z0-9-]*\/main\.js$/.test(path)) {
-			const missing = ["name", "icon"].filter((what) => !new RegExp(String.raw`^export\s+const\s+${what}\s*=`, "m").test(text));
+			const missing = ["name", "icon"].filter((what) => !new RegExp(String.raw`(?:^|;)\s*export\s+const\s+${what}\s*=`, "m").test(text));
 			if (missing.length > 0)
 				problems.push(
 					`${path}: export ${missing.map((what) => `\`${what}\``).join(" and ")} (\`export const name = "Groceries"; export const icon = "shopping-cart";\`): the sidebar lists a space by them, and without them by its folder's name and a blank grid.`,

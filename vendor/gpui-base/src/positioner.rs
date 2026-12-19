@@ -62,7 +62,7 @@ pub struct ResolvedPosition {
 /// children.
 pub struct Positioner {
     strategy: Strategy,
-    corner_position: Option<Rc<Cell<Point<Pixels>>>>,
+    corner_position: Option<(Rc<Cell<Point<Pixels>>>, Rc<Cell<Bounds<Pixels>>>)>,
     on_position: Option<Box<dyn Fn(ResolvedPosition)>>,
     margin: Pixels,
     occlude: bool,
@@ -152,8 +152,8 @@ impl Positioner {
     }
 
     // Read after trigger prepaint so an open popup follows a moving trigger.
-    pub(crate) fn tracked_corner_position(mut self, position: Rc<Cell<Point<Pixels>>>) -> Self {
-        self.corner_position = Some(position);
+    pub(crate) fn tracked_corner_position(mut self, position: Rc<Cell<Point<Pixels>>>, trigger: Rc<Cell<Bounds<Pixels>>>) -> Self {
+        self.corner_position = Some((position, trigger));
         self
     }
 
@@ -332,7 +332,7 @@ impl ParentElement for Positioner {
 
 impl Element for Positioner {
     type RequestLayoutState = PositionerState;
-    type PrepaintState = ();
+    type PrepaintState = bool;
 
     fn id(&self) -> Option<gpui::ElementId> {
         None
@@ -375,9 +375,9 @@ impl Element for Positioner {
         request_layout: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
-    ) {
+    ) -> bool {
         if request_layout.child_layout_ids.is_empty() {
-            return;
+            return false;
         }
 
         let mut child_min = point(Pixels::MAX, Pixels::MAX);
@@ -394,9 +394,14 @@ impl Element for Positioner {
             window.client_inset().unwrap_or(px(0.)),
         );
         let mut strategy = self.strategy;
-        if let (Strategy::Corner { position, .. }, Some(tracked)) =
+        if let (Strategy::Corner { position, .. }, Some((tracked, trigger))) =
             (&mut strategy, &self.corner_position)
         {
+            // Clamping an offscreen anchor pins the same menu to every tile of a long view.
+            let anchor = trigger.get();
+            if anchor.bottom() < px(0.) || anchor.top() >= window.viewport_size().height {
+                return false;
+            }
             *position = tracked.get();
         }
         let position = resolve(
@@ -422,6 +427,7 @@ impl Element for Positioner {
                 child.prepaint(window, cx);
             }
         });
+        true
     }
 
     fn paint(
@@ -430,10 +436,11 @@ impl Element for Positioner {
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         _: &mut Self::RequestLayoutState,
-        _: &mut Self::PrepaintState,
+        visible: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
+        if !*visible { return; }
         for child in &mut self.children {
             child.paint(window, cx);
         }

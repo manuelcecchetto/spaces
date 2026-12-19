@@ -20,6 +20,12 @@ export default function (brain) {
       unchanged.delete(chat);
       return undefined;
     }
+    // A second chat in this space may be answering a question, not running the task.
+    const owner = await brain.call("data.about", { key: `${space}/task` });
+    if (owner?.by !== `agent:${chat}`) {
+      unchanged.delete(chat);
+      return undefined;
+    }
     const state = JSON.stringify(task);
     const before = unchanged.get(chat);
     const count = before !== undefined && before.state === state ? before.count + 1 : 1;

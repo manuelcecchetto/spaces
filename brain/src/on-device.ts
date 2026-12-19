@@ -9,8 +9,9 @@ import { line, readLines } from "./rpc.ts";
 
 export const LOCAL = "apple-local";
 export const LOCAL_MODEL = `${LOCAL}/foundation`;
+export const foundationHelper = () => join(process.env.SPACES_BIN ?? join(import.meta.dirname, "../../target/bin"), "spaces-foundation");
 const LIMIT = 1024;
-const instructions = "Answer briefly in the language of the question. You can only answer in text. You cannot see files, browse, take actions or build spaces. For those tasks, suggest choosing another model in Settings › Models. Never claim to have performed an action.";
+const instructions = "Answer briefly in the language of the question. You can only answer in text. You cannot see files, browse, take actions or build spaces. For lists suggest Build a list on Home or Change layout inside a list. For other tasks suggest another model in Settings › Models. Never claim to have performed an action.";
 
 /** A local choice is explicit both ways. Never start on it by default, or quietly send local work to a cloud fallback. */
 export const localChoice = (name?: string) => name === LOCAL || name === LOCAL_MODEL;
@@ -85,7 +86,7 @@ function generate(helper: string, input: ReturnType<typeof request>, signal: Abo
 export async function onDevice(helper?: string): Promise<Provider | undefined> {
 	if (helper === undefined) {
 		if (process.platform !== "darwin" || process.arch !== "arm64" || parseInt(release()) < 25) return;
-		helper = join(process.env.SPACES_BIN ?? join(import.meta.dirname, "../../target/bin"), "spaces-foundation");
+		helper = foundationHelper();
 	}
 	const executable = helper;
 	let window: number;

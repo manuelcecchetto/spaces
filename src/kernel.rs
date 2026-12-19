@@ -20,6 +20,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::*;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_shell::{AppAssets, FrozenComponentRegistry, ScriptView, ShellRoot, ShellRuntime, plugin::PluginManifest};
 use serde_json::{Value, json};
 
@@ -38,7 +39,7 @@ actions!(
 /// The entry the stage mounts: one space alone, for the agent's `look` (see `follow_stage`).
 const STAGE: &str = "look.js";
 /// A phone stage's size in points: an iPhone 17 Pro, standing.
-const PHONE: (f64, f64) = (402., 874.);
+pub(crate) const PHONE: (f64, f64) = (402., 874.);
 /// The most steps of input one look plays, and how long each is given to be drawn, in milliseconds.
 const STEPS: usize = 40;
 const STEP_PAUSE: u64 = 180;
@@ -213,6 +214,8 @@ pub struct Kernel {
     waiting_poll: Option<Task<()>>,
     /// The ring is in what was just drawn (`ring.rs`): the next frame is asked for, so it goes on turning.
     turning: bool,
+    phone_chats: bool,
+    recent_limit: usize,
     /// On a phone: why the last scan could not open the camera, under the button.
     scan_problem: Option<SharedString>,
     /// The panel under the Spaces icon in the menu bar, while it is open (`tray.rs`).
@@ -287,6 +290,15 @@ fn time_away(since: &mut Option<std::time::Instant>, phase: AppLifecyclePhase, n
 
 #[cfg(test)]
 mod lifecycle_tests {
+    #[test]
+    fn phone_recents_show_only_main_conversations() {
+        let rows = super::recent_chats(&serde_json::json!([
+            {"id":4,"title":"Train","updatedAt":9}, {"id":5,"parent":4}, {"id":6,"archived":18}, {"title":"missing"}
+        ]));
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].id, rows[0].title.as_str(), rows[0].updated), (4, "Train", 9));
+    }
+
     use super::{time_away, AppLifecyclePhase::*};
     use std::time::{Duration, Instant};
 
@@ -361,6 +373,8 @@ impl Kernel {
             waiting_since: None,
             waiting_poll: Some(Self::watch_phone(cx)),
             turning: false,
+            phone_chats: false,
+            recent_limit: 100,
             scan_problem: None,
             #[cfg(target_os = "macos")]
             tray: None,
@@ -417,6 +431,18 @@ impl Kernel {
         if !side.paired() { return; }
         // On a client-only device there is no personal side to wake.
         wake_own(&side);
+        if !crate::DESKTOP {
+            let owner = side.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let mut rev = 0;
+                while let Some(next) = owner.brain.watch("chats", rev).await {
+                    rev = next.rev;
+                    if owner.brain.closed() { break; }
+                    *owner.recent.lock().unwrap() = recent_chats(&next.value);
+                    if this.update(cx, |this, cx| { if this.phone_chats { cx.notify(); } }).is_err() { break; }
+                }
+            }).detach();
+        }
         crate::bus::follow(side.brain.clone(), side.bus.clone(), cx);
         if crate::DESKTOP {
             crate::appearance::follow(side.clone(), window, cx);
@@ -556,6 +582,15 @@ impl Kernel {
                     quiet = (!changed && resync) || (quiet && contiguous && !(cfg!(windows) && changed));
                     resync = false;
                 }
+                // GPUI caches decoded resources across script generations, including offscreen stages.
+                if let Some(paths) = next["value"]["images"].as_array().filter(|paths| !paths.is_empty()) {
+                    let _ = cx.update(|_, cx| {
+                        for path in paths.iter().filter_map(Value::as_str) {
+                            let source: ImageSource = SharedString::from(format!("@{}/{path}", side.id)).into();
+                            source.remove_asset(cx);
+                        }
+                    });
+                }
                 rev = next_rev;
                 epoch = next_epoch;
                 if quiet && this.update(cx, |this, _| this.content.is_some() && Arc::ptr_eq(&this.side, &side)).unwrap_or(false) {
@@ -590,6 +625,8 @@ impl Kernel {
     /// once it has drawn (`mount`, `take_over`), where the person left it, since its `sessionStorage` is kept for as
     /// long as the program runs. A side with no copy of its app yet shows its wait at once.
     fn show_side(&mut self, side: Arc<Side>, window: &mut Window, cx: &mut Context<Self>) {
+        self.phone_chats = false;
+        cx.notify();
         // Also covers older editable interfaces calling host.show or host.switchTo directly.
         if !self.side.can_open(&side) { return; }
         if Arc::ptr_eq(&side, &self.side) {
@@ -641,6 +678,11 @@ impl Kernel {
     /// What scripts, the menu and links ask about the window's sides (`sides::ask`), answered after their turn.
     fn asked(&mut self, ask: sides::Ask, window: &mut Window, cx: &mut Context<Self>) {
         match ask {
+            sides::Ask::PhoneChats(open) => {
+                self.recent_limit = 100;
+                self.phone_chats = open && !self.phone_chats && multiple_hosts();
+                cx.notify();
+            }
             sides::Ask::Show(id) => {
                 if let Some(side) = sides::get(&id) {
                     self.show_side(side, window, cx);
@@ -854,6 +896,16 @@ impl Kernel {
                 cx.background_executor().timer(std::time::Duration::from_millis(ms)).await;
                 continue;
             }
+            #[cfg(target_os = "macos")]
+            if step["type"] == "click" && step["button"].as_str().unwrap_or("left") == "left"
+                && let (Some(x), Some(y)) = (step["x"].as_f64(), step["y"].as_f64())
+            {
+                look::settle(stage, cx).await;
+                if stage.update(cx, |_, window, _| look::click_page(window, x, y)).unwrap_or(false) {
+                    cx.background_executor().timer(std::time::Duration::from_millis(STEP_PAUSE)).await;
+                    continue;
+                }
+            }
             let step = step.clone();
             stage
                 .update(cx, move |_, window, cx| {
@@ -939,7 +991,8 @@ impl Kernel {
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
-            window_background: WindowBackgroundAppearance::Opaque,
+            // The hidden Mac stage also renders overlay layers in isolation for WebKit snapshots.
+            window_background: if cfg!(target_os = "macos") { WindowBackgroundAppearance::Transparent } else { WindowBackgroundAppearance::Opaque },
             ..Default::default()
         };
         let stage = cx.open_window(options, move |window, cx| {
@@ -1317,7 +1370,9 @@ impl Kernel {
         };
         let failed: Rc<std::cell::RefCell<Option<anyhow::Error>>> = Rc::default();
         let failure = failed.clone();
+        let props = options["props"].clone();
         let handle = cx.open_window(window_options, move |window, cx| {
+            cx.default_global::<crate::native::Mounting>().0 = Some((window.window_handle(), props));
             theme::apply(cx);
             let content: AnyView = match sides::under(&side, || runtime.mount_application(&application, window, cx)) {
                 Ok(view) => view.into(),
@@ -1326,6 +1381,7 @@ impl Kernel {
                     cx.new(|_| Blank).into()
                 }
             };
+            cx.default_global::<crate::native::Mounting>().0 = None;
             let shell = cx.new(|cx| ShellRoot::new(content, window, cx));
             cx.new(|cx| Root::new(shell, window, cx))
         })?;
@@ -1377,10 +1433,15 @@ impl Kernel {
     fn watch_phone(cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             let mut forgotten: Option<Arc<Side>> = None;
+            let mut links = Vec::new();
             loop {
                 // A quarter of a second, for the progress of a first copy.
                 cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
                 let Ok(()) = this.update(cx, |this, cx| {
+                    if this.phone_chats {
+                        let current: Vec<_> = sides::all().iter().map(|s| (s.device.clone(), s.brain.connected(), s.brain.forgotten())).collect();
+                        if links != current { links = current; cx.notify(); }
+                    }
                     let now = this.side.brain.forgotten();
                     if now && forgotten.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &this.side)) {
                         theme::retire(&this.side);
@@ -1429,13 +1490,13 @@ impl Kernel {
             if desk {
                 ("Bringing your spaces over", "From the other computer, this once. Next time Spaces opens with them at once.")
             } else {
-                ("Bringing your spaces over", "From your Mac, this once. Next time Spaces opens with them at once.")
+                ("Bringing your spaces over", "From your computer, this once. Next time Spaces opens with them at once.")
             }
         } else if forgotten || since.elapsed() > std::time::Duration::from_secs(4) {
             if desk {
                 ("Reaching your Spaces", "Spaces needs to be open on the other computer, and both on the same network, or both on Tailscale.")
             } else {
-                ("Reaching your Mac", "Spaces needs to be open on your Mac, and this iPhone on the same Wi-Fi, or both on Tailscale.")
+                ("Reconnecting", "Keep Spaces open on your computer. Use the same Wi-Fi on both devices, or connect both to Tailscale.")
             }
         } else {
             ("", "")
@@ -1482,15 +1543,16 @@ impl Kernel {
                     )
                     .child(div().text_size(px(13.)).text_color(muted).child(format!("{fetched} of {wanted}")))
             }))
-            // Paired, the Mac out of reach for a while: the code may be an old one, so the scanner is a way on too.
+            // Keep Chats above the scanner. The scanner appears after four seconds and must not take its tap.
+            .children(multiple_hosts().then(|| self.others(dark, cx)).flatten())
+            // Paired, the computer out of reach for a while: the code may be an old one, so the scanner is a way on too.
             .children((!desk && paired && !busy_only(copying, &title)).then(|| {
                 div().pt(px(28.)).child(self.scan_button("scan-again", "Scan a new code", false, dark, cx))
             }))
             .children(self.scan_problem.clone().map(|problem| {
                 div().pt(px(12.)).max_w(px(320.)).text_size(px(13.)).text_center().text_color(muted).child(problem)
             }))
-            // Any other Spaces this window has is a press away: its own, or another paired computer's.
-            .children(self.others(dark, cx))
+            .children((!multiple_hosts()).then(|| self.others(dark, cx)).flatten())
             .into_any_element()
     }
 
@@ -1519,6 +1581,8 @@ impl Kernel {
         Some(
             v_flex()
                 .pt(px(28.))
+                .when(multiple_hosts(), |el| el.child(div().id("paired-chats").p_3().text_color(fg).font_semibold().child("Chats")
+                    .on_click(cx.listener(|this, _, _, cx| { this.phone_chats = true; cx.notify(); }))))
                 .gap(px(8.))
                 .items_center()
                 .children(others.into_iter().enumerate().map(|(index, side)| {
@@ -1776,6 +1840,74 @@ impl Kernel {
     }
 }
 
+// Only the phone sees the combined list. A paired app cannot read another pairing's titles or choose its chat.
+pub(crate) struct RecentChat { id: u64, title: String, updated: u64 }
+
+pub(crate) fn multiple_hosts() -> bool {
+    !crate::DESKTOP && sides::all().len() > 1
+}
+
+fn recent_chats(value: &Value) -> Vec<RecentChat> {
+    value.as_array().into_iter().flatten().filter_map(|row| {
+        if !row["parent"].is_null() || !row["archived"].is_null() { return None; }
+        Some(RecentChat {
+            id: row["id"].as_u64()?,
+            title: row["title"].as_str().unwrap_or("New chat").chars().take(180).collect(),
+            updated: row["updatedAt"].as_u64().unwrap_or_default(),
+        })
+    }).collect()
+}
+
+impl Kernel {
+    fn conversation_picker(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let Paper { fg, muted, line, paper, .. } = Paper::of(matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark));
+        let safe = window.insets().safe_area;
+        let mut rows = Vec::new();
+        let mut offline = Vec::new();
+        for side in sides::all() {
+            if !side.paired() || side.brain.forgotten() { continue; }
+            let name = side.name();
+            let online = side.brain.connected();
+            if !online { offline.push(name.clone()); }
+            for chat in side.recent.lock().unwrap().iter() {
+                rows.push((chat.updated, side.clone(), chat.id, chat.title.clone(), name.clone(), online));
+            }
+        }
+        rows.sort_by_key(|row| std::cmp::Reverse(row.0));
+        let mut list = v_flex().id("phone-conversations").flex_1().min_h_0().overflow_y_scroll();
+        for name in offline { list = list.child(div().py_2().text_sm().text_color(muted).child(format!("{name} is offline"))); }
+        if rows.is_empty() { list = list.child(div().py_3().text_color(muted).child("No recent chats")); }
+        let older = rows.len() > self.recent_limit;
+        for (_, owner, id, title, name, online) in rows.into_iter().take(self.recent_limit) {
+            list = list.child(v_flex().id(SharedString::from(format!("recent-{}-{id}",owner.id))).flex_none().py_3().gap_1()
+                .border_b_1().border_color(line).text_color(if online { fg } else { muted })
+                .child(div().truncate().child(title)).child(div().truncate().text_sm().text_color(muted).child(name))
+                .when(online, |el| el.on_click(cx.listener(move |this, _, window, cx| {
+                    if !this.phone_chats || !sides::get(&owner.id).is_some_and(|s| Arc::ptr_eq(&s, &owner))
+                        || !owner.brain.connected() || owner.brain.forgotten() || !owner.paired()
+                        || !owner.recent.lock().unwrap().iter().any(|chat| chat.id == id) { cx.notify(); return; }
+                    owner.navigate("select", json!(id));
+                    this.show_side(owner.clone(), window, cx);
+                    cx.notify();
+                }))));
+        }
+        if older {
+            list = list.child(div().id("earlier-chats").py_3().child("Show older chats")
+                .on_click(cx.listener(|this, _, _, cx| { this.recent_limit += 100; cx.notify(); })));
+        }
+        v_flex().absolute().inset_0().occlude().bg(paper).text_color(fg).text_size(px(16.))
+            .pt(safe.top + px(8.)).pb(safe.bottom + px(76.)).pl(safe.left + px(20.)).pr(safe.right + px(20.))
+            .child(h_flex().flex_none().items_center().justify_between().h(px(48.))
+                .child(div().text_xl().font_semibold().child("Chats"))
+                .when(self.content.is_some() && self.side.brain.connected(), |el| el.child(div().id("local-chats").py_3().text_sm().child("Manage").on_click(cx.listener(|this, _, _, cx| {
+                    this.phone_chats = false;
+                    this.side.bus.post("tab-bar".into(), json!({"id":"chats"})); cx.notify();
+                }))))
+                .child(div().id("close-chats").py_3().child("Done").on_click(cx.listener(|this, _, _, cx| { this.phone_chats = false; cx.notify(); }))))
+            .child(list).into_any_element()
+    }
+}
+
 impl Render for Kernel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         static FIRST: std::sync::Once = std::sync::Once::new();
@@ -1839,6 +1971,7 @@ impl Render for Kernel {
             .capture_any_mouse_down(down)
             .capture_any_mouse_up(up)
             .child(body)
+            .when(self.phone_chats, |el| el.relative().child(self.conversation_picker(window, cx)))
     }
 }
 

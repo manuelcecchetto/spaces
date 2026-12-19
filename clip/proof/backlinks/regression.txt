@@ -1,0 +1,10 @@
+Chrome 151.0.7922.34 Node v24.22.1
+PASS rejected incompatible type, path and unknown destination
+PASS image preview, cancel: 0 records, 0 PNGs
+PASS rectangle 280 200 exact approved PNG; isolated destination
+PASS paragraph only, source, note, no adjacent content or cookie
+PASS offline after brain restart: design-reference
+PASS offline after brain restart: reading
+PASS local Spaces web view: design-reference
+PASS local Spaces web view: reading
+PASS image upload matches preview; unexpected fields discarded

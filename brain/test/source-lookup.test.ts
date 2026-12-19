@@ -220,8 +220,9 @@ test("ordinary New Chat tools span unplaced sources, without losing collisions o
 	sources({
 		schema,
 		instructions() {},
-		tool({ name }: Args) {
-			assert.equal(name, "command");
+		tool({ name, execute }: Args) {
+			if (name === "connection_impact") handlers.impact = execute;
+			else assert.equal(name, "command");
 		},
 		wrapSection(name: string, handler: unknown) {
 			sections[name] = handler;
@@ -230,6 +231,10 @@ test("ordinary New Chat tools span unplaced sources, without losing collisions o
 			handlers[name] = wrap({ description: name }).execute;
 		},
 		async call(method: string, args: Args) {
+			if (method === "connections.dependencies") {
+				assert.deepEqual(args, {op:"summary",anchor});
+				return {counts:{pin:1}};
+			}
 			called.push(args);
 			if (method === "watch") return { value: [{ ...link, anchor: shared }] };
 			if (method === "connections") {
@@ -255,6 +260,7 @@ test("ordinary New Chat tools span unplaced sources, without losing collisions o
 		},
 	});
 	const run = (name: string, args: Args = {}, local = "Tuesday") => handlers[name](args, {}, async () => local);
+	assert.deepEqual(JSON.parse(await handlers.impact({anchor, op:"disconnect"})), {counts:{pin:1}});
 	const prompt = await sections.published_spaces({ text: "Here" });
 	assert.match(prompt, /Here/);
 	assert.doesNotMatch(prompt, /Monday|Schedule/);

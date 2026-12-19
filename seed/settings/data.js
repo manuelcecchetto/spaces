@@ -2,6 +2,7 @@
 // and what the app adds to the brain (`brain/` of the app, which the agent writes and publishes), so a file that did
 // not load says why.
 
+import { Recovery } from "./recovery.js";
 import { View } from "gpui-kit";
 import { connection } from "host";
 import { app, chats, follow } from "../lib/brain.js";
@@ -27,6 +28,7 @@ const HOOKS = {
 export default class DataSettings extends View {
   /** @param {unknown} _props @param {Context} cx */
   init(_props, cx) {
+    this.recovery = new Recovery();
     this.home = "";
     follow(cx, "settings", (value) => (this.home = value?.home ?? ""));
     /** What the app adds to the brain, file by file (`additions.ts` in the brain). @type {{ file: string, methods: string[], topics: string[], tools: string[], instructions: boolean, model?: boolean, afterTool?: boolean, beforeTool?: boolean, hooks?: string[], error: string | null }[]} */
@@ -104,6 +106,7 @@ export default class DataSettings extends View {
 
   /** @param {Context} cx */
   render(cx) {
+    if (!away() && this.recovery.open) return this.recovery.render(cx);
     return page(name, "Where everything is kept, and taking changes back.", cx)
       .child(
         settingsGroup(
@@ -126,6 +129,11 @@ export default class DataSettings extends View {
         settingsGroup(
           "Changes",
           [
+            ...(!away() ? [setting({
+              title: "Record recovery",
+              words: "Compare duplicates, restore deleted records and undo changes to individual fields.",
+              control: button({ id: "recover-records", label: "Browse…", onClick: (_, cx) => this.recovery.load(cx) }, cx),
+            }, cx)] : []),
             setting(
               {
                 title: "Undo the last change",

@@ -141,3 +141,19 @@ test("install checks a new space without clobbering a space or publishing other 
 	assert.equal(readFileSync(pending, "utf8"), "another conversation");
 	await assert.rejects(installSpace("garden", files), /already exists/);
 });
+
+test("layout revisions cannot overwrite concurrent edits and roll back failed view checks", async () => {
+	const { replaceView } = await import("../src/app.ts");
+	const file = join(app, "spaces", "revision", "main.js");
+	const original = view("");
+	await installSpace("revision", { "main.js": original });
+	await assert.rejects(replaceView("revision", original, view("BROKEN")), /it threw/);
+	assert.equal(readFileSync(file, "utf8"), original);
+	writeFileSync(file, view("// draft"));
+	await assert.rejects(replaceView("revision", original, view("// new")), /changing/);
+	assert.equal(readFileSync(file, "utf8"), view("// draft"));
+	writeFileSync(file, original);
+	await replaceView("revision", original, view("// new"));
+	await assert.rejects(replaceView("revision", original, view("// stale")), /changed/);
+	assert.equal(readFileSync(file, "utf8"), view("// new"));
+});

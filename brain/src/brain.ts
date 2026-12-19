@@ -26,7 +26,9 @@ import { forModel, upload as uploaded } from "./files.ts";
 import { runCommand, settleCommands, stopAll, stopCommand, type CommandsHost } from "./commands.ts";
 import { cut } from "./chat.ts";
 import { type AgentChoice, asChange, attachedNote, ChatOperations, ChatStore, type Picked, type SendMode } from "./chats.ts";
-import { aboutData, addData, dataKey, deleteData, describeKeys, editData, edits, getData, loadData, setData } from "./data.ts";
+import { imageSearch, scope as imageScope } from "./image-search.ts";
+import { webReferences } from "./web-references.ts";
+import { recover, listKeys, aboutData, addData, insertData, deliverData, dataKey, deleteData, describeKeys, editData, edits, getData, loadData, setData } from "./data.ts";
 import { choose, keep, pick, picked, receive, UPLOADS, upload } from "./files.ts";
 import { APP, CONFIG, type Config, HOME, LIVE, readConfig, SETTINGS_KEPT, SOCKET, STORAGE, writeConfig } from "./home.ts";
 import { modelName } from "./model-name.ts";
@@ -658,6 +660,10 @@ handle("space.export", async (params) => {
 }, "A space, or a page of it, as a PDF: { space, page?, id?, title? }. On this computer it is saved in Downloads and opened ({ path, pages, cut }); a window on another device gets { name, data (base64), pages, cut } to keep there.");
 // Marked host-only (`rpc.ts`): what only this computer may do is refused for a paired device in one place.
 const HOST_ONLY = { hostOnly: true } as const;
+handle("space.design", async (params) => {
+	const { designList } = await import("./local-design.ts");
+	return designList(string(params, "prompt"), params.space === undefined ? undefined : string(params, "space"));
+}, "Build a list or change its layout with Apple Intelligence: { prompt, space? }. Host only.", HOST_ONLY);
 handle("space.install", async (params) => {
 	const id = string(params, "space");
 	return { space: id, commit: await installSpace(id, params.files ?? null) };
@@ -839,6 +845,11 @@ handle("chat.archived", () => chats.archived(), "The archived chats, newest arch
 // on them (a fork button, handoffs, account fallback); a person asks their agent for one.
 const optionalString = (params: Record<string, Json>, name: string): string | undefined => (typeof params[name] === "string" ? (params[name] as string) : undefined);
 handle(
+	"chat.side",
+	(params) => chats.side(chatId(params), string(params, "answer"), string(params, "quote")),
+	"Starts a separate tool-free chat from a finished answer: { chat, answer: answer id, quote: exact passage }. Returns its id without sending.",
+);
+handle(
 	"chat.fork",
 	(params) => chats.fork(chatId(params), typeof params.at === "number" ? params.at : undefined, optionalString(params, "title")),
 	"A new conversation with a chat's history up to an entry: { chat, at?, title? } gives the new chat's id.",
@@ -1005,8 +1016,49 @@ handle(
 	(params) => projectNotes(expand(string(params, "folder"))).map((file) => ({ path: file.path, shown: tilde(file.path), text: file.text })),
 	"The notes of a project: { folder } gives [{ path, shown, text }], the AGENTS.md or CLAUDE.md of it and of the folders above it, outermost first.",
 );
+// The adapter can only call the bearer-checked projection. Administration belongs to this host.
+seed("agent-access", 0);
+for (const method of ["external.manage", "external.call"]) {
+	handle(method, async params => {
+		requireLocal(caller());
+		const { external } = await import("./external.ts");
+		return external(harness, context, method === "external.manage", params);
+	}, method === "external.manage" ? "Local MCP access and one-record decisions. See guide/external.md."
+		: "A single scoped external tool call. No host methods.", HOST_ONLY);
+}
+
+handle("data.recovery", params => recover(harness, context, params, listSpaces(), key => {
+	const [owner, ...parts] = key.split("/");
+	const path = join(LIVE, "spaces", owner!, "duplicates.json");
+	if (!existsSync(path)) return null;
+	const config = JSON.parse(readFileSync(path, "utf8"));
+	const list = parts.join("/");
+	return config && Object.hasOwn(config, list) ? config[list] : null;
+}),
+	"Local record history: {action: browse | enable | forget | preview | restore | compare | merge | separate}. See guide/data.md.", HOST_ONLY);
+const expireRecords = () => recover(harness, context, { action: "expire" }, []).catch(() => console.error("Could not expire record history"));
+void expireRecords();
+setInterval(expireRecords, 3600000).unref();
+
+
+const images = imageSearch(async () => imageScope(join(LIVE,"spaces"),key=>getData(harness,key,context),
+	await listKeys(harness,context),()=>chats.imageConversations()));
+handle("images.search", params => {
+	requireLocal(caller());
+	return images({query:string(params,"query")});
+}, "Find local text in current image attachments and clips: { query }. Mac only.", HOST_ONLY);
+handle("images.recognize", params => {
+	requireLocal(caller());
+	return images({src:string(params,"src")});
+}, "Read Vision lines for an accessible indexed image: { src }. Mac only.", HOST_ONLY);
+
+handle("web.references", async params => webReferences(join(LIVE,"spaces"), string(params,"url"), chats,
+	key => getData(harness,key,context), await listKeys(harness,context)),
+	"This computer only: local clips and opted-in references to { url }. No browsing history.", HOST_ONLY);
 handle("data.get", (params) => getData(harness, string(params, "key"), context), "A data value: { key } gives it, or null when never written.");
 handle("data.set", (params) => setData(harness, string(params, "key"), params.value ?? null, context).then(() => null), "Replaces a data value: { key, value }; every view following it gets the new one, and data.about says who wrote it.");
+handle("data.deliver", (params) => deliverData(harness, string(params, "key"), records(params), string(params, "stream"), params.seq ?? null, context), "Append a delivery once per stream and sequence: { key, records, stream, seq }. Host only.", HOST_ONLY);
+handle("data.insert", (params) => insertData(harness, string(params, "key"), params.record ?? null, context), "Insert one record unless its id already exists: { key, record }. Gives whether inserted.");
 handle("data.add", (params) => addData(harness, string(params, "key"), records(params), context), "Adds records to the end of the list a key holds (starting it when empty): { key, records: [...] }, keeping records others add at the same time.");
 handle(
 	"data.edit",
@@ -1178,6 +1230,31 @@ function startWorkspaces() {
  });
 }
 if (existsSync(join(HOME, "connections"))) void startWorkspaces().catch(() => console.error("Workspace storage unavailable"));
+handle("connections.dependencies", async params => {
+ const by = caller();
+ const local = params.op !== "summary";
+ if (local) requireLocal(by);
+ await startWorkspaces();
+ const { dependencies, redirect, pinsKey, moveLayout, matchAnchor } = await import("./connections/dependencies.ts");
+ const pins = await getData(harness, pinsKey, context);
+ const client = workspace!;
+ if (params.op === "layout") return await moveLayout(client, params);
+ if (params.op === "redirect") {
+  const { edit, guard } = await redirect(client, pins, params);
+  return await editData(harness, pinsKey, [edit], context, guard);
+ }
+ const selected = !local && params.anchor == null ? matchAnchor(client, params.name) : params.anchor;
+ const report = dependencies(client, LIVE, pins, selected, local);
+ if (params.op === "disconnect") {
+  if (!("version" in report) || report.version !== params.version || report.status !== "connected")
+   throw Error("Review the current dependencies first");
+  const anchor = report.anchor;
+  if (report.room) await client.act({ op: "pause", room: report.room, anchor });
+  else await client.sources!.act({ op: "forget", anchor });
+  return true;
+ }
+ return report as unknown as Json;
+}, "Local impact by anchor. Only counts for agents. See guide/connections.md.", HOST_ONLY);
 handle("connections.personal", async params => {
  // Additions can propose settings without receiving a source, record or preview token.
  if (params.action !== "suggest" || !caller().startsWith("addition:")) requireLocal(caller());

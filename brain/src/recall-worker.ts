@@ -12,6 +12,8 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { DatabaseSync } from "node:sqlite";
 
+import { cites } from "./web-url.ts";
+
 export type Kind = "said" | "text" | "thinking" | "tool" | "output" | "summary";
 export const KINDS: readonly Kind[] = ["said", "text", "thinking", "tool", "output", "summary"];
 
@@ -88,6 +90,7 @@ export function passage(text: string, query: string): string {
 }
 
 export type SearchParams = {
+	page?: string;
 	query: string;
 	/** The conversations it may answer from, by id. */
 	chats: number[];
@@ -146,6 +149,18 @@ export function recallIndex(store: string, index: string) {
 	};
 
 	const search = (params: SearchParams): Hit[] => {
+		if (params.page) {
+			// Use the existing inverted index for candidates; verify complete links before returning IDs only.
+			const allowed = new Set(params.chats), matches = new Set<number>();
+			const target = new URL(params.page);
+			const plainHost = /^[a-z0-9.-]+$/.test(target.hostname) && !target.hostname.includes("xn--") && !/^\d+[.]/.test(target.hostname);
+			const candidate = target.protocol.slice(0,-1) + (plainHost ? ` AND "${target.hostname}"` : "");
+			for (const row of db.prepare("SELECT chat,text FROM pieces WHERE pieces MATCH ? AND kind IN ('said','text')").iterate(candidate)) {
+				const id = Number(row.chat);
+				if (allowed.has(id) && !matches.has(id) && cites(String(row.text),params.page)) matches.add(id);
+			}
+			return [...matches].map(chat=>({chat,hits:1,rank:0,passages:[]}));
+		}
 		const match = ftsQuery(params.query);
 		if (match === null || params.chats.length === 0) return [];
 		const kinds = new Set(params.kinds?.length ? params.kinds : KINDS);

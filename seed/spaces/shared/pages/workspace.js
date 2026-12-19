@@ -1,15 +1,16 @@
+import { selection } from "../selection.js";
 import { EditRequests } from "../../../lib/edit-requests.js";
 // A local control surface, never loaded from another home. The workspace holds decisions and evidence;
 // drafts, fixture input and model choice live only in this view. The brain authorizes every command.
-import { renderPage, portableTree } from "../../../lib/shared-document.js";
+import { renderPage, portableTree, publishedView } from "../../../lib/shared-document.js";
 import { View, div } from "gpui-kit";
-import { InputState, h_flex } from "gpui-base";
+import { InputState, h_flex, v_flex } from "gpui-base";
 import { follow, connections, connectionView } from "../../../lib/brain.js";
-import { go } from "../../../lib/bus.js";
+import { go, emit } from "../../../lib/bus.js";
 import { ago } from "../../../lib/format.js";
 import { addRow, picker, pickerState, segmented } from "../../../parts.js";
 import { space, type, tone } from "../../../theme.js";
-import { button, page, setting, settingsGroup } from "../../../ui.js";
+import { button, page, narrow, setting, settingsGroup } from "../../../ui.js";
 
 const options = (labels) => labels.map(([id, label]) => ({ id, label }));
 const rightsOf = (m) => m.rights ?? (m.role === "worker" || m.role === "owner" ? ["create", "claim", "receive"] : []);
@@ -22,13 +23,15 @@ export default class WorkspacePage extends View {
     this.models = [];
     this.model = null;
     this.thin = props?.thin;
-    this.tab = "spaces";
+    this.tab = this.task === "access" ? "access" : "spaces";
+    if (this.tab === "access") this.task = undefined;
     this.shareInput = false;
     this.collectionNames = [];
     this.selected = null;
     this.action = "read";
     this.right = "propose";
     this.preview = null;
+    this.skipped = [];
     this.review = null;
     this.catalog = [];
     this.keys = [];
@@ -90,7 +93,8 @@ export default class WorkspacePage extends View {
       this.w = value?.find((w) => w.id === this.id) ?? null;
       this.access.bind(this.w, this.w?.room?.spaces?.find(s => s.id === this.task));
       if (!this.w?.room || previous !== this.w.anchor) {
-        this.selected = null;
+        this.selected = this.preview = null;
+        this.skipped = [];
         this.collectionNames = [];
       }
       this.loadTree(cx);
@@ -117,9 +121,13 @@ export default class WorkspacePage extends View {
     this.tree = null;
     cx.spawn(async (cx) => {
       try {
-        const draw = draft
-          ? { tree: await connections({ op: "render", room: this.id, ...args }), writable: false }
-          : await connectionView({ room: this.id, ...args });
+        let draw;
+        if (draft) {
+          const { draft: proposal, ...base } = args;
+          const inspect = (extra) => connections({ op: "inspect", room: this.id, ...base, ...extra });
+          const [current, proposed] = await Promise.all([inspect({}), inspect({ draft: proposal })]);
+          draw = { current: current.tree, tree: proposed.tree };
+        } else draw = await connectionView({ room: this.id, ...args });
         if (this.stamp === stamp) this.tree = { ...draw, args };
       } catch {
         if (this.stamp === stamp) this.tree = { error: true };
@@ -127,7 +135,10 @@ export default class WorkspacePage extends View {
       cx.notify();
     });
   }
-  async send(cx, op, extra = {}, clear) {
+  send(cx, op, extra = {}, clear) {
+    cx.spawn((cx) => this.submit(cx, op, extra, clear));
+  }
+  async submit(cx, op, extra, clear) {
     if (this.busy) return;
     this.busy = true;
     this.message = "";
@@ -149,6 +160,12 @@ export default class WorkspacePage extends View {
           this.selected = selected;
           if (extra.action === "define") this.collectionNames = [...this.collectionNames, this.selected.name];
         }
+      }
+      if (op === "recompose" && this.w?.anchor === anchor && this.preview === extra.draft) {
+        this.preview = result.proposed;
+        this.skipped = [];
+        this.loadTree(cx);
+        this.message = "New draft shared. It needs its own approval.";
       }
       if (op === "workflow") {
         this.kind = "review";
@@ -183,6 +200,13 @@ export default class WorkspacePage extends View {
       }
       if (op === "forget") this.message = "Connection removed.";
     } catch (e) {
+      if (op === "recompose") {
+        this.preview = null;
+        this.skipped = [];
+        this.loadTree(cx);
+        this.message = "Check the draft list before trying again. " + String(e.message ?? e);
+        return;
+      }
       if (op === "collection") this.selected = null;
       this.message = op === "press" ? "Change not confirmed. Reopen the space before trying again." : String(e.message ?? e);
     } finally {
@@ -309,6 +333,8 @@ export default class WorkspacePage extends View {
         layout = w.layouts?.[id] ?? "shared";
       const active = shared.grants.filter((g) => g.remaining > 0);
       const may = (right) => active.some((g) => g.member === me.id && g.right === right);
+      const preview = shared.drafts.find((d) => d.id === this.preview);
+      const reviewing = preview?.base === shared.version;
       const choices = options([
         ["shared", `Shared · ${shared.document.layout}`],
         ["grouped", "Grouped"],
@@ -319,9 +345,9 @@ export default class WorkspacePage extends View {
         null,
         row(
           `Version ${shared.version}`,
-          "Layout on this home only",
+          reviewing ? "Reviewing the shared layout" : "Layout on this home only",
           line(
-            picker(
+            !reviewing && picker(
               "local-layout",
               this.menus.layout,
               choices,
@@ -336,63 +362,89 @@ export default class WorkspacePage extends View {
           ),
         ),
       );
-      if (!shared.program || shared.document.sections.length) out.child(renderPage(shared.document, r, layout, cx));
-      if (shared.program) {
+      if (!reviewing && (!shared.program || shared.document.sections.length)) out.child(renderPage(shared.document, r, layout, cx));
+      if (shared.program && !preview) {
         const draw = this.tree;
         const editable = draw?.writable && !this.busy && !draw.args.draft;
         group(
           this.tree?.args?.draft ? "Draft · read only" : `Shared data · revision ${shared.data.revision}`,
           this.tree?.args
-            ? portableTree(
-                this.tree.tree,
+            ? publishedView(
+                draw, w,
                 layout,
-                editable ? (cx, action) => { if (draw === this.tree) void this.send(cx, "press", { ...draw.args, action }); } : null,
+                editable ? (cx, action, ids) => { if (draw === this.tree) void this.send(cx, "press", { ...draw.args, action, ...(ids ? { ids } : {}) }); } : null,
                 cx,
               )
             : row(this.tree?.error ? "This view needs an unsupported feature" : "Opening view…"),
         );
       }
-      this.access.append(out, w, shared, cx);
-      const preview = shared.drafts.find((d) => d.id === this.preview);
+      if (!preview) this.access.append(out, w, shared, cx);
       if (shared.drafts.length)
         group(
-          "Proposed changes",
-          ...shared.drafts.map((d) =>
+          preview ? null : "Proposed changes",
+          ...shared.drafts.filter(d => !preview || preview === d).map((d) =>
             row(
               d.document.title,
-              `${member(d.by)} · based on v${d.base}${d.base === shared.version ? "" : " · needs reconciliation"}`,
+              `${member(d.by)} · v${d.base} · ${d.derivedFrom ? "selection " : ""}${d.id.slice(0, 8)}${d.base === shared.version ? "" : " · needs reconciliation"}`,
               act(`preview-${d.id}`, preview === d ? "Close" : "Review", (cx) => {
                 this.preview = preview === d ? null : d.id;
+                this.skipped = [];
+                this.message = "";
                 this.loadTree(cx);
                 cx.notify();
               }),
             ),
           ),
         );
+      const partial = this.skipped.length > 0;
       if (preview) {
-        const args = () => ({ space: id, draft: preview.id, base: preview.base });
-        group(
-          "Draft preview",
-          row(
-            preview.document.title,
-            `Shared layout: ${preview.document.layout}`,
-            null,
-            preview.program && !preview.document.sections.length ? null : renderPage(preview.document, r, "shared", cx),
-          ),
-          row(
-            preview.base === shared.version ? "Apply to the shared version" : "Based on an earlier version",
-            preview.base === shared.version
-              ? "Everyone will see the new content. Personal layouts are unchanged."
-              : "Ask your agent to reconcile this draft with the current version.",
-            null,
-            line(
-              (may("publish") || shared.approvals?.some(a => a.member === me.id && a.draft === preview.id)) &&
-                preview.base === shared.version &&
-                send("publish", "Publish for everyone", args, null, "main"),
-              (w.host || preview.by === me.id) && send("discard", "Discard", args, null, "danger"),
-            ),
-          ),
-        );
+        const args = () => ({ anchor: w.anchor, space: id, draft: preview.id, base: preview.base });
+        const discard = (w.host || preview.by === me.id) && send("discard", "Discard draft", args, null, "danger");
+        if (!reviewing) {
+          group("Earlier proposal", row(preview.document.title, "Reconcile with the current version before reviewing.", discard,
+            renderPage(preview.document, r, "shared", cx)));
+          return out;
+        }
+        const { changes, document, takeProgram } = selection(shared, preview, this.skipped);
+        const ready = !shared.program || this.tree?.args?.draft === preview.id;
+        const column = (label, doc, tree) => {
+          const box = v_flex().min_w_0().gap(space.md);
+          if (narrow()) box.w_full(); else box.flex_1();
+          box.child(div().text_size(type.small).text_color(tone(cx).muted).child(label + " · " + doc.layout))
+            .child(div().text_size(type.prose).font_semibold().child(doc.title));
+          if (!shared.program || doc.sections.length) box.child(renderPage(doc, r, "shared", cx));
+          if (shared.program) box.child(tree ? portableTree(tree, "shared", null, cx)
+            : div().child(this.tree?.error ? "Preview unavailable. Reopen to retry." : "Opening view…"));
+          return box;
+        };
+        const count = changes.length - this.skipped.length;
+        if (changes.length) group(count + " of " + changes.length + " selected",
+          ...changes.map(({ label, detail, keep }, index) => row(label, detail,
+            segmented("choice-" + index + "-" + keep, options([["keep", "Keep"], ["skip", "Reject"]]), keep ? "keep" : "skip",
+              (choice, cx) => {
+                if (this.busy) return;
+                this.skipped = this.skipped.filter(i => i !== index);
+                if (choice === "skip") this.skipped.push(index);
+                cx.notify();
+              }, cx))));
+        if (partial) {
+          group(null, row(count ? "Share as a new draft" : "No changes selected",
+            !count ? "Keep at least one change." : !may("propose") ? "You need permission to propose changes."
+            : "Everyone can review it. Earlier approvals won’t apply.",
+            count && ready && may("propose") ? send("recompose", "Propose selection",
+              () => ({ ...args(), document, takeProgram }), null, "main") : null));
+        } else {
+          const approved = shared.approvals?.some(a => a.member === me.id && a.draft === preview.id);
+          const allowed = approved || (!preview.derivedFrom && !shared.exact && may("publish"));
+          group(null, row(allowed ? "Publish the full proposal" : "Publication needs approval",
+            shared.program ? "Review the source before publishing. The preview doesn’t show what clicks do."
+              : "Personal layouts won’t change.", null,
+            line(allowed && ready && send("publish", "Publish for everyone", args, null, "main"), discard)));
+        }
+        out.child((narrow() ? v_flex() : h_flex().items_start()).w_full().gap(space.lg)
+          .child(column("Current", shared.document, this.tree?.current))
+          .child(column("Proposed", preview.document, this.tree?.tree)));
+        if (partial) out.child(column("Your result", document, takeProgram ? this.tree?.tree : this.tree?.current).w_full().flex_none());
       }
       if (!this.manage) return out;
       if (w.host) {
@@ -444,7 +496,7 @@ export default class WorkspacePage extends View {
             this.right === "publish" ? "Changing publishing rights replaces any earlier approval for that person." : null,
             null,
             line(
-              this.right === "publish" && preview && !preview.program && preview.base === shared.version && this.recipient &&
+              this.right === "publish" && preview && !partial && !preview.program && preview.base === shared.version && this.recipient &&
                 send("spaceGrant", "Allow this draft", () => ({
                   ...specs(1)(), right: "publishDraft", draft: preview.id, base: preview.base,
                 }), null, null, "permit-draft"),
@@ -767,7 +819,10 @@ export default class WorkspacePage extends View {
           row(
             name,
             null,
-            request("get", "Open", () => ({ collection: name }), "view-" + name),
+            line(
+              act("list-" + name, "Open", () => go({ page: "collection", id: [w.id, w.anchor, name].join("/"), title: name })),
+              request("get", "Manage", () => ({ collection: name }), "view-" + name),
+            ),
           ),
         ),
       );
@@ -1070,7 +1125,7 @@ export default class WorkspacePage extends View {
             ),
           ),
         );
-      } else group(null, row("Connected", `${w.address.host}:${w.address.port}`, send("pause", "Disconnect")));
+      } else group(null, row("Connected", `${w.address.host}:${w.address.port}`, button({ id:"review-dependencies", label:"Disconnect…", onClick: () => emit("source-impact", w.anchor) }, cx)));
       if (w.choices?.length || w.choice)
         group(
           "Workflow on this home",

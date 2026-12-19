@@ -439,6 +439,12 @@ something; put only a rule that holds every time in `AGENTS.md`.
   `shape.dock = "drawn"` for its own. Tabs wear the app's icons (`icon`, an SVG of the window's assets drawn with resvg
   as a template image), the SF Symbol only when it cannot be drawn. Not tried on a real phone.
 
+- 2026-12-14, the tab bar over a space's chat: iOS keeps its native bar until told to remove it. In
+  `seed/phone.js`, guarding the call to `nativeBar` with the visibility flag skipped the hide request just as
+  the sheet gave the bottom edge back to the composer. Update the native bar on both transitions and guard
+  only the drawn fallback. The regression in `phone-window-sync.test.ts` failed before the fix. Reproduced on
+  a paired iPhone 18 Pro simulator (iOS 27.2): open chat in a space and dismiss the keyboard. After the fix,
+  the field takes a tap, the draft and Send stay visible, and swiping chat down restores the selected tab.
 - 2026-12-04, the system tab bar across computers: with two computers paired on the iPhone, the Mac's Liquid Glass
   bar stayed over the Windows PC's Spaces after a switch and covered it, because the bar is one UIKit view on the
   window and `host.tabBar` laid down whatever any copy of an app asked for, also a copy behind the one in sight.
@@ -512,3 +518,19 @@ production. The APNs service follows the signed environment, not Rust's debug as
 entitlements to `ios/push-environment.sh prepare` before signing and run `verify` afterwards, also on
 development builds (see `push/README.md`). Without the marker the phone skips registration. The Mac already
 replaces a cached handle when the environment changes. Local signing and routing tests are not push delivery.
+
+2026-12-18 · Chats across personal pairings. Each phone connection follows its own chats topic. The phone renders the combined list natively so neither editable app receives the other’s titles. A tap checks the live pairing identity and chat again, queues select on its own bus until listening, then shows that side. No last-active guess or replay of a send. Manage opens the current app’s list. On cold start the waiting screen also offers Chats. Use the native Chats tab with older homes; the drawn dock and top arrow need the updated phone script.
+Verified on iPhone 17 simulator against separate Mac homes with colliding chat IDs, and against Windows and Mac test homes over real paired links, including a relaunch and reading replies back on each host. No physical device installation.
+
+### 2026-12-19 · Dock actions and chat geometry
+
+The phone-local Liquid Glass controls preference needs both the native dock and
+`host.barActions?.()`. Back and Ask are bar items; New chat is a separate button,
+not a tab selection. The same large theme margin reaches their safe-area constraints
+and the full chat field (subtract the gutter already supplied by the sheet). Keep the
+scroller above the real footer: adding blank space to the transcript alone leaves
+its jump button behind the tabs. A held Ask gesture needs the dock gone before release.
+
+Tested on a 402-point iOS 27.2 simulator with a paired scratch home. Use XCTest for
+UIKit taps; GPUI input alone cannot exercise native buttons. Check a run and a chat
+scrolled away from the latest message, then repeat with the software keyboard visible.

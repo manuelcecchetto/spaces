@@ -59,6 +59,9 @@ export const sectionOf = (id) => MOVED[id] ?? id;
 /** The name a space's own section is shown under: `space:<id>`. */
 export const spaceSection = (/** @type {string} */ space) => `space:${space}`;
 
+/** These built-in views also have stable space links. Load them only on demand. @param {string} id */
+export const inSettings = (id) => id === "explore" || id === "shared";
+
 export default class Settings extends View {
   /** @param {{ section?: string } | undefined} props @param {Context} cx */
   init(props, cx) {
@@ -82,9 +85,10 @@ export default class Settings extends View {
     if (this.loading.has(id)) return;
     this.loading.add(id);
     const space = id.slice("space:".length);
+    const file = inSettings(space) ? "main" : "settings";
     cx.spawn(async (cx) => {
       try {
-        const module = await import(`./spaces/${space}/settings.js`);
+        const module = await import(`./spaces/${space}/${file}.js`);
         this.views[id] = cx.new(module.default);
       } catch (error) {
         this.failed[id] = String(error?.message ?? error).replace(/^Error: /, "").replace(/([^.!?])$/, "$1.");
@@ -114,7 +118,7 @@ export default class Settings extends View {
               label: "Ask to fix",
               kind: "main",
               onClick: () =>
-                chats.send(undefined, `spaces/${this.section.slice("space:".length)}/settings.js could not be loaded: ${failure} Fix it and publish.`).then((chat) => emit("select", chat), () => {}),
+                chats.send(undefined, `spaces/${this.section.slice("space:".length)}/${inSettings(this.section.slice(6)) ? "main" : "settings"}.js could not be loaded: ${failure} Fix it and publish.`).then((chat) => emit("select", chat), () => {}),
             },
             cx,
           ),

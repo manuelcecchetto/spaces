@@ -971,6 +971,7 @@ pub struct App {
     pub(crate) inspector_element_registry: InspectorElementRegistry,
     #[cfg(any(test, feature = "test-support", debug_assertions))]
     pub(crate) name: Option<&'static str>,
+    external_actions_blocked: bool,
     pub(crate) text_rendering_mode: Rc<Cell<TextRenderingMode>>,
 
     pub(crate) window_update_stack: Vec<WindowId>,
@@ -1030,6 +1031,7 @@ impl App {
                 this: this.clone(),
                 platform: platform.clone(),
                 text_system,
+                external_actions_blocked: false,
                 text_rendering_mode: Rc::new(Cell::new(TextRenderingMode::default())),
                 mode: GpuiMode::Production,
                 actions: Rc::new(ActionRegistry::default()),
@@ -1841,8 +1843,16 @@ impl App {
         self.platform.button_layout()
     }
 
+    /// For an isolated renderer. Covers native widgets as well as direct script calls.
+    pub fn block_clipboard_and_links(&mut self) {
+        self.external_actions_blocked = true;
+    }
+
     /// Reads data from the platform clipboard.
     pub fn read_from_clipboard(&self) -> Option<ClipboardItem> {
+        if self.external_actions_blocked {
+            return None;
+        }
         self.platform.read_from_clipboard()
     }
 
@@ -1856,6 +1866,9 @@ impl App {
     pub fn read_from_clipboard_async(
         &self,
     ) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
+        if self.external_actions_blocked {
+            return Task::ready(Ok(None));
+        }
         self.platform.read_from_clipboard_async()
     }
 
@@ -1877,13 +1890,18 @@ impl App {
 
     /// Writes data to the platform clipboard.
     pub fn write_to_clipboard(&self, item: ClipboardItem) {
-        self.platform.write_to_clipboard(item)
+        if !self.external_actions_blocked {
+            self.platform.write_to_clipboard(item)
+        }
     }
 
     /// Reads data from the primary selection buffer.
     /// Only available on Linux.
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     pub fn read_from_primary(&self) -> Option<ClipboardItem> {
+        if self.external_actions_blocked {
+            return None;
+        }
         self.platform.read_from_primary()
     }
 
@@ -1891,7 +1909,9 @@ impl App {
     /// Only available on Linux.
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     pub fn write_to_primary(&self, item: ClipboardItem) {
-        self.platform.write_to_primary(item)
+        if !self.external_actions_blocked {
+            self.platform.write_to_primary(item)
+        }
     }
 
     /// Reads data from macOS's "Find" pasteboard.
@@ -1901,6 +1921,9 @@ impl App {
     /// https://developer.apple.com/documentation/appkit/nspasteboard/name-swift.struct/find
     #[cfg(target_os = "macos")]
     pub fn read_from_find_pasteboard(&self) -> Option<ClipboardItem> {
+        if self.external_actions_blocked {
+            return None;
+        }
         self.platform.read_from_find_pasteboard()
     }
 
@@ -1911,7 +1934,9 @@ impl App {
     /// https://developer.apple.com/documentation/appkit/nspasteboard/name-swift.struct/find
     #[cfg(target_os = "macos")]
     pub fn write_to_find_pasteboard(&self, item: ClipboardItem) {
-        self.platform.write_to_find_pasteboard(item)
+        if !self.external_actions_blocked {
+            self.platform.write_to_find_pasteboard(item)
+        }
     }
 
     /// Writes credentials to the platform keychain.
@@ -1954,7 +1979,9 @@ impl App {
 
     /// Directs the platform's default browser to open the given URL.
     pub fn open_url(&self, url: &str) {
-        self.platform.open_url(url);
+        if !self.external_actions_blocked {
+            self.platform.open_url(url);
+        }
     }
 
     /// Registers the given URL scheme (e.g. `zed` for `zed://` urls) to be

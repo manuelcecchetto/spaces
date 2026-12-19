@@ -44,7 +44,7 @@ export default class ModelSettings extends View {
             {
               title: "Model",
               words: offline
-                ? "Offline text answers only. To read files or build spaces, choose another model."
+                ? "Offline text answers. Build lists from Home on your Mac. For file access, choose another model."
                 : "What new conversations, spaces and their buttons start on. The menu under the prompt changes one conversation.",
               control: picker("settings-model", this.which, models, this.settings.model, (id) => settings.set({ model: id }), cx, {
                 placeholder: "No model",

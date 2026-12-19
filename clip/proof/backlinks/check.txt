@@ -1,0 +1,14 @@
+Chrome 151.0.7922.34 Node v24.22.1
+PASS rejected incompatible type, path and unknown destination
+PASS image preview, cancel: 0 records, 0 PNGs
+PASS rectangle 280 200 exact approved PNG; isolated destination
+PASS paragraph only, source, note, no adjacent content or cookie
+PASS two passages plus conversation 6
+PASS desktop opened reading
+PASS desktop opened timing
+PASS desktop opened production
+PASS removed one clip: 3 → 2
+PASS stale navigation refused; archived chat absent
+PASS unrelated URL: zero hits, unchanged keys and sizes, absent from SQLite and WAL files
+PASS granted loopback site (fixture manifest): badge 1 → empty, unrelated visit absent from SQLite and WAL files
+PASS desktop acceptance

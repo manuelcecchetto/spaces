@@ -41,6 +41,7 @@ pub struct Side {
     pub here: bool,
     pub brain: Arc<Brain>,
     pub bus: Arc<Bus>,
+    pub recent: Mutex<Vec<crate::kernel::RecentChat>>,
     /// The published copy of this computer's own app, once its brain said where it is.
     live: Mutex<Option<PathBuf>>,
     // Cold notification clicks wait for this side's window, not any other ready copy.
@@ -64,10 +65,9 @@ impl Side {
                 }
             }));
         }
-        Arc::new(Self { id, home, data, device, here, brain, bus, live: Mutex::new(None), pending: Mutex::new(Some(Vec::new())) })
+        Arc::new(Self { id, home, data, device, here, brain, bus, recent: Mutex::default(), live: Mutex::new(None), pending: Mutex::new(Some(Vec::new())) })
     }
 
-    #[cfg(target_vendor = "apple")]
     pub fn navigate(&self, name: &str, value: serde_json::Value) {
         let mut pending = self.pending.lock().unwrap();
         if let Some(queue) = pending.as_mut() {
@@ -508,6 +508,7 @@ pub fn of_path(path: &str) -> (Option<Arc<Side>>, &str) {
 /// What scripts, menus and links ask of the window about its sides; the kernel answers (`Kernel::asked`).
 pub enum Ask {
     Show(String),
+    PhoneChats(bool),
     Forget(String),
     /// A pairing to keep, and whether to ask the person first (a link opened from outside can come from anyone).
     Connect(Pairing, bool),

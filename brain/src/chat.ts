@@ -545,7 +545,7 @@ export function withoutNotes(text: string, data: unknown): string {
 }
 
 /** A local picture a text references, `![alt](reference)`: the reference, without a title after it. */
-const PICTURE = /!\[[^\]]*\]\(\s*(<[^>]+>|[^)\s]+)(?:\s+"[^"]*")?\s*\)/g;
+const PICTURE = /!\[[^\]]*\]\(\s*(<[^>]+>|(?:\/|~\/|file:\/\/|[A-Za-z]:[\\/])[^)\n]+?|[^)\s]+)(?:\s+"[^"]*")?\s*\)/g;
 
 /** A text with the pictures on this Mac that it references, for the window to draw where they stand. */
 function withPictures<T extends { text: string; images?: Pictures }>(part: T): T {

@@ -201,3 +201,68 @@ receipt, never on a space, task or audit event. The local owner decides against 
 revision and calls the existing space grant logic inside the receipt transaction. Test rollback
 by refusing the receipt write after granting, and check a previously drawn action at the exact
 source deadline (`brain/test/edit-requests.test.ts`).
+
+2026-12-13 · [Disconnect impact](../connections/dependencies/README.md) is a local query, not another replica.
+Keep rules out of watched topics and model input. A redirect rechecks the target and the pin inside the edit
+guard. Private list replacement binds both old and new results to the preview; never carry checkmarks or
+revision cursors across sources just because record IDs match.
+
+2026-12-13 · A selected draft is not an edit of its parent. Use a distinct recompose operation so an older authority cannot silently treat it as an ordinary proposal. Keep derivedFrom on the new draft, require its own exact approval even with blanket permission, and return the transaction's proposed ID. See connections.test.ts.
+
+### Local task clients (2026-12-13)
+
+The incoming [MCP adapter](../external/README.md) is not the outgoing model client. Keep its three tools
+separate from management, device pairing and connection grants. The access ledger is a private durable document,
+not app data. A decision saved before or after a separate append would lose or duplicate a task after a crash.
+The addData guard can therefore consult the transaction and commit a receipt alongside the append.
+external.test.ts restarts after SIGKILL and races two approvals. The host page watches only a revision;
+the list of clients and exact eligible records comes from host-only inspection.
+
+### Local record recovery (2026-12-13)
+
+Keep app.value newest-only. Recovering a single deletion does not require replaying full lists.
+data.ts writes inverse record information in the same commit, in separate host-only, checkpointed
+app.recovery and app.recovery.rules documents (limits in seed/guide/data.md). No data key, topic or
+model tool exposes the journal. Startup and hourly sweeps plus reads and recording prune expired entries.
+Record history is deliberately bounded even across keys; serialized payload limits do not include SQLite
+overhead or pages available for reuse. Each retained write rewrites the bounded journal, so keep high-rate
+feeds out. The restore receipt hashes the exact selected effect, not the whole list; recheck it in the
+write transaction to preserve intervening unrelated edits. See brain/test/data.test.ts for restart, stale
+preview, newer field conflicts, null vs absence, privacy, clear, expiry and storage under repeated writes.
+
+### Duplicate review (2026-12-14)
+
+Record recovery reads the list owner's relative duplicates.json rule from the live tree, never
+a caller-selected file. Compare, separate and merge share one candidate scan. A receipt binds
+the rule and both full records, not the rest of the list. The host checks it again inside the
+write commit. Never split the merge into two ordinary history entries: trimming could keep
+only half an undo. One entry holds both originals and the survivor, or the whole write fails.
+Undo consumes it, refusing a reused ID and reverting only fields still at the merged value.
+See data.test.ts and seed/guide/data.md for bounds and examples.
+
+2026-12-15 · Check the current writer on both preview and restore. A connection can replace
+a list without changing the selected effect, so a valid receipt alone does not establish ownership.
+The regression in data.test.ts replaces the survivor between preview and undo.
+
+### 2026-12-15 · Keep the workflow out of the protocol
+
+A default in seed reaches existing homes too. Check both the visible controls and the verbs
+accepted by the host. The private record transport stays; the calendar exchange does not.
+[Interval arithmetic](../examples/intervals/availability.mjs) is a source-only example, tested with
+`node --test docs/examples/intervals/availability.test.mjs`. Portable batches edit one declared
+boolean, never infer an owner. Pre-release sharedList declarations need an explicit flag and label.
+Do not reinterpret them as consent to a different write.
+
+[External access](../external/README.md) requires a personal declaration and a separate grant.
+Do not resolve just a space ID at approval: a renamed field could redirect a pending append.
+The two-home test covers independent field shapes, wrong targets, crash recovery and revocation.
+
+2026-12-19 · data.test.ts checks that a second patch keeps the first patch and cannot resurrect a removed record.
+
+2026-12-19 · history.test.ts checks later independent and conflicting edits. A temporary inverse commit gives Git 2.39 the same merge base.
+
+2026-12-19 · data.test.ts races ten inserts. A losing first open reads the winner and applies the ordinary reopen edit. Generic append is unchanged.
+
+2026-12-19 · data.test.ts closes and reopens SQLite between an accepted delivery and replay. Receipts use the relay room stream and sequence, not visitor-chosen ids.
+
+2026-12-19 · The durable document definition needs an explicit base policy even for write-once records. Verify with typecheck as well as SQLite restart.

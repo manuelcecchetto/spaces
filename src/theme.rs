@@ -141,7 +141,9 @@ const DECLARATIONS: &str = r#"
      * `null` takes it away. Answers whether the system's bar is what shows: false on a desktop and before iOS 26, where
      * the app draws its own.
      */
-    export function tabBar(bar: { items: { id: string; label: string; icon?: string; symbol?: string; badge?: string }[]; selected?: string; hidden?: boolean } | null): boolean;
+    export type BarItem = { id: string; label: string; icon?: string; symbol?: string; badge?: string };
+    export function barActions(): boolean;
+    export function tabBar(bar: { items: BarItem[]; selected?: string; hidden?: boolean; inset?: number; action?: BarItem; leading?: BarItem; trailing?: BarItem } | null): boolean;
     /**
      * On a phone, one tap of the Taptic Engine: an impact ("light", "medium", "heavy", "soft", "rigid"), a
      * notification ("success", "warning", "error") or the tick of a selection. Answers whether it was played: false
@@ -190,6 +192,8 @@ const DECLARATIONS: &str = r#"
      * Select a paired host on a client-only window. Cannot leave a personal desktop.
      */
     export function show(id: string): void;
+    /** Ask the phone to present conversations across pairings, without exposing another app's titles. */
+    export function phoneChats(): boolean;
     /** Forgets a paired computer of `spaces()`: its connection ends and the copy of its app goes. */
     export function forget(id: string): void;
     /** On a phone, opens the camera to read another computer's code (Settings › Devices there) and pairs with it. */
@@ -287,18 +291,9 @@ pub fn apply(cx: &mut App) {
     });
 }
 
-pub fn export() {
-    gpui_shell::export_module(module(None)).expect("`host` is not a reserved module name");
-}
-
-/// The module for one of the Spaces a window can show (`sides.rs`): what a copy of that side's app asks of the window
-/// (its theme, its backdrop) applies while it is the one in sight. `None` is a run with no sides, such as a check.
-pub fn module(side: Option<Arc<Side>>) -> HostModule {
-    let connection = side.clone();
-    let (theming, behind, whose, linked, sided, switching, leaving, listed, barred) =
-        (side.clone(), side.clone(), side.clone(), side.clone(), side.clone(), side.clone(), side.clone(), side.clone(), side.clone());
+/// The disconnected phone checker shares only the palette, not the host's other powers.
+pub fn themed(theming: Option<Arc<Side>>) -> HostModule {
     HostModule::new("host")
-        .declarations(DECLARATIONS)
         .function("theme", move |arguments| {
             if theming.as_ref().is_some_and(|side| side.brain.closed() || side.brain.forgotten()) { return Ok(HostValue::Null); }
             let palettes = arguments.value(0)?;
@@ -322,6 +317,21 @@ pub fn module(side: Option<Arc<Side>>) -> HostModule {
             .ok_or_else(|| HostError::new("host.theme must be called from a script"))?;
             Ok(HostValue::Null)
         })
+}
+
+pub fn export() {
+    gpui_shell::export_module(module(None)).expect("`host` is not a reserved module name");
+}
+
+/// The module for one of the Spaces a window can show (`sides.rs`): what a copy of that side's app asks of the window
+/// (its theme, its backdrop) applies while it is the one in sight. `None` is a run with no sides, such as a check.
+pub fn module(side: Option<Arc<Side>>) -> HostModule {
+    let picker = side.clone();
+    let connection = side.clone();
+    let (theming, behind, whose, linked, sided, switching, leaving, listed, barred) =
+        (side.clone(), side.clone(), side.clone(), side.clone(), side.clone(), side.clone(), side.clone(), side.clone(), side.clone());
+    themed(theming)
+        .declarations(DECLARATIONS)
         .function("backdrop", move |arguments| {
             if behind.as_ref().is_some_and(|side| side.brain.closed() || side.brain.forgotten()) { return Ok(HostValue::Null); }
             let url = to_json(arguments.value(0)?);
@@ -461,6 +471,7 @@ pub fn module(side: Option<Arc<Side>>) -> HostModule {
             let _ = mask;
             Ok(HostValue::Null)
         })
+        .function("barActions", |_| Ok(HostValue::Bool(crate::phone::tab_bar_shows())))
         .function("tabBar", move |arguments| {
             if barred.as_ref().is_some_and(|side| side.brain.closed() || side.brain.forgotten()) { return Ok(HostValue::Null); }
             let asked = to_json(arguments.value(0)?);
@@ -566,6 +577,11 @@ pub fn module(side: Option<Arc<Side>>) -> HostModule {
                 ("list".into(), HostValue::Array(list)),
             ]))
         })
+        .function("phoneChats", move |_| {
+            let available = in_sight(&picker) && crate::kernel::multiple_hosts();
+            if available { crate::sides::ask(crate::sides::Ask::PhoneChats(true)); }
+            Ok(HostValue::Bool(available))
+        })
         .function("show", |arguments| {
             crate::sides::ask(crate::sides::Ask::Show(arguments.string(0)?.to_owned()));
             Ok(HostValue::Null)
@@ -584,17 +600,21 @@ pub fn module(side: Option<Arc<Side>>) -> HostModule {
             if crate::DESKTOP && staged.is_none() {
                 return Ok(HostValue::Null);
             }
-            let [top, bottom, left, right, corner_top, corner_bottom, keyboard] = staged.unwrap_or_else(|| SAFE_AREA.with(std::cell::Cell::get));
-            Ok(HostValue::Object(vec![
-                ("top".into(), HostValue::Number(top.into())),
-                ("bottom".into(), HostValue::Number(bottom.into())),
-                ("left".into(), HostValue::Number(left.into())),
-                ("right".into(), HostValue::Number(right.into())),
-                ("cornerTop".into(), HostValue::Number(corner_top.into())),
-                ("cornerBottom".into(), HostValue::Number(corner_bottom.into())),
-                ("keyboard".into(), HostValue::Number(keyboard.into())),
-            ]))
+            Ok(phone_edges(staged.unwrap_or_else(|| SAFE_AREA.with(std::cell::Cell::get))))
         })
+}
+
+pub fn phone_edges(area: [f32; 7]) -> HostValue {
+    let [top, bottom, left, right, corner_top, corner_bottom, keyboard] = area;
+    HostValue::Object(vec![
+        ("top".into(), HostValue::Number(top.into())),
+        ("bottom".into(), HostValue::Number(bottom.into())),
+        ("left".into(), HostValue::Number(left.into())),
+        ("right".into(), HostValue::Number(right.into())),
+        ("cornerTop".into(), HostValue::Number(corner_top.into())),
+        ("cornerBottom".into(), HostValue::Number(corner_bottom.into())),
+        ("keyboard".into(), HostValue::Number(keyboard.into())),
+    ])
 }
 
 /// `UIInterfaceOrientationMask` for what `host.orientations` names: portrait 2, landscape right 8, landscape left 16.

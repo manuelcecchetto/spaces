@@ -30,7 +30,8 @@ const ENTRY = "main.js";
 const IDENTITY = ["-c", "user.name=Spaces", "-c", "user.email=agent@spaces.local"];
 
 async function git(...args: string[]): Promise<string> {
-	return (await run("git", [...IDENTITY, ...args], { cwd: APP, maxBuffer: 16 * 1024 * 1024 })).stdout.trim();
+	const { stdout } = await run("git", [...IDENTITY, ...args], { cwd: APP, maxBuffer: 16 * 1024 * 1024 });
+	return args.includes("-z") ? stdout : stdout.trim();
 }
 
 /** Runs git with an index of its own, so the shared index and what other conversations changed stay as they are. */
@@ -120,7 +121,7 @@ function viewsReached(directory: string, changed: readonly string[]): string[] {
 
 /** What is changed in the working tree and not published: work in progress, this conversation's or another's. */
 export const unpublished = async (): Promise<string[]> =>
-	(await git("status", "--porcelain", "--untracked-files=all")).split("\n").filter(Boolean).map((line) => line.slice(3));
+	(await git("status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")).split("\0").filter(Boolean).map((line) => line.slice(3));
 
 /** The commit the published copy was made from. */
 export const head = (): Promise<string> => git("rev-parse", "--short", "HEAD");
@@ -290,12 +291,15 @@ async function goLive(checked?: string): Promise<string> {
 	if (existsSync(LIVE)) renameSync(LIVE, previous);
 	renameSync(next, LIVE);
 	rmSync(previous, { recursive: true, force: true });
+	// Receipt follows promotion. A crash before it causes one harmless re-export on restart.
+	writeFileSync(`${LIVE}.commit`, await git("rev-parse", "HEAD"));
 	announce("spaces", listSpaces());
 	announce("space-settings", listSpaceSettings());
 	announce("space-hints", listPlaced());
 	// The agent merged the waiting original by hand and published it: nothing is waiting any more.
 	if (behind !== undefined && (await contains(ORIGINAL))) behind = undefined;
-	const value = { commit, behind: behind ?? null, window: reached.window, web: reached.web };
+	const images = changed?.filter((path) => /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(path)) ?? [];
+	const value = { commit, behind: behind ?? null, window: reached.window, web: reached.web, images };
 	// What the window need not load is said at once, and so is the first of a burst; the rest of a burst is said once
 	// it pauses, so the window loads the app anew once for it instead of once a publish (design-5, design-9). The
 	// topic moves on meanwhile without asking for a load, so a window that follows it is never behind.
@@ -346,7 +350,7 @@ const runs = (commit: string): boolean => loaded !== undefined && (order.get(loa
 
 export async function ensureApp(): Promise<void> {
 	if (!existsSync(join(APP, ".git"))) {
-		cpSync(SEED, APP, { recursive: true });
+		cpSync(realpathSync(SEED), APP, { recursive: true });
 		await git("init", "--quiet");
 		await git("add", "-A");
 		await git("commit", "--quiet", "-m", "Start from the original app");
@@ -361,7 +365,8 @@ export async function ensureApp(): Promise<void> {
 	);
 	const taken = await takeInOriginal();
 	if (behind !== undefined) console.error(`the app is behind the original: ${behind}`);
-	if (renamed || taken || !existsSync(join(LIVE, ENTRY))) await goLive();
+	const receipt = `${LIVE}.commit`;
+	if (renamed || taken || !existsSync(join(LIVE, ENTRY)) || !existsSync(receipt) || readFileSync(receipt, "utf8") !== await git("rev-parse", "HEAD")) await goLive();
 	if (HOST_EXE !== undefined) {
 		// The declarations the agent reads. The runtime writes them; they are not committed.
 		// Not waited for: it takes a quarter of a second, and the window's start needs none of it.
@@ -528,6 +533,23 @@ async function untouched(space: string): Promise<void> {
 	if ((await git("status", "--porcelain", "--", `spaces/${space}`)) !== "")
 		throw new Error("The agent is changing this space right now. Try again when it is done.");
 }
+
+/** Layout-only change. Compare again under the repository lock after local inference. */
+export const replaceView = (id: string, before: string, next: string) => exclusive(async () => {
+	await untouched(id);
+	const root = join(APP, "spaces", id);
+	const file = join(root, ENTRY);
+	if (!lstatSync(join(APP, "spaces")).isDirectory() || !lstatSync(root).isDirectory() ||
+		!lstatSync(file).isFile() || readFileSync(file, "utf8") !== before)
+		throw new Error("The space changed. Open it again before revising.");
+	writeFileSync(file, next);
+	try {
+		await commitPaths("Change list layout", [`spaces/${id}/${ENTRY}`], true);
+	} catch (error) {
+		if (readFileSync(file, "utf8") === next) writeFileSync(file, before);
+		throw error;
+	}
+});
 
 /** Renames a space, as the person asked from the sidebar: the `name` its main.js exports, in one publish. */
 export const renameSpace = (space: string, name: string): Promise<string> =>
@@ -956,7 +978,9 @@ export const revert = (commit: string): Promise<string> =>
 		// The commit's change undone over HEAD: a merge of HEAD and the commit's parent, from the commit.
 		let tree: string;
 		try {
-			tree = (await git("merge-tree", "--write-tree", `--merge-base=${id}`, "HEAD", `${id}^1`)).split("\n")[0] ?? "";
+			// Git 2.38+ can infer the base: make the inverse a child of id with its parent's tree.
+			const inverse = await git("commit-tree", `${id}^1^{tree}`, "-p", id, "-m", "Inverse for merge preview");
+			tree = (await git("merge-tree", "--write-tree", "HEAD", inverse)).split("\n")[0] ?? "";
 		} catch {
 			throw new PublishError(`"${subject}" cannot be taken back by itself: a later change touched the same lines.`);
 		}

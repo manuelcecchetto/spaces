@@ -316,6 +316,9 @@ export const RowMenus = (Base) =>
         ...(typeof this.placed[entry.id]?.folder === "string" && !away()
           ? [menuItem({ id: `space-folder-${entry.id}`, glyph: "folder-open", label: "Show folder", onClick: then((cx) => this.attempt(() => app.revealSpace(entry.id), "The folder was not shown", { colors: tone(cx), shadows: depth(cx) })) }, cx)]
           : []),
+        ...(!away() && phone() === null
+          ? [menuItem({ id: `space-phone-${entry.id}`, glyph: "smartphone", label: "Phone Preview", onClick: then((cx) => this.attempt(() => app.previewPhone(entry.id), "Couldn’t open Phone Preview", { colors: tone(cx), shadows: depth(cx) })) }, cx)]
+          : []),
         // A link anyone can open (share.js): made on this Mac, which keeps it live, so not offered from another device.
         ...(!away() ? [menuItem({ id: `space-share-${entry.id}`, glyph: "share-2", label: "Share…", onClick: then((cx) => this.share(entry, cx)) }, cx)] : []),
         ...(!away() ? [menuItem({ id: `space-connect-${entry.id}`, glyph: "plug", label: "Connect here…", onClick: then(cx => this.openSources(cx, { within: entry.id })) }, cx)] : []),

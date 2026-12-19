@@ -21,22 +21,9 @@ type Home = {
 	runs: () => Run[];
 	history: Pick<ChatStore, "entries" | "search">;
 };
-// These namespaces represent other people, credentials or application plumbing, not original spaces.
-const reserved = /^(?:window|shared|shares|sources|connections|explore|secrets|linked-[a-f0-9]{24})$/;
-const sensitive =
-	/(?:password|passwd|secret|cookie|credential|authorization|access[-_]?key|api[-_]?key|private[-_]?key|token|invitation|invite|webhook|session[-_]?id)/i;
-export const privateText =
-	/(?:spaces-[\w-]+:|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\/s\/[\w-]+#|\b(?:github_pat_|xox[abpr]-|AKIA)[\w.-]{10,}|-----BEGIN [^\n]*PRIVATE KEY|\bbearer\s+\S+|\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_\w{16,})|(?:password|token|secret|api[-_]?key|authorization)\s*['"]?\s*[:=]|https?:\/\/[^\s/]*:[^\s/]*@)/i;
+import { originalKey, originalSpace, privateText, sensitive } from "../personal-data.ts";
+export { originalKey, originalSpace, privateText };
 const safeTitle = (s: string) => (privateText.test(s) ? "Withheld" : cut(s.toWellFormed(), 150));
-export function originalKey(key: string) {
-	return (
-		/^[a-z0-9][a-z0-9-]*(\/[a-zA-Z0-9][a-zA-Z0-9._-]*)+$/.test(key) &&
-		key.length <= 240 &&
-		!sensitive.test(key) &&
-		!key.includes("/commands/") &&
-		!privateText.test(key)
-	);
-}
 export function clean(value: Json) {
 	return JSON.parse(
 		JSON.stringify(value, (k, v) => (sensitive.test(k) ? undefined : typeof v === "string" && privateText.test(v) ? "[withheld]" : v)),
@@ -64,7 +51,7 @@ function message(e: Entry): Block | undefined {
 	if (text) return { title: "Answer", text };
 }
 export function catalogue(home: Home): Projection {
-	const originals = () => home.spaces().filter((s) => /^[a-z0-9][a-z0-9-]{0,62}$/.test(s) && !reserved.test(s));
+	const originals = () => home.spaces().filter(originalSpace);
 	const spaces = () => originals().map((id) => ({ id, title: safeTitle(home.title(id)) }));
 	return {
 		spaces,

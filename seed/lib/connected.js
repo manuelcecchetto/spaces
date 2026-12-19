@@ -4,7 +4,7 @@ import { View } from "gpui-kit";
 import { follow, connectionView } from "./brain.js";
 import { linked } from "./bus.js";
 import { page, setting } from "../ui.js";
-import { renderPage, portableTree } from "./shared-document.js";
+import { renderPage, publishedView } from "./shared-document.js";
 
 export class ConnectedSpace extends View {
   init(props, cx) {
@@ -36,7 +36,7 @@ export class ConnectedSpace extends View {
   }
   open(cx, stamp, keep = false) {
     // Never pair an old tree’s actions with the new stamp. Paint it without handlers until the new draw arrives.
-    this.still = keep ? this.draw?.tree ?? this.still : null;
+    this.still = keep ? this.draw ?? this.still : null;
     this.stamp = stamp;
     this.draw = this.error = null;
     cx.spawn(async cx => {
@@ -50,13 +50,13 @@ export class ConnectedSpace extends View {
       cx.notify();
     });
   }
-  press(cx, stamp, action) {
+  press(cx, stamp, action, ids) {
     if (!linked() || this.busy || stamp !== this.stamp || !this.draw?.writable || this.error) return;
     this.busy = true;
     cx.notify();
     cx.spawn(async cx => {
       try {
-        await connectionView({ ...stamp.args, action });
+        await connectionView({ ...stamp.args, action, ...(ids ? { ids } : {}) });
       } catch {
         if (this.stamp === stamp) this.error = "Change not confirmed. Refresh before trying again.";
       } finally {
@@ -74,8 +74,8 @@ export class ConnectedSpace extends View {
     if (!shared.program || shared.document.sections.length) out.child(renderPage(shared.document, link.room, layout, cx));
     if (shared.program) {
       const enabled = draw?.writable && !this.busy && !this.error && linked();
-      if (draw) out.child(portableTree(draw.tree, layout, enabled ? (cx, n) => this.press(cx, stamp, n) : null, cx));
-      else if (this.still && linked()) return out.child(portableTree(this.still, layout, null, cx));
+      if (draw) out.child(publishedView(draw, link, layout, enabled ? (cx, n, ids) => this.press(cx, stamp, n, ids) : null, cx));
+      else if (this.still && linked()) return out.child(publishedView(this.still, link, layout, null, cx));
       if (this.error)
         out.child(setting({ title: this.error, words: "Tap to refresh" }, cx).id("refresh-connected").cursor_pointer()
           .on_click((_, cx) => this.open(cx, { ...stamp })));

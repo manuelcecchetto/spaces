@@ -1,0 +1,35 @@
+* {box-sizing:border-box}
+[hidden], #error:empty {display:none}
+body {margin:0; color:#272923; background:#f9f8f4; font:16px/1.5 system-ui}
+main {max-width:780px; margin:auto; padding:32px 22px}
+header {border-bottom:1px solid #d6d6cd; padding-bottom:14px; color:#686960}
+strong {color:#212521}
+nav,footer {display:flex; align-items:center; gap:8px; margin:18px 0; flex-wrap:wrap}
+footer {justify-content:space-between}
+button,select,textarea {background:white; border:1px solid #cccfc6; border-radius:7px; padding:8px 14px; font:inherit; color:inherit}
+button {cursor:pointer}
+button:hover {border-color:#235644}
+button:disabled {opacity:.45;cursor:default}
+button[aria-pressed=true] {border-color:#235644; color:#154533; background:#e2eee5}
+#save {background:#205941; color:white; padding-inline:24px}
+select,textarea {display:block; width:100%; margin-top:5px}
+label {display:block; font-size:15px; margin-top:16px}
+canvas,img {display:block; max-width:100%; max-height:52vh; margin:auto}
+canvas {cursor:crosshair; touch-action:none}
+article {white-space:pre-wrap; overflow-wrap:anywhere; font:24px/1.5 Georgia,serif; padding:18px 0}
+#source,#hint {font-size:14px; color:#5f625b; overflow-wrap:anywhere}
+#source {white-space:pre-line}
+#error {color:#922b1e}
+#references {margin:20px 0; border-bottom:1px solid #d6d6cd; padding-bottom:16px}
+.line {display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px}
+.line label {margin:0; overflow-wrap:anywhere; cursor:pointer}
+input {accent-color:#205941}
+#privacy,#matches small {font-size:14px; color:#5f625b}
+#privacy {margin:10px 0 0}
+#matches:not(:empty) {margin-top:16px}
+#matches button {display:block; position:relative; background:none; width:100%; text-align:left; border:none; border-top:1px solid #deded5; border-radius:0; padding:12px 30px 12px 0; overflow-wrap:anywhere}
+#matches button:hover {background:#eeeee7}
+#matches button::after {content:'↗'; position:absolute; right:6px; top:12px; color:#205941}
+#matches strong,#matches span {display:block}
+#matches strong {font-size:14px; color:#205941}
+#matches span {font:20px/1.45 Georgia,serif; margin-top:3px}

@@ -15,7 +15,7 @@ import { emit, linked, on } from "./lib/bus.js";
 import * as host from "host";
 import { phone } from "host";
 import { enter } from "./motion.js";
-import { depth, frame, paper, radius, shape, space, tone, type } from "./theme.js";
+import { depth, frame, paper, shape, space, tone, type } from "./theme.js";
 import { DOCK, MENU_BUTTON, ROW, afloat, dockFoot, sheetFoot, icon, iconButton, navLabel, navRow, pressed, solid } from "./ui.js";
 import { ROOM } from "./chrome.js";
 
@@ -62,9 +62,8 @@ export const Phone = (Base) =>
      * On a phone: the window as on the Mac, glass with the sheet on it, but the sheet takes the whole width and the
      * navigation is the bar of tabs floating over its bottom (`dock`): a tab shows its list over the sheet (`listPage`),
      * and a row in it opens what it names. There is no drawer. A pan to the right from the screen's left edge goes back
-     * (`swipe`). Everything stays clear of the status bar and the home bar (`edges`). The sheet ends a gutter from the
-     * bottom of the screen with corners concentric with the screen's (its radius less the gutter), and what it shows
-     * keeps clear of the home bar inside it; while the keyboard is up the sheet ends a gutter above it instead, so the
+     * (`swipe`). The sheet paints to the screen edges. Its content keeps the same gutter and stays clear of
+     * the status bar and the home bar (`edges`); while the keyboard is up it ends a gutter above it instead, so the
      * field being typed in and what is sent from it stay in sight. The notch of an open space rises from the bottom of
      * the sheet, where a thumb is, not from the camera's island (`notch.js`).
      * @param {{ top: number, bottom: number, left: number, right: number, cornerTop: number, cornerBottom: number }} edges @param {Context} cx
@@ -88,12 +87,20 @@ export const Phone = (Base) =>
       const swipe = (/** @type {import("gpui-kit").ScrollWheelEvent} */ event, /** @type {Context} */ cx) => this.swipe(event, cx);
       const typing = edges.keyboard > 0;
       // The home bar, inside the bottom of the sheet; the keyboard covers it while it is up.
-      const { home, round: bottom } = sheetFoot();
+      const { home } = sheetFoot();
       const current = this.section === undefined ? this.spaces.find((entry) => entry.id === this.spaceId) : undefined;
       const mine = this.section !== undefined ? undefined : current === undefined ? this.chatId : this.along();
       const asking = this.asked.some((asked) => asked.chat !== mine);
       // The bar floats over the bottom of the sheet; it is away under the keyboard, an open notch and the preview.
       const barred = !docked && !typing && !this.previewOpen && !(current !== undefined && this.notchOpen && this.listing === undefined);
+      // The native bar stays over the window until iOS is told to remove it, even when there is no drawn bar.
+      const navigation = !docked && !over && !this.previewOpen;
+      const up = navigation ? this.tabOf() : undefined;
+      const back = this.wayBackTitle();
+      const ask = current !== undefined && current.notch !== "none" && !this.notchOpen;
+      const glass = this.glassControls && shape.dock === "native" && host.barActions?.() === true;
+      const native = this.nativeBar(barred, glass, navigation && (up !== undefined || back !== null), navigation && ask);
+      const controls = native && glass && navigation;
       const lift = barred ? Math.max(home, dockFoot().lift) : home;
       // A space's end scrolls clear of the bar, and of a question pinned over it.
       this.room = (asking ? ROOM : 0) + lift - home;
@@ -102,12 +109,8 @@ export const Phone = (Base) =>
         .flex_1()
         .min_h_0()
         .w_full()
-        .rounded_t(radius.box)
-        .rounded_b(bottom)
         .pt(statusHeight)
         .pb(home)
-        .bg(colors.pane)
-        .shadow(depth(cx).sheet)
         .overflow_hidden()
         .relative()
         .child(
@@ -124,17 +127,16 @@ export const Phone = (Base) =>
         .child(this.pinned(asking, cx, lift + (current !== undefined ? HANG : 0)))
         // Closed, the notch is a button in the sheet's top-right corner; open, it takes the sheet's width.
         // A space that asks for no notch (`export const notch = false`) has none; a phone keeps its corner whatever place it names.
-        .when(current !== undefined && current.notch !== "none", (el) => el.child(v_flex().absolute().inset_0().justify_end().items_end().child(this.notch)))
+        .when(current !== undefined && current.notch !== "none", (el) => el.child(v_flex().absolute().inset_0().justify_end().items_end().when(controls && ask, (el) => el.opacity(0)).child(this.notch)))
         // The list of a tab, over what the sheet shows: a row in it opens something, and the list goes.
         .when(this.listing !== undefined, (el) => el.child(this.listPage(this.listing ?? "chats", lift, cx)));
       // From the top of a space, a conversation or Settings, the arrow in the corner goes to the list of its tab; a page
       // deeper has the way back's pill instead.
-      const up = !docked && this.listing === undefined && !this.previewOpen ? this.tabOf() : undefined;
       return div()
         .size_full()
         .relative()
-        // No desktop is blurred behind a phone's window: the glass's tint is laid over the paper of the appearance.
-        .bg(paper(cx))
+        // Paint one continuous surface. Gutters below are content padding, not a second frame.
+        .bg(colors.pane.slice(0, 7))
         .track_focus(this.focus)
         .on_action("go_back", (_event, cx) => this.back(cx))
         // A pan to the right from the left edge, that nothing in the sheet took, goes back: a step, or to the tab's list.
@@ -143,8 +145,7 @@ export const Phone = (Base) =>
           v_flex()
             .absolute()
             .inset_0()
-            .bg(colors.window)
-            // The sheet starts just under the status bar: the buttons float in its corners rather than taking a band
+            // The content starts just under the status bar: the buttons float in its corners rather than taking a band
             // of the screen's height above it. Sideways there is no status bar above it, so it keeps its gutter.
             .pt(Math.max(edges.top, docked ? GUTTER : 0) + TOP)
             .pb(typing ? edges.keyboard + GUTTER : GUTTER)
@@ -152,18 +153,14 @@ export const Phone = (Base) =>
             .pr(edges.right + GUTTER)
             .child(sheet),
         )
-        .when(up !== undefined && this.wayBackTitle() === null, (el) =>
+        .when(!controls && up !== undefined && back === null, (el) =>
           el.child(
             afloat(MENU_BUTTON.box, cx)
               .absolute()
               .top(edges.top + TOP + statusHeight + MENU_BUTTON.inset)
               .left(edges.left + GUTTER + MENU_BUTTON.inset)
               .child(
-                iconButton("phone-up", "arrow-left", (_event, cx) => {
-                  this.refreshPull.reset();
-                  this.listing = up;
-                  cx.notify();
-                }, cx, { box: MENU_BUTTON.box, mark: MENU_BUTTON.mark })
+                iconButton("phone-up", "arrow-left", (_event, cx) => this.phoneUp(up, cx), cx, { box: MENU_BUTTON.box, mark: MENU_BUTTON.mark })
                   .rounded_full()
                   .text_color(colors.fg)
                   .bg(colors.raised),
@@ -188,7 +185,7 @@ export const Phone = (Base) =>
               .right(0)
               .justify_center()
               .on_scroll_wheel((event, cx) => this.pullDown(event, cx))
-              .child(
+              .when(!controls, (band) => band.child(
                 div()
                   .flex_none()
                   .h(MENU_BUTTON.box)
@@ -212,12 +209,12 @@ export const Phone = (Base) =>
                       .active(pressed)
                       .on_click(() => emit("back"))
                       .child(icon("arrow-left", 18))
-                      .child(div().min_w_0().truncate().child(this.wayBackTitle() ?? "")),
+                      .child(div().min_w_0().truncate().child(back ?? "")),
                   ),
-              ),
+              )),
           ),
         )
-        .when(barred && !this.nativeBar(barred), (el) => el.child(this.dock(edges, cx)))
+        .when(barred && !native, (el) => el.child(this.dock(edges, cx)))
         // Wide enough, the sidebar beside the sheet.
         .when(docked, (el) =>
           el.child(
@@ -236,27 +233,40 @@ export const Phone = (Base) =>
         );
     }
 
+    /** @param {string | undefined} up @param {Context} cx */
+    phoneUp(up, cx) {
+      this.refreshPull.reset();
+      if (up === "chats" && host.phoneChats?.()) return;
+      this.listing = up;
+      cx.notify();
+    }
+
     /**
-     * With `shape.dock = "native"`, hands the tabs to iOS's own bar (`host.tabBar`) and answers whether it shows; it
+     * With Liquid Glass controls enabled, hands the tabs to iOS's own bar (`host.tabBar`) and answers whether it shows; it
      * takes the bar away while it should not show. False on a desktop and before iOS 26: the drawn bar shows instead.
      * @param {boolean} shown
      */
-    nativeBar(shown) {
+    nativeBar(shown, glass = false, back = false, ask = false) {
       // A press on a tab of the system's bar comes back as `tab-bar` on the bus (main.js `init`).
       if (typeof host.tabBar !== "function") return false;
-      const want = shape.dock === "native" && shown;
+      const want = glass && (shown || back || ask);
       if (!want) {
         if (this.barTold !== "null") ((this.barTold = "null"), host.tabBar(null));
         return false;
       }
       const here = this.listing ?? this.tabOf() ?? "chats";
+      const action = { id: "new", label: "New chat", icon: "icons/square-pen.svg", symbol: "square.and.pencil" };
+      const previous = back ? this.wayBackTitle() : null;
       const bar = {
         items: this.tabs().map((tab) => {
           const badge = this.tabBadge(tab.id, this.barColors);
           // The app's own icon, as the drawn bar shows it (a space's own SVG too); the SF Symbol when it cannot be drawn.
           const icon = tab.glyph.endsWith(".svg") ? tab.glyph.replace(/#original$/, "") : `icons/${tab.glyph}.svg`;
           return { id: tab.id, label: tab.label, icon, symbol: symbolOf(tab.glyph), ...(badge !== null ? { badge: badge.n > 0 ? String(badge.n) : "" } : {}) };
-        }).concat([{ id: "new", label: "New chat", icon: "icons/square-pen.svg", symbol: "square.and.pencil" }]),
+        }),
+        action, inset: space.lg, hidden: !shown,
+        ...(back ? { leading: { id: previous === null ? "navigation:up" : "navigation:back", label: previous === null ? "Back" : "Back to " + previous, symbol: "chevron.backward" } } : {}),
+        ...(ask ? { trailing: { id: "navigation:ask", label: "Ask Spaces", icon: "assets/ask.svg", symbol: "bubble.left" } } : {}),
         selected: here,
       };
       const told = JSON.stringify(bar);
@@ -272,9 +282,10 @@ export const Phone = (Base) =>
      * More. @returns {{ id: string, label: string, glyph: string }[]}
      */
     tabs() {
-      const top = this.spaces.filter((entry) => {
+      const visible = this.navSpaces;
+      const top = visible.filter((entry) => {
         const within = this.placed[entry.id]?.within ?? null;
-        return within === null || !this.spaces.some((one) => one.id === within);
+        return within === null || !visible.some((one) => one.id === within);
       });
       const picked = TABS.length > 0 ? TABS.flatMap((id) => top.filter((entry) => entry.id === id)) : top.slice(0, TABBED);
       return [
@@ -289,7 +300,7 @@ export const Phone = (Base) =>
       let at = id;
       for (let steps = 0; steps < 16; steps++) {
         const up = this.placed[at]?.within;
-        if (up === undefined || up === null || !this.spaces.some((entry) => entry.id === up)) break;
+        if (up === undefined || up === null || !this.navSpaces.some((entry) => entry.id === up)) break;
         at = up;
       }
       return at;
@@ -338,6 +349,7 @@ export const Phone = (Base) =>
           .active(pressed)
           .on_click((_event, cx) => {
             this.refreshPull.reset();
+            if (tab.id === "chats" && host.phoneChats?.()) return;
             this.listing = this.listing === tab.id ? undefined : tab.id;
             cx.notify();
           })
@@ -367,11 +379,11 @@ export const Phone = (Base) =>
         solid(div()).h(DOCK.tall).rounded_full().border(1).border_color(colors.line).bg(paper(cx)).shadow(depth(cx).glass).child(inner);
       return h_flex()
         .absolute()
-        .left(edges.left + GUTTER + space.sm)
-        .right(edges.right + GUTTER + space.sm)
+        .left(edges.left + space.lg)
+        .right(edges.right + space.lg)
         .bottom(dockFoot().bottom)
         .items_center()
-        .gap(space.sm)
+        .gap(DOCK.actionGap)
         .child(pill(h_flex().h_full().w_full().items_center().px(3).rounded_full().bg(colors.glass).children(tabs.map(item))).flex_1().min_w_0())
         .child(
           pill(
@@ -426,9 +438,10 @@ export const Phone = (Base) =>
       const title = tab === "more" ? "More" : tab === "chats" ? "Chats" : (entry?.name ?? "Spaces");
       // More names its spaces only when some have no tab of their own.
       const pins = tab === "more" ? this.sourceRows(cx) : [];
-      const rest = pins.length || this.spaces.some((one) => {
+      const visible = this.navSpaces;
+      const rest = pins.length || visible.some((one) => {
         const within = this.placed[one.id]?.within ?? null;
-        return (within === null || !this.spaces.some((other) => other.id === within)) && !ids.includes(`space:${one.id}`);
+        return (within === null || !visible.some((other) => other.id === within)) && !ids.includes(`space:${one.id}`);
       });
       const rows = tab === "chats"
         ? this.conversations(inChat, cx)

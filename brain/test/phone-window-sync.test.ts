@@ -6,7 +6,7 @@ import { test } from "node:test";
 const seed = (file: string) => readFileSync(new URL(`../../seed/${file}.js`, import.meta.url), "utf8");
 const same = (v: any) => v;
 function view(file: string, imports: Record<string, unknown>, named?: string) {
-	const body = seed(file).replace(/^import .*;$/gm, "").replace("export default class", "return class").replace(/^export const /gm, "const ");
+	const body = seed(file).replace(/^import .*;$/gm, "").replace("export default class", named ? "class" : "return class").replace(/^export const /gm, "const ");
 	return Function(...Object.keys(imports), named ? `${body}\nreturn ${named};` : body)(...Object.values(imports));
 }
 function windowEvents(remote: boolean) {
@@ -96,27 +96,135 @@ test("a personal desktop manages pairings without offering to replace the home",
 });
 
 // Record text handed to the native builders, not screenshots or simulated socket traffic.
-test("the mounted phone sheet stays in place and says Reconnecting only while its link is down", () => {
+function phoneSheet(host = {}, shape = {}) {
 	const labels: string[] = [];
+	const ids: string[] = [];
 	let up = true;
 	const el: any = new Proxy({}, { get: (_, method) => (...args: any[]) => {
 		if (method === "when" && args[0]) args[1](el);
 		if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
+		if (method === "id") ids.push(args[0]);
 		return el;
 	} });
 	const box = () => el;
-	const Phone = view("phone", { linked: () => up, frame: {}, sheetFoot: () => ({}), dockFoot: () => ({}), host: {}, shape: {}, DOCK: { height: 56, gap: 8, button: 48 }, HANG: 0, icon: box, navLabel: box, navRow: box, pressed: box, Settings: class {}, app: {}, follow: box, kept: () => ({}), emit: box, on: box, phone: () => null, ROOM: 0, radius: {}, type: {}, space: { lg: 20 },
-		tone: box, depth: box, motion: {}, paper: box, scrim: 0, SIDE: 1, MENU_BUTTON: {}, enter: box,
+	const Phone = view("phone", { linked: () => up, frame: {}, sheetFoot: () => ({}), dockFoot: () => ({}), host, shape, DOCK: { tall: 60, gap: 6, actionGap: 10 }, HANG: 0, icon: box, navLabel: box, navRow: box, pressed: box, Settings: class {}, app: {}, follow: box, kept: () => ({}), emit: box, on: box, phone: () => null, ROOM: 0, radius: {}, type: {}, space: { lg: 20 },
+		tone: () => ({pane: "#ffffff"}), depth: box, motion: {}, paper: box, scrim: 0, SIDE: 1, MENU_BUTTON: {}, enter: box,
 		div: box, h_flex: box, v_flex: box, solid: box, iconButton: box, afloat: box }, "Phone");
+	const section = { name: "", icon: "" };
+	const inSettings = view("settings", { View: class {}, app: section, model: section, agent: section, spacesSection: section,
+		sharesSection: section, phoneSection: section, dataSection: section }, "inSettings");
+	const Window = view("main", { View: class {}, Phone, RowMenus: same, Sidebar: same, frame: {}, WINDOWS: false, inSettings });
 	const win = new (Phone(class {}))();
+	Object.defineProperty(win, "navSpaces", Object.getOwnPropertyDescriptor(Window.prototype, "navSpaces")!);
 	Object.assign(win, { docked: () => false, spaces: [], chats: [], asked: [], trail: [], sheetChat: () => "conversation",
 		parking: box, pinned: box, wayBackTitle: () => null, side: box });
-	for (const connected of [true, false, true]) {
+	return { win, labels, ids, draw(connected = true, keyboard = 0) {
 		up = connected;
-		labels.length = 0;
-		win.phone({ top: 0, left: 0, right: 0, keyboard: 0 }, {});
+		labels.length = ids.length = 0;
+		win.phone({ top: 0, left: 0, right: 0, keyboard }, {});
+	} };
+}
+
+test("the mounted phone sheet stays in place and says Reconnecting only while its link is down", () => {
+	const { labels, draw } = phoneSheet();
+	for (const connected of [true, false, true]) {
+		draw(connected);
 		// The bar of tabs adds its own labels; what matters is the sheet's title and Reconnecting only while down.
 		assert.ok(labels.includes("conversation"));
 		assert.equal(labels.includes("Reconnecting…"), !connected);
+	}
+});
+
+test("the native tabs leave the composer clear until the space chat closes", () => {
+	const calls: (string | null)[] = [];
+	const { win, draw } = phoneSheet({ barActions: () => true, tabBar(bar: { selected: string; hidden?: boolean } | null) {
+		calls.push(bar?.hidden ? null : bar?.selected ?? null);
+		return true;
+	} }, { dock: "native" });
+	Object.assign(win, { glassControls: true, spaceId: "notes", spaces: [{ id: "notes", name: "Notes", glyph: "book" }], placed: {}, along: () => undefined });
+	draw();
+	win.notchOpen = true;
+	draw();
+	assert.deepEqual(calls, ["space:notes", null]);
+	draw(true, 320);
+	draw(); // Keyboard dismissed, but the composer still owns the bottom edge.
+	assert.deepEqual(calls, ["space:notes", null]);
+	win.notchOpen = false;
+	draw();
+	assert.deepEqual(calls, ["space:notes", null, "space:notes"]);
+});
+
+test("Settings views stay addressable without taking phone tabs or hiding children", () => {
+	const { win } = phoneSheet();
+	win.spaces = ["explore", "shared", "notes"].map(id => ({ id, name: id }));
+	win.placed = { notes: { within: "shared" } };
+	assert.deepEqual(win.tabs().map((tab: { id: string }) => tab.id), ["chats", "space:notes", "more"]);
+	assert.equal(win.topOf("notes"), "notes");
+	assert.equal(win.spaces.length, 3);
+});
+
+test("glass actions are opt-in, leave the tabs alone and hide with their own surfaces", () => {
+	const bars: any[] = [];
+	let available = true;
+	const { win, draw } = phoneSheet({
+		barActions: () => available,
+		tabBar(bar: unknown) { bars.push(bar); return true; },
+	}, { dock: "native" });
+	Object.assign(win, {
+		spaceId: "notes", spaces: [{ id: "notes", name: "Notes", glyph: "book" }], placed: {},
+		along: () => undefined, chats: [{ id: 1, busy: true, space: "notes" }],
+	});
+	draw();
+	assert.equal(bars.at(-1), null);
+	assert.equal(win.tabs().some((tab: any) => tab.id === "new"), false);
+	win.glassControls = true;
+	draw();
+	const separate = bars.at(-1);
+	assert.deepEqual(separate.items.map((tab: any) => tab.id), win.tabs().map((tab: any) => tab.id));
+	assert.equal(separate.items[1].badge, "1");
+	assert.equal(separate.action.id, "new");
+	assert.equal(separate.leading.id, "navigation:up");
+	assert.equal(separate.trailing.id, "navigation:ask");
+	win.notchOpen = true;
+	draw();
+	assert.equal(bars.at(-1).hidden, true);
+	assert.equal(bars.at(-1).trailing, undefined);
+	assert.equal(bars.at(-1).leading.id, "navigation:up");
+	win.notchOpen = false;
+	win.wayBackTitle = () => "Parent";
+	draw();
+	assert.equal(bars.at(-1).leading.id, "navigation:back");
+	win.previewOpen = true;
+	draw();
+	assert.equal(bars.at(-1), null);
+	win.previewOpen = false;
+	win.wayBackTitle = () => null;
+	available = false;
+	draw();
+	assert.equal(bars.at(-1), null);
+});
+
+test("the notch owns the bottom edge before release and through dismissal", () => {
+	const Notch = view("notch", { View: class {}, NOTCH: {} });
+	const panel = new Notch();
+	assert.equal(panel.panelVisible(false), false);
+	panel.held = 0;
+	assert.equal(panel.panelVisible(false), true);
+	panel.held = undefined;
+	assert.equal(panel.panelVisible(true), true);
+	panel.leaving = true;
+	assert.equal(panel.panelVisible(false), true);
+	panel.leaving = false;
+	assert.equal(panel.panelVisible(false), false);
+});
+
+test("drawn navigation keeps a single New chat action outside the destinations", () => {
+	for (const dock of ["drawn", "native"]) {
+		const { win, ids, draw } = phoneSheet({ barActions: () => true, tabBar: () => true }, { dock });
+		win.glassControls = dock === "drawn";
+		draw();
+		assert.deepEqual(ids.filter(id => id.startsWith("dock-")), ["dock-chats", "dock-more", "dock-new-chat"]);
+		draw(true, 320);
+		assert.ok(!ids.includes("dock-new-chat"));
 	}
 });
