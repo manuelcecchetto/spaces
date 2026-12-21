@@ -47,16 +47,19 @@ test("SPACE.md says how long a space's work thinks and which tools it has; the s
 	assert.equal(typeof toolFilter("rm -rf"), "string");
 });
 
-test("config.json's engine passes on only what the engine knows, and nothing is the engine's defaults", () => {
-	assert.deepEqual(engineSettings(undefined), {});
+test("config.json's engine runs tools sequentially by default and passes on only supported settings", () => {
+	for (const given of [undefined, null, "invalid", {}, { toolExecution: "other" }, { toolExecution: "sequential" }])
+		assert.deepEqual(engineSettings(given), { toolExecution: "sequential" });
+	assert.deepEqual(engineSettings({ toolExecution: "parallel" }), { toolExecution: "parallel" });
 	assert.deepEqual(engineSettings({ retry: { maxRetries: 8 }, compaction: { reserveTokens: 30000 }, restartLimit: 2, afterFailedRun: "withdraw", steeringMode: "all", followUpMode: "sideways", bogus: 1 }), {
+		toolExecution: "sequential",
 		retry: { maxRetries: 8 },
 		compaction: { reserveTokens: 30000 },
 		restartLimit: 2,
 		afterFailedRun: "withdraw",
 		steeringMode: "all",
 	});
-	assert.deepEqual(engineSettings({ restartLimit: 0, afterFailedRun: "maybe", retry: "yes" }), {});
+	assert.deepEqual(engineSettings({ restartLimit: 0, afterFailedRun: "maybe", retry: "yes" }), { toolExecution: "sequential" });
 });
 
 /** A Harness on a faux provider, whose answers the test queues, and two tools. */

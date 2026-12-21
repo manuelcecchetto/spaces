@@ -10,6 +10,7 @@ mod dev;
 mod dock;
 mod files;
 mod home_lock;
+mod embed;
 mod kernel;
 mod links;
 mod local;
@@ -56,7 +57,10 @@ const USAGE: &str = "usage: Spaces                        open the app\n       \
 
 fn main() {
     log::mark("process");
-    let components = match gpui_shell::components::components() {
+    let components = match gpui_shell::components::registry().and_then(|mut registry| {
+        embed::register(&mut registry)?;
+        registry.freeze()
+    }) {
         Ok(components) => components,
         Err(error) => {
             eprintln!("spaces: {error:#}");

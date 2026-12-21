@@ -17,12 +17,13 @@ import { expand, tilde } from "./hints.ts";
 import { addData, editData, edits, getData, listKeys, setData } from "./data.ts";
 import { at, pageOf } from "./data-page.ts";
 import { checkSteps, look, STEP_KINDS } from "./look.ts";
+import { askPaired, pairedComputers, destination } from "./paired.ts";
 import { movedNote } from "./moved.ts";
-import { APP, LIVE, readConfig } from "./home.ts";
+import { APP, HEADLESS, LIVE, readConfig } from "./home.ts";
 import { webEnabled, webFetch, webSearch } from "./web.ts";
-import { as, type Json } from "./rpc.ts";
+import { as, invoke, type Json } from "./rpc.ts";
 import { checkSecretName, secretNames, setSecret } from "./secrets.ts";
-import { emitUi } from "./ui.ts";
+import { emitUi, emitUiTo } from "./ui.ts";
 import { fetchedBy, type Outcome, readUpdaters, runUpdate, updatersReport } from "./updates.ts";
 
 /**
@@ -94,9 +95,16 @@ function personal(): string {
  * Shows a space, or a page of it, with the conversation that asked for it beside it. The window decides whether it
  * goes there (`follows` in seed/main.js: only when the person is in that conversation); otherwise it marks the space's row.
  */
-function open(space: string, conversation: number, page?: { page: string; id?: string; title?: string }): void {
+function open(space: string, conversation: number, page?: { page: string; id?: string; title?: string }, device?: string): void {
+	const place = page === undefined ? space : ({ space, ...page } as Json);
+	// Written from a paired device's window: shown there alone (`ui/<device>`), where the person who asked is.
+	if (device !== undefined) {
+		emitUiTo(device, "beside", { space, chat: conversation });
+		emitUiTo(device, "open", place);
+		return;
+	}
 	emitUi("beside", { space, chat: conversation });
-	emitUi("open", page === undefined ? space : ({ space, ...page } as Json));
+	emitUi("open", place);
 }
 
 /** Why a space, or a page of it, cannot be shown or pictured; undefined when it can. */
@@ -167,6 +175,8 @@ export type AgentHost = {
 	readonly unpark?: (chat: number, id: string) => void;
 	/** The guide the runtime generated for writing scripts. */
 	readonly guide: string;
+	/** Who wrote last in a conversation: "host", a paired device's id, or undefined (`chats.lastWriter`). */
+	readonly writer?: (chat: number) => Promise<string | undefined>;
 };
 
 export function createAgentRegistry(host: AgentHost) {
@@ -177,6 +187,11 @@ export function createAgentRegistry(host: AgentHost) {
 	// Each conversation waits only for its own publishes, and only until the window runs them: not for another
 	// conversation's, nor for the first run of an updater the publish changed (gate-3 of the publish sweep).
 	const publishing = new Map<number, Set<Promise<unknown>>>();
+	/** The paired device whose window wrote last in a conversation, or undefined for this computer's or none. */
+	const sender = async (conversation: number): Promise<string | undefined> => {
+		const by = await host.writer?.(conversation).catch(() => undefined);
+		return by === undefined || by === "host" || by.startsWith("addition:") ? undefined : by;
+	};
 	const published = (conversation: number) => Promise.allSettled([...(publishing.get(conversation) ?? [])]);
 	const waitFor = (conversation: number, work: Promise<unknown>) => {
 		const mine = publishing.get(conversation) ?? new Set();
@@ -298,7 +313,12 @@ export function createAgentRegistry(host: AgentHost) {
 			forgets.length === 0
 				? ""
 				: `\n\n${forgets.join(", ")} let${forgets.length === 1 ? "s" : ""} the person choose how to look (a tab, a filter, a search) but keep${forgets.length === 1 ? "s" : ""} none of it: the next publish puts it back to the default while they look. Keep the choice with \`local\` (app.md, "What a publish keeps").`;
-		if (outcome === undefined) return (failed ? failure : text)(`Published ${commit}. No window confirmed loading it.${updated}`);
+		if (outcome === undefined)
+			return (failed ? failure : text)(
+				HEADLESS
+					? `Published ${commit}. This brain has no window: its check drew every changed view without one and they passed; a connected window shows it the next time it opens the space.${updated}`
+					: `Published ${commit}. No window confirmed loading it.${updated}`,
+			);
 		if (outcome.error !== undefined)
 			return failure(`Published ${commit}, but the window could not load it. It still shows the previous version for now, but the published files are already this change: the next start of Spaces loads it and stops on this error. Fix it and publish again now:\n${outcome.error}${updated}`);
 		if (outcome.errors.length > 0)
@@ -340,7 +360,16 @@ export function createAgentRegistry(host: AgentHost) {
 			const wrong = unknownPlace(args.space, args.page);
 			if (wrong !== undefined) return failure(wrong);
 			const page = args.page === undefined ? undefined : { page: args.page, ...(args.id === undefined ? {} : { id: args.id }), ...(args.title === undefined ? {} : { title: args.title }) };
-			open(args.space, api.conversationId as number, page);
+			// A brain with no window shows a space on the paired device whose window wrote in this conversation.
+			// A brain with a window keeps showing on every window, as before; each window follows only its own conversations.
+			const device = HEADLESS ? await sender(api.conversationId as number) : undefined;
+			if (HEADLESS && device === undefined)
+				return text(
+					`Not shown: this brain has no window, and no paired device's window wrote in this conversation. ${args.space} is published; whoever has it shared opens it from their own sidebar.`,
+				);
+			open(args.space, api.conversationId as number, page, device);
+			if (device !== undefined)
+				return text(`Shown: ${args.space} on the window that wrote in this conversation (another device), if the person is in this conversation there; otherwise its row there is marked.`);
 			return text(`Shown: ${args.space}${args.page === undefined ? "" : `, at its page ${args.page}`}. The window opens it with this conversation beside it if the person is in this conversation (open in full, or in an open notch); otherwise it stays where it is and the space is marked in the sidebar.`);
 		},
 	});
@@ -386,7 +415,11 @@ export function createAgentRegistry(host: AgentHost) {
 			}
 			try {
 				const how = { ...(args.steps === undefined ? {} : { steps: args.steps as Record<string, unknown>[] }), ...(args.phone === true ? { phone: true } : {}) };
-				const { pages, cut } = await look(args.space, args.width, args.page === undefined ? undefined : { page: args.page, id: args.id }, false, how);
+				// A brain with no window asks the paired device whose window wrote in this conversation to draw it.
+				const device = HEADLESS ? await sender(api.conversationId as number) : undefined;
+				if (HEADLESS && device === undefined)
+					return failure("This brain has no window, and no paired device's window wrote in this conversation to draw it: nothing can be pictured here. The publish check already drew every changed view.");
+				const { pages, cut } = await look(args.space, args.width, args.page === undefined ? undefined : { page: args.page, id: args.id }, false, how, device);
 				const what = args.page === undefined ? `The space ${args.space}` : `The page ${args.page}${args.id === undefined ? "" : ` (id ${args.id})`} of ${args.space}`;
 				const said =
 					args.space === undefined
@@ -511,6 +544,56 @@ export function createAgentRegistry(host: AgentHost) {
 		},
 	});
 
+	/** The `computer` a data tool may name: a computer this one is paired to, whose shared spaces it works in. */
+	const computerParam = opt(
+		str({ description: "Another computer this one is paired to (its name or id from paired_spaces): read or change the data of a space it shares with this one, on that computer. Left out: this computer's own data" }),
+	);
+	/** The paired computer a tool names, by its id or name, or why there is none. */
+	const computerOf = (named: string): string | { error: string } => {
+		const all = pairedComputers();
+		const found = all.find((one) => one.side === named) ?? all.find((one) => one.name.toLowerCase() === named.toLowerCase());
+		if (found !== undefined) return found.side;
+		return { error: `This computer is not paired to "${named}". ${all.length === 0 ? "It is paired to none." : `It is paired to: ${all.map((one) => `${one.name} (${one.side})`).join(", ")}.`}` };
+	};
+	/** Runs one data request on a paired computer, which decides what it gives; its refusal is said as it is. */
+	const onPaired = async (named: string, method: string, params: Record<string, Json>): Promise<Json | { error: string }> => {
+		const side = computerOf(named);
+		if (typeof side !== "string") return side;
+		try {
+			return await askPaired(side, method, params);
+		} catch (error) {
+			return { error: `${named}: ${error instanceof Error ? error.message : String(error)}` };
+		}
+	};
+	const refusedThere = (value: Json | { error: string }): value is { error: string } =>
+		value !== null && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 1 && typeof (value as { error?: unknown }).error === "string";
+
+	const pairedSpaces = defineTool({
+		name: "paired_spaces",
+		description:
+			"The computers this one is paired to and the spaces each shares with this one, by id and name: what data_get, " +
+			"data_set, data_add, data_edit and data_keys reach with `computer`. Each computer decides what it shares; " +
+			"one that cannot be reached now says so.",
+		parameters: obj({}),
+		replay: "safe",
+		execute: async () => {
+			const all = pairedComputers();
+			if (all.length === 0) return text("This computer is not paired to any other.");
+			const lines = await Promise.all(
+				all.map(async (one) => {
+					try {
+						const shown = (await askPaired(one.side, "spaces.shown", {}, destination(one.pairing))) as { space: string; name?: string }[];
+						const list = Array.isArray(shown) ? shown.map((row) => `${row.space}${row.name && row.name !== row.space ? ` (${row.name})` : ""}`) : [];
+						return `- ${one.name} (computer "${one.side}", destination "${destination(one.pairing)}"): ${list.length === 0 ? "shares no space with this computer" : `shares ${list.join(", ")}`}`;
+					} catch (error) {
+						return `- ${one.name} (computer "${one.side}"): ${error instanceof Error ? error.message : String(error)}`;
+					}
+				}),
+			);
+			return text(lines.join("\n"));
+		},
+	});
+
 	const dataGet = defineTool({
 		name: "data_get",
 		description:
@@ -524,10 +607,13 @@ export function createAgentRegistry(host: AgentHost) {
 			path: opt(str({ description: 'A part of the value, by field names and list indexes joined with dots ("meals.-1.items")' })),
 			offset: opt(num({ description: "With a list: the first record to read; negative counts from the end" })),
 			limit: opt(num({ description: "With a list: how many records at most" })),
+			computer: computerParam,
 		}),
 		replay: "safe",
 		execute: async (args, _api, context: Context) => {
-			const whole = (await getData(host.harness(), args.key, context)) as Json;
+			const there = args.computer === undefined ? undefined : await onPaired(args.computer, "data.get", { key: args.key });
+			if (there !== undefined && refusedThere(there)) return failure(there.error);
+			const whole = (there !== undefined ? there : await getData(host.harness(), args.key, context)) as Json;
 			const found = at(whole, args.path);
 			if (found.value === undefined) return failure(`${args.key} has nothing at "${args.path}": no "${found.missing}" there.`);
 			const value = pageOf(args.key, found.value, { path: args.path, offset: args.offset, limit: args.limit });
@@ -558,13 +644,47 @@ export function createAgentRegistry(host: AgentHost) {
 		},
 	});
 
+	const desktop = defineTool({
+		name: "paired_desktop",
+		description: "On an exact paired computer and destination from paired_spaces, list offers for a space. " +
+			"Read guide/desktop.md before sending anything. For a project read files, run with its current revision and an offered language, " +
+			"save only explicit paths on edit offers. With separate source permission run a disposable job " +
+			"or read/propose a native main.js; publish only the approved digest when explicitly asked. " +
+			"Use a new request ID per job or proposal; read receipt with that same ID after a lost reply. Never retry blindly.",
+		parameters: obj({ computer: str(), destination: str(), space: str(),
+			op: str({ description: "offers, files, run, read, propose, publish or receipt" }),
+			offer: opt(str()), request: opt(str()), language: opt(str()), code: opt(str()),
+			revision: opt(num()), offset: opt(num()), save: opt(arr(str(), {description:"Paths to retain in the source working copy. A missing existing path is deleted, even on nonzero exit."})),
+			source: opt(str()), base: opt(str()), digest: opt(str()) }),
+		execute: async args => {
+			try { return text(JSON.stringify(await invoke("desktop.request", args as Record<string, Json>))); }
+			catch (error) { return failure(error instanceof Error ? error.message : "Check the source receipt."); }
+		},
+	});
+
+	const multiplayer = defineTool({
+		name: "multiplayer",
+		description: "Read a multiplayer object (never its discussion) or submit one gesture with the read's token, generation, base (rev), unique id and changes [{path:[field,...],set:value | drop:true | splice:{at,remove,insert}}] or undo:ownId. Keep rejected drafts. Read back mine before resolving an uncertain operation; never retry blindly.",
+		parameters: obj({ key: str(), computer: computerParam, edit: opt(unknown({ description: "Gesture object; omit to read" })) }),
+		execute: async args => {
+			const method = args.edit === undefined ? "multiplayer.read" : "multiplayer.edit";
+			const params = { ...(args.edit as Record<string, Json>), key: args.key, contentOnly: true };
+			const result = args.computer === undefined ? await invoke(method, params) : await onPaired(args.computer, method, params);
+			return refusedThere(result) ? failure(result.error) : text(JSON.stringify(result));
+		},
+	});
+
 	const dataSet = defineTool({
 		name: "data_set",
 		description:
 			"Write a value of the app's data. The whole value is replaced, and every view showing it updates at once. " +
 			"Read it first when you are changing part of it; to change some records of a list, use data_edit instead.",
-		parameters: obj({ key: str(), value: unknown({ description: "Any JSON value" }) }),
+		parameters: obj({ key: str(), value: unknown({ description: "Any JSON value" }), computer: computerParam }),
 		execute: async (args, api, context: Context) => {
+			if (args.computer !== undefined) {
+				const there = await onPaired(args.computer, "data.set", { key: args.key, value: args.value as Json });
+				return refusedThere(there) ? failure(there.error) : text(`Wrote ${args.key} on ${args.computer}.`);
+			}
 			await as(`agent:${api.conversationId}`, () => setData(host.harness(), args.key, args.value as Json, context));
 			return text(`Wrote ${args.key}.`);
 		},
@@ -587,8 +707,13 @@ export function createAgentRegistry(host: AgentHost) {
 				}),
 				{ description: "One or more changes, each to one record" },
 			),
+			computer: computerParam,
 		}),
 		execute: async (args, api, context: Context) => {
+			if (args.computer !== undefined) {
+				const there = await onPaired(args.computer, "data.edit", { key: args.key, edits: edits(args.edits) as unknown as Json });
+				return refusedThere(there) ? failure(there.error) : text(`Changed ${String(there)} of ${args.edits.length} in ${args.key} on ${args.computer}.`);
+			}
 			const count = await as(`agent:${api.conversationId}`, () => editData(host.harness(), args.key, edits(args.edits), context));
 			return text(`Changed ${count} of ${args.edits.length} in ${args.key}.`);
 		},
@@ -607,8 +732,13 @@ export function createAgentRegistry(host: AgentHost) {
 			records: arr(unknown({ description: "Any JSON value; usually an object such as { title, status, at }" }), {
 				description: "One or more records, added in this order",
 			}),
+			computer: computerParam,
 		}),
 		execute: async (args, api, context: Context) => {
+			if (args.computer !== undefined) {
+				const there = await onPaired(args.computer, "data.add", { key: args.key, records: args.records as Json[] });
+				return refusedThere(there) ? failure(there.error) : text(`Added ${args.records.length} to ${args.key} on ${args.computer}, which now holds ${String(there)}.`);
+			}
 			const length = await as(`agent:${api.conversationId}`, () => addData(host.harness(), args.key, args.records as Json[], context));
 			return text(`Added ${args.records.length} to ${args.key}, which now holds ${length}.`);
 		},
@@ -616,10 +746,16 @@ export function createAgentRegistry(host: AgentHost) {
 
 	const dataKeys = defineTool({
 		name: "data_keys",
-		description: "List every data key that holds a value.",
-		parameters: obj({}),
+		description: "List every data key that holds a value; with `computer`, those of the spaces that computer shares with this one.",
+		parameters: obj({ computer: computerParam }),
 		replay: "safe",
-		execute: async (_args, _api, context: Context) => text((await listKeys(host.harness(), context)).join("\n") || "(none)"),
+		execute: async (args, _api, context: Context) => {
+			if (args.computer === undefined) return text((await listKeys(host.harness(), context)).join("\n") || "(none)");
+			const there = await onPaired(args.computer, "data.keys", {});
+			if (refusedThere(there)) return failure(there.error);
+			const keys = Array.isArray(there) ? there.map((one) => (one as { key?: unknown })?.key).filter((key) => typeof key === "string") : [];
+			return text(keys.join("\n") || "(none)");
+		},
 	});
 
 	const searchTool = defineTool({
@@ -657,7 +793,7 @@ export function createAgentRegistry(host: AgentHost) {
 	const app = () => defineExtension({
 		name: "app",
 		tools: [
-			publishTool, sharedDraft, inspectShared, showTool, lookTool, askTool, errorsTool, updateTool, dataGet, dataSet, dataAdd, dataEdit, dataKeys,
+			publishTool, sharedDraft, inspectShared, showTool, lookTool, askTool, errorsTool, updateTool, dataGet, dataSet, dataAdd, dataEdit, dataKeys, pairedSpaces, desktop, multiplayer,
 			...(webEnabled() ? [searchTool, fetchTool] : []),
 		],
 		sections: [

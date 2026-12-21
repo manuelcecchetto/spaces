@@ -12,14 +12,19 @@ import { current, publish } from "./topics.ts";
 
 const LOOKS = join(HOME, "looks");
 
-type Answer = { readonly path?: string; readonly paths?: readonly string[]; readonly cut?: boolean; readonly error?: string };
+type Answer = { readonly path?: string; readonly paths?: readonly string[]; readonly pictures?: readonly string[]; readonly cut?: boolean; readonly error?: string };
 const waiting = new Map<number, (answer: Answer) => void>();
+/** The device each look was asked of, when it was asked of a paired device's window rather than this computer's. */
+const askedOf = new Map<number, string>();
 let asked = 0;
 
 /** What the window answered. */
-export function looked(n: number, answer: Answer): void {
+export function looked(n: number, answer: Answer, by = "host"): void {
+	// A look asked of one device is answered by that device alone; any other answer for it is not heard.
+	if ((askedOf.get(n) ?? "host") !== by) return;
 	waiting.get(n)?.(answer);
 	waiting.delete(n);
+	askedOf.delete(n);
 }
 
 /** The sheet of the person's window: the window less the sidebar and the glass around. */
@@ -51,8 +56,9 @@ export function look(
 	page?: { page: string; id?: string },
 	tray = false,
 	how: Played = {},
+	device?: string,
 ): Promise<{ pages: string[]; cut: boolean }> {
-	const turn = queue.then(() => take(space, width, page, tray, how));
+	const turn = queue.then(() => take(space, width, page, tray, how, device));
 	queue = turn.catch(() => undefined);
 	return turn;
 }
@@ -65,12 +71,14 @@ export function look(
 let queue: Promise<unknown> = Promise.resolve();
 
 /** Asks the window for a picture with `send(n)` and waits for its answer. */
-function ask(send: (n: number) => void): Promise<Answer> {
+function ask(send: (n: number) => void, device?: string): Promise<Answer> {
 	const n = ++asked;
+	if (device !== undefined) askedOf.set(n, device);
 	return new Promise<Answer>((resolve) => {
 		const timer = setTimeout(() => {
 			waiting.delete(n);
-			resolve({ error: "no window answered" });
+			askedOf.delete(n);
+			resolve({ error: device === undefined ? "no window answered" : "the window that asked did not answer" });
 		}, 20_000);
 		waiting.set(n, (answer) => {
 			clearTimeout(timer);
@@ -181,7 +189,8 @@ export function drawForPrint(space: string, page?: { page: string; id?: string }
 }
 let printed = 0;
 
-async function take(space?: string, width?: number, page?: { page: string; id?: string }, tray = false, how: Played = {}): Promise<{ pages: string[]; cut: boolean }> {
+async function take(space?: string, width?: number, page?: { page: string; id?: string }, tray = false, how: Played = {}, device?: string): Promise<{ pages: string[]; cut: boolean }> {
+	if (device !== undefined) return takeOn(device, space, width, page, how);
 	mkdirSync(LOOKS, { recursive: true });
 	const path = join(LOOKS, `${process.pid}-${asked + 1}.jpg`);
 	const size = how.phone === true ? PHONE : sheet();
@@ -197,4 +206,38 @@ async function take(space?: string, width?: number, page?: { page: string; id?: 
 	} finally {
 		for (const file of made) rmSync(file, { force: true });
 	}
+}
+
+/** The device sizes it draws at when its window has not said (an iPhone's, else a laptop's sheet). */
+const DEVICE_SHEET = { width: 780, height: 660 } as const;
+
+/**
+ * A look drawn by a paired device's window instead of this computer's: for a brain with no window of its own
+ * (`HEADLESS`), whose conversation was written from that device. The device draws the space from the copy of this
+ * brain's published app it mirrors, on a stage of its own, and sends the pictures back as bytes (`host.looked` with
+ * `pictures`), never paths. It names the commit it must have drawn, so a copy behind the publish is refused there.
+ * Steps are not played: they run live handlers, whose writes would land in this brain's data from a window that
+ * only views it.
+ */
+async function takeOn(device: string, space: string | undefined, width: number | undefined, page: { page: string; id?: string } | undefined, how: Played): Promise<{ pages: string[]; cut: boolean }> {
+	if (space === undefined) throw new Error("this brain has no window, so there is no window to picture: look at a space instead");
+	if (how.steps !== undefined && how.steps.length > 0) throw new Error("steps are not played on another device's window: look without them");
+	const size = how.phone === true ? PHONE : DEVICE_SHEET;
+	const commit = (current("app").value as { commit?: unknown } | null)?.commit;
+	const answer = await ask((n) => {
+		publish(`stage/${device}`, { n, space, within: within(space), height: size.height, ...(page === undefined ? {} : { page: page.page, ...(page.id === undefined ? {} : { id: page.id }) }) });
+		publish(`look/${device}`, {
+			n,
+			space,
+			width: width ?? size.width,
+			height: size.height,
+			pages: PAGES,
+			...(typeof commit === "string" ? { commit } : {}),
+			...(how.phone === true ? { phone: true } : {}),
+		} as Json);
+	}, device);
+	if (answer.error !== undefined) throw new Error(answer.error);
+	const pages = [...(answer.pictures ?? [])];
+	if (pages.length === 0) throw new Error("no picture was taken");
+	return { pages, cut: answer.cut === true };
 }

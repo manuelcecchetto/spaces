@@ -42,6 +42,15 @@ export function handle(method: string, handler: Handler, about?: string, options
 /** Whether only this computer may call `method`. */
 export const isHostOnly = (method: string): boolean => hostOnly.has(method);
 
+/**
+ * What a paired device may ask, beyond `hostOnly`: set by `shown.ts`, which knows what is shared with each device.
+ * It throws to refuse, may rewrite the params (a topic not shared becomes one that stays empty), and may give a
+ * function that trims the answer (the files of spaces not shared).
+ */
+type Gate = (method: string, params: Record<string, Json>) => ((result: Json) => Json) | undefined;
+let gate: Gate | undefined;
+export const setGate = (next: Gate | undefined): void => void (gate = next);
+
 /** Throws when a paired device's work asks for a method only this computer may call. */
 function refused(method: string): void {
 	if (hostOnly.has(method) && device() !== null)
@@ -81,8 +90,21 @@ export async function invoke(method: string, params: Record<string, Json>): Prom
 	const handler = handlers.get(method);
 	if (handler === undefined) throw new Error(`unknown method ${method}`);
 	refused(method);
-	return (await handler(params)) ?? null;
+	// A device's page reaches methods through here (`pages.ts`): it is refused what is not shared, as its window is.
+	const trim = gate?.(method, params);
+	const result = (await handler(params)) ?? null;
+	return trim === undefined ? result : trim(result);
 }
+
+/** Whether a paired device may ask `method` with no params, for paths that are not a method (a page's `here`). */
+export const allowed = (method: string, params: Record<string, Json> = {}): boolean => {
+	try {
+		gate?.(method, { ...params });
+		return true;
+	} catch {
+		return false;
+	}
+};
 
 /**
  * Who a request comes from: "host" for this Mac (its window, its scripts, the socket only this person can open), a
@@ -116,10 +138,13 @@ async function dispatch(line: string, reply: (message: object) => void, closed?:
 		const handler = handlers.get(request.method);
 		if (handler === undefined) throw new Error(`unknown method ${request.method}`);
 		refused(request.method);
+		const params = request.params ?? {};
+		const trim = gate?.(request.method, params);
 		const started = performance.now();
 		const watch = request.method === "watch" || request.method === "chat.watch";
-		const run = () => handler(request.params ?? {});
-		const result = await (watch && closed ? watchConnection.run(closed, run) : run());
+		const run = () => handler(params);
+		const answered = await (watch && closed ? watchConnection.run(closed, run) : run());
+		const result = trim === undefined ? answered : trim(answered ?? null);
 		if (RPC_LOG !== undefined) logRequest(request, line.length, result, performance.now() - started);
 		reply({ id, result: result ?? null });
 	} catch (error) {

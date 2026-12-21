@@ -18,7 +18,8 @@ import { brainCrashed } from "./crash-reports.ts";
 import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
+import { compactCodex, replay } from "./codex-compaction.ts";
+import type { Api, Model, AssistantMessage, Message, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import type { Context } from "@earendil-works/chord/context";
 import type { Models, ProviderResponse } from "@earendil-works/pi-ai";
 import { AgentDoc, type AgentChange, AssistantEntry, CompactionEntry, CompactionTask, configure, type ConversationId, defineExtension, defineTask, defineTool, type Extension, GenerationTask, type Harness, hook, hookTask, type JsonObject, type PromptSection, ProviderDoc, type Registry, section, SubmissionSettled, type TaskId, type ToolExecutionApi, type ToolExecutionResult, type ToolPark, type ToolRegistration, ToolTask, type Wrap } from "@earendil-works/pi-durable";
@@ -305,8 +306,8 @@ export type AfterTools = (round: Where & { readonly tools: readonly { readonly t
 export type AfterRun = (run: Where & { readonly answer: string | null; readonly error: string | null; readonly stopped: boolean }) => unknown;
 /** The context is about to be compacted: `{ decline: true }` leaves it as it is, `{ summary }` is the summary to use. */
 export type BeforeCompact = (
-	compaction: Where & { readonly reason: string; readonly instructions: string | null; readonly messages: readonly Message[] },
-) => Changed<{ readonly decline: true } | { readonly summary: string }>;
+	compaction: Where & { readonly model: string; readonly reason: string; readonly instructions: string | null; readonly messages: readonly Message[] },
+) => Changed<{ readonly decline: true } | { readonly summary: string } | { readonly native: true }>;
 type Changed<T> = T | null | undefined | void | Promise<T | null | undefined | void>;
 
 /** Where the person is, as the window that sent a message last said (`whereIs` in ui.ts). */
@@ -476,7 +477,7 @@ export type Addition = {
 	afterTools(after: AfterTools): void;
 	/**
 	 * Asked before the context is compacted (by the engine near the limit, `compact_context`, or `chat.compact`):
-	 * `{ decline: true }` leaves it, `{ summary }` uses that summary instead of asking the model. The first answer wins.
+	 * `{ decline: true }` leaves it, `{ summary }` uses that summary instead of asking the model. `{ native: true }` asks the provider when supported. The first answer wins.
 	 */
 	beforeCompact(before: BeforeCompact): void;
 	/**
@@ -1194,12 +1195,13 @@ export function startAdditions(
 					beforeCompact: async (compaction, api) => {
 						const files = giving("beforeCompact");
 						if (files.length === 0) return undefined;
-						const asked = { ...where(api.conversationId), reason: String(compaction.reason), instructions: compaction.instructions ?? null, messages: compaction.messages };
+						const asked = { ...where(api.conversationId), model: compaction.model ? `${compaction.model.provider}/${compaction.model.id}` : "", reason: String(compaction.reason), instructions: compaction.instructions ?? null, messages: compaction.messages };
 						for (const one of files) {
 							const said = await ask(one, "beforeCompact", "before a compaction", asked, 30_000);
 							if (!isObject(said)) continue;
 							if (said.decline === true) return { kind: "decline" as const };
 							if (typeof said.summary === "string" && said.summary.trim() !== "") return { kind: "summary" as const, summary: said.summary };
+							if (said.native === true && compaction.model) return compactCodex(compaction, api.models);
 						}
 						return undefined;
 					},
@@ -1635,11 +1637,11 @@ function hear(session: unknown, response: ProviderResponse): void {
  * still any `onResponse` the request had). Everything else is the models' own.
  */
 export function heardModels<M extends Models>(models: M): M {
-	const listen = (options: Record<string, unknown> | undefined) => {
-		const own = options?.onResponse as ((response: ProviderResponse, model: unknown) => unknown) | undefined;
+	const listen = (options?: SimpleStreamOptions): SimpleStreamOptions => {
+		const own = options?.onResponse;
 		return {
 			...options,
-			onResponse: async (response: ProviderResponse, model: unknown) => {
+			onResponse: async (response, model) => {
 				hear(options?.sessionId, response);
 				await own?.(response, model);
 			},
@@ -1650,7 +1652,8 @@ export function heardModels<M extends Models>(models: M): M {
 			const value = Reflect.get(target, name, target) as unknown;
 			if (typeof value !== "function") return value;
 			if (name === "streamSimple" || name === "stream" || name === "completeSimple" || name === "complete")
-				return (model: unknown, context: unknown, options?: Record<string, unknown>) => (value as (...args: unknown[]) => unknown).call(target, model, context, listen(options));
+				return (model: Model<Api>, context: unknown, options?: SimpleStreamOptions) =>
+					(value as (...args: unknown[]) => unknown).call(target, model, context, replay(model, listen(options)));
 			return (value as (...args: unknown[]) => unknown).bind(target);
 		},
 	});

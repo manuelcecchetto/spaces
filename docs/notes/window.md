@@ -512,3 +512,29 @@ sidebar forces a full script reload.
 2026-12-19 · The crash-reports topic counts exports separately and sent stays zero. Check the first-run question and General toggle. No endpoint or delivery consent is implied.
 
 2026-12-19 · Closing the tour no longer enqueues a second navigation. The normal finish action selects home inline; a following open is last.
+
+### Shared branches on desktop (2026-12-21)
+
+The list of spaces shown from a paired computer used to lose all parents. Resolve the published tree first,
+including folder-based nesting, then send only the nearest visible ancestor on that device. Never send a
+folder or unshared parent in the hint. The source can suggest a different parent per device (spaces.placeOn);
+this changes no grant. A receiver on an older build or with an older source gets no automatic nesting.
+
+The desktop's shown.js resolves local moves first (empty string pins a root, missing means automatic),
+then same-computer parent hints, then the group for that computer's remaining roots. Don't cache hints as
+moves. Reused rows must take new hints and missing targets must not erase a choice. Bind legacy placements
+to the first observed source identity because a client slot can be reused after Forget. Move into… →
+Follow original placement clears a move. Tested arrival, pinning, restart, source suggestion and reset
+through a pair of disposable desktop homes on one Mac. See brain/test/shown-tree.test.ts for edge cases.
+
+## What draws the window again (2026-12-21, branch window-redraws)
+
+Two things redrew the whole window for changes it does not show. `on` in `lib/bus.js` notified its view after every
+message on the bus, whatever its name, and the window listens to dozens of names: ten `typing` messages were thirteen
+draws. It now notifies only for a message of its own name. And `remote/devices` is told again every few seconds with
+when each paired device was last seen, while the window keeps only their ids and names: an `onValue` of `follow` can
+answer `SAME` (`lib/brain.js`) when nothing it draws changed, and the view is not drawn. Anything else keeps drawing as
+before. A listener that relied on being drawn for another's message must listen to that message.
+Tried: `brain/test/seed-redraws.test.ts` (both tests fail on the old files), and in a scratch window with a counter in
+`render`, ten unrelated messages: 13 draws before, 0 after. The slow sidebar found the same day in a home whose agent
+had rewritten it was already solved here (2026-12-11 above).

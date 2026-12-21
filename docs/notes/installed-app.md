@@ -172,3 +172,9 @@ local. Existing kernels need a new build for native startup, pairing and notific
 2026-12-19 · Root links are not directories to cpSync. Resolve only the source root before copying, not internal links. Exercise with an isolated linked seed.
 
 2026-12-19 · SPACES_CALL points beside brain/src, not under the editable app or the tools bin. Check from an unrelated working directory against a scratch socket.
+
+2026-12-21 · A paired native view proposal is reviewed before even checking it: check-views executes JavaScript.
+publishView takes the source repository lock, stages only approved main.js bytes in a private index, verifies the
+export, checks the view even when module discovery would miss it, rechecks local edits and authority, and updates
+the ref against the full approved parent. Keep Git acceptance separate from live promotion. desktop.test.ts cuts
+the link between dispatch and promotion, then reads the receipt from a second home.

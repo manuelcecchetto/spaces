@@ -309,3 +309,18 @@ to count but not sum. [Restart](../live-chart/restart.jpg) kept Count by Categor
 2026-12-19 · icons.test.ts compares a conflicting named import to an aliased one using the module parser.
 
 2026-12-19 · Compare frame.js look(dark).series to both theme.js palettes. Existing hosted viewer versions require a separate deployment.
+
+- 2026-12-21, a shared desktop WebView needs both its sheet and its source. Carry the literal
+  `export const fill = true;` from shown.ts through host.shown into cached rows and open steps, so the
+  viewer gives it a real height and parks it on navigation. Register the slot before its mirror arrives.
+  For selective shares the page proxy uses a device-specific address; check stamps, files, bridge calls
+  and individual subscriptions against current sharing, restoring the requesting context at delivery.
+  Never fall back to the source loopback address. Tried with two paired scratch Mac homes: assets, live
+  updates and writes over both the Apple scheme and the HTTP proxy (request schemes: false), navigation,
+  restart and withdrawal. No Windows WebView2 run. See brain/test/shown-pages.test.ts.
+
+- 2026-12-21, a space's web page published while it is open changes its address, and `seed/lib/page.js` made a new
+  WebViewState for it but only dropped the old one. The old native view stayed on the window at its last place: over
+  the next space on a Mac, over the space's own conversation on an iPhone. `Page.refresh` now releases it. Seen with
+  the old file and gone with the new one in a scratch Mac window and an iPhone 18 Pro simulator; a physical iPhone,
+  Windows and Linux were not tried. See `brain/test/page-reconnect.test.ts`.

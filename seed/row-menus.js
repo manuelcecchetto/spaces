@@ -15,11 +15,13 @@ import { openShare } from "./share.js";
 import { reviewRelease } from "./explore.js";
 import { app, chats, commands } from "./lib/brain.js";
 import { away, emit, on } from "./lib/bus.js";
+import { call } from "brain";
 import { phone } from "host";
 import { arrived, motion } from "./motion.js";
 import { depth, frame, radius, space, tone, type } from "./theme.js";
 import { ROW, button, dialog, dialogActions, dialogButton, icon, menu, menuItem, pressed, rule } from "./ui.js";
 import { INDENT, MENU, same } from "./chrome.js";
+import { nameShown, placeShown, shownPlaces } from "./shown.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {import("./main.js").Space} Space */
@@ -272,6 +274,12 @@ export const RowMenus = (Base) =>
         cx.notify();
         act(cx);
       };
+      // A space shown from another computer: only a name of this window's own (`shown.js`); the rest is its owner's.
+      if (entry.remote)
+        return [
+          menuItem({ id: `space-rename-${entry.id}`, glyph: "pencil", label: "Rename here…", onClick: then((cx) => this.renameSpace(entry, cx)) }, cx),
+          menuItem({ id: `space-move-${entry.id}`, glyph: "folder-input", label: "Move into…", onClick: (_event, cx) => ((this.moving = true), cx.notify()) }, cx),
+        ];
       // What the space adds itself (`actions` in its main.js, `lib/rows.js`), first.
       const own = rowActions(entry.actions).map((item, at) =>
         menuItem({ id: `space-own-${entry.id}-${at}`, glyph: item.glyph, label: item.label, onClick: then((cx) => this.rowAction(entry, item, cx)) }, cx),
@@ -308,6 +316,10 @@ export const RowMenus = (Base) =>
                 cx,
               ),
             ]
+          : []),
+        // A paired device sees nothing until shared; this shares the space with some of them (`spaces.showOn`).
+        ...(!away() && (this.pairedDevices ?? []).length > 0
+          ? [menuItem({ id: `space-seen-${entry.id}`, glyph: "eye", label: "Share with…", onClick: (_event, cx) => ((this.choosingSeen = true), this.loadSeen(cx), cx.notify()) }, cx)]
           : []),
         ...(this.spaceSettings.includes(entry.id)
           ? [menuItem({ id: `space-settings-${entry.id}`, glyph: "settings", label: "Settings", onClick: then(() => emit("settings", spaceSection(entry.id))) }, cx)]
@@ -396,6 +408,52 @@ export const RowMenus = (Base) =>
       ];
     }
 
+    /** What each paired device sees, read when "Seen on…" opens. @param {Context} cx */
+    loadSeen(cx) {
+      cx.spawn(async (cx) => {
+        try {
+          const list = await call("spaces.sharing", {});
+          this.seenRules = Object.fromEntries((Array.isArray(list) ? list : []).map((/** @type {any} */ one) => [one.device, one]));
+          cx.notify();
+        } catch {}
+      });
+    }
+
+    /**
+     * The menu turned into the paired devices, each ticked when the space is shared with it; a press shares or stops.
+     * @param {Space} entry @param {Context} cx
+     */
+    seenRows(entry, cx) {
+      const rules = this.seenRules ?? {};
+      const sees = (/** @type {string} */ device) => {
+        const rule = rules[device];
+        // Nothing until shared: a device with no rule sees nothing.
+        if (rule === undefined) return false;
+        return rule.only !== undefined ? rule.only.includes(entry.id) : !(rule.hidden ?? []).includes(entry.id);
+      };
+      return [
+        menuItem({ id: `space-seen-back-${entry.id}`, glyph: "chevron-left", label: `Share ${entry.name} with`, onClick: (_event, cx) => ((this.choosingSeen = false), cx.notify()) }, cx),
+        ...(this.pairedDevices ?? []).map((/** @type {{ id: string, name: string }} */ device) =>
+          menuItem(
+            {
+              id: `space-seen-${entry.id}-${device.id}`,
+              label: device.name,
+              chosen: sees(device.id),
+              onClick: (_event, cx) => {
+                const method = sees(device.id) ? "spaces.hideFrom" : "spaces.showOn";
+                this.attempt(
+                  async () => (await call(method, { space: entry.id, device: device.id }), this.loadSeen(cx), emit("sharing", null)),
+                  `${entry.name} was not changed`,
+                  { colors: tone(cx), shadows: depth(cx) },
+                );
+              },
+            },
+            cx,
+          ),
+        ),
+      ];
+    }
+
     /**
      * The menu turned into the places a space can move to: the top of the sidebar, and every space but itself, those
      * within it and the one it is in now. @param {Space} entry @param {Space[]} inside @param {string | null} now
@@ -403,11 +461,17 @@ export const RowMenus = (Base) =>
      */
     moveRows(entry, inside, now, cx) {
       const out = new Set([entry.id, ...inside.map((kid) => kid.id)]);
+      const side = entry.remote ? entry.side : undefined;
+      const grouping = !!side && this.movingAll === true;
+      const current = grouping ? shownPlaces()[`side:${side}`] ?? null : now;
       /** @param {string | null} within */
       const go = (within) => (/** @type {unknown} */ _event, /** @type {Context} */ cx) => {
         this.spaceMenu = undefined;
-        this.moving = false;
+        this.moving = this.movingAll = false;
         cx.notify();
+        // A computer's default groups roots, without erasing individual moves.
+        if (grouping) return void placeShown(`side:${side}`, within);
+        if (entry.remote) return void placeShown(entry.id, within);
         this.attempt(() => app.moveSpace(entry.id, within), `${entry.name} was not moved`, { colors: tone(cx), shadows: depth(cx) });
       };
       return [
@@ -415,14 +479,28 @@ export const RowMenus = (Base) =>
           {
             id: `space-move-back-${entry.id}`,
             glyph: "chevron-left",
-            label: `Move ${entry.name} into`,
+            label: grouping ? "Group spaces under" : `Move ${entry.name} into`,
             onClick: (_event, cx) => {
-              this.moving = false;
+              this.moving = this.movingAll = false;
               cx.notify();
             },
           },
           cx,
         ),
+        ...(side === undefined
+          ? []
+          : [
+              menuItem(
+                {
+                  id: `space-move-all-${entry.id}`,
+                  glyph: "layers",
+                  label: `Group from ${entry.sideName ?? "this computer"}`,
+                  chosen: this.movingAll === true,
+                  onClick: (_event, cx) => ((this.movingAll = !this.movingAll), cx.notify()),
+                },
+                cx,
+              ),
+            ]),
         div()
           .id(`space-move-list-${entry.id}`)
           .max_h(280)
@@ -430,10 +508,15 @@ export const RowMenus = (Base) =>
           .child(
             v_flex()
               .w_full()
-              .when(now !== null, (el) => el.child(menuItem({ id: `space-move-top-${entry.id}`, glyph: "arrow-up-to-line", label: "The top of the sidebar", onClick: go(null) }, cx)))
+              .when(entry.remote && !grouping && shownPlaces()[entry.id] !== undefined, (el) =>
+                el.child(menuItem({ id: `space-move-auto-${entry.id}`, glyph: "rotate-ccw", label: "Follow original placement", onClick: go(null) }, cx)))
+              .when(current !== null || (!!entry.remote && !grouping && shownPlaces()[entry.id] !== ""), (el) =>
+                el.child(menuItem({ id: `space-move-top-${entry.id}`, glyph: "arrow-up-to-line", label: grouping ? "Remove group" : "The top of the sidebar", onClick: go(entry.remote && !grouping ? "" : null) }, cx)))
               .children(
-                this.spaces
-                  .filter((other) => !out.has(other.id) && other.id !== now && other.failure === undefined)
+                this.navSpaces
+                  // No group inside its own computer. A local SPACE.md can only name a local parent.
+                  .filter((other) => !out.has(other.id) && other.id !== current && other.failure === undefined &&
+                    (grouping ? other.side !== side : entry.remote || !other.remote))
                   .map((other) => menuItem({ id: `space-move-to-${entry.id}-${other.id}`, glyph: other.glyph, label: other.name, onClick: go(other.id) }, cx)),
               ),
           ),
@@ -448,6 +531,7 @@ export const RowMenus = (Base) =>
       const save = (this.named = () => {
         window.close_dialog();
         const next = name.value().trim();
+        if (entry.remote) return void (next !== entry.name && nameShown(entry.id, next));
         if (next !== "" && next !== entry.name) this.attempt(() => app.renameSpace(entry.id, next), `${entry.name} was not renamed`, look);
       });
       window.open_dialog(() =>

@@ -289,3 +289,6 @@ to a record. Vision can misread punctuation: it read the slash in “100 / 100�
 2026-12-19 · answer-shapes.test.ts checks local filenames with spaces and optional titles outside fences. Match the same key in lib/pictures.js.
 
 2026-12-19 · At 386 points inspect a 31-day chart. Above ten columns the plot uses three category labels and a shared scale instead of one text box per bar.
+
+2026-12-21 · Both shapes of chat.entries expose only a boolean for native compaction, not the provider state.
+The recall index already uses only the model text of a compaction. Test: brain/test/codex-compaction.test.ts.

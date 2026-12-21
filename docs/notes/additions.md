@@ -183,3 +183,7 @@ Unlike data_keys this query never needs live catalogue reads. The agent sees cou
 only the local host may request the named report, change a reference or disconnect.
 
 2026-12-19 · finish.test.ts checks a support conversation and the writer. data.about is last-writer evidence: a subsequent non-agent write relinquishes the reminder.
+
+2026-12-21 · A beforeCompact policy can opt in to provider-native compaction by model. The file chooses; the
+provider request runs outside the file's 30-second budget, under task cancellation and a 90-second deadline.
+No seed policy opts in. See [the transport and regression checks](models-and-tools.md#2026-12-21--native-chatgpt-checkpoints).

@@ -1,0 +1,74 @@
+diff --git a/node_modules/@earendil-works/pi-durable/dist/harness/types.d.ts b/node_modules/@earendil-works/pi-durable/dist/harness/types.d.ts
+--- a/node_modules/@earendil-works/pi-durable/dist/harness/types.d.ts
++++ b/node_modules/@earendil-works/pi-durable/dist/harness/types.d.ts
+@@ -1131,4 +1131,6 @@
+      */
+     beforeCompact(compaction: {
++        readonly model: Model<Api>;
++        readonly signal: AbortSignal;
+         readonly reason: CompactionReason;
+         readonly entries: readonly EntryRecord[];
+@@ -1141,4 +1143,6 @@
+         readonly kind: "summary";
+         readonly summary: string;
++        readonly native?: JsonObject;
++        readonly usage?: Usage;
+     }>;
+ }
+diff --git a/node_modules/@earendil-works/pi-durable/dist/harness/compaction.js b/node_modules/@earendil-works/pi-durable/dist/harness/compaction.js
+--- a/node_modules/@earendil-works/pi-durable/dist/harness/compaction.js
++++ b/node_modules/@earendil-works/pi-durable/dist/harness/compaction.js
+@@ -75,4 +75,5 @@
+             const { reason, instructions } = task.input;
+             const compaction = {
++                model, signal: runtime.signal,
+                 reason,
+                 entries: view.entries.slice(0, cut),
+@@ -89,5 +90,5 @@
+                 return complete(runtime, context);
+             if (decision?.kind === "summary")
+-                return place(runtime, firstKept, decision.summary, context);
++                return place(runtime, firstKept, decision, ref, context);
+             const request = {
+                 attempt: 1,
+@@ -378,6 +379,11 @@
+ }
+ /** Place a summary supplied by a hook in its own commit. */
+-async function place(runtime, firstKept, summary, context) {
+-    await runtime.commit(async (tx, current) => placeSummary(tx, runtime, current, await tx.doc(LiveDoc, runtime.conversationId), firstKept, summary), context);
++async function place(runtime, firstKept, decision, ref, context) {
++    runtime.signal.throwIfAborted();
++    await runtime.commit(async (tx, current) => {
++        if (decision.usage)
++            await recordUsage(tx, runtime.conversationId, "models", `${ref.provider}/${ref.modelId}`, decision.usage);
++        return placeSummary(tx, runtime, current, await tx.doc(LiveDoc, runtime.conversationId), firstKept, decision.summary, decision.native);
++    }, context);
+ }
+ /**
+@@ -387,5 +393,5 @@
+  * REMINDER: nothing else may append to a busy conversation, so every non-blocking summary goes through admission.
+  */
+-async function placeSummary(tx, runtime, current, live, firstKept, summary) {
++async function placeSummary(tx, runtime, current, live, firstKept, summary, native) {
+     removeCompactionStatus(live, runtime.taskId);
+     delete live.compactionFailure;
+@@ -395,5 +401,5 @@
+         head: firstKept,
+         model: [{ role: "user", content: [{ type: "text", text }], timestamp: runtime.now() }],
+-        data: { reason: current.input.reason },
++        data: { reason: current.input.reason, ...(native ? { native } : {}) },
+     };
+     const result = current.owner === undefined
+diff --git a/node_modules/@earendil-works/pi-durable/dist/harness/generation.js b/node_modules/@earendil-works/pi-durable/dist/harness/generation.js
+--- a/node_modules/@earendil-works/pi-durable/dist/harness/generation.js
++++ b/node_modules/@earendil-works/pi-durable/dist/harness/generation.js
+@@ -154,4 +154,9 @@
+                 onPayload: (payload) => providerPayload(runtime, model, payload, context),
+             };
++            // Only the active, unedited head at this request's cutoff. Never put provider state in messages.
++            const head = view.head;
++            if (head?.kind === "pi.compaction" && head.data?.native?.provider === model.provider &&
++                head.data.native.api === model.api && messages.includes(head.model[0]))
++                options.nativeHead = { state: head.data.native, message: head.model[0] };
+             const message = await streamResponse(runtime, model, messages, options, attempt, context);
+             const request = { attempt, compacted, model: ref, thinkingLevel, cutoff, messages: view.messages };

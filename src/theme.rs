@@ -193,6 +193,12 @@ const DECLARATIONS: &str = r#"
      */
     export function show(id: string): void;
     /** Ask the phone to present conversations across pairings, without exposing another app's titles. */
+    /**
+     * The spaces paired computers show on this device (`spaces.showOn` there): which side holds each, its name and
+     * icon, full-sheet hint (fill), nearest shared parent (within) on that side, and whether that computer answers now. A `shown` message on the bus says it changed.
+     * Draw one with `SpaceFrom(SpaceFromState(side, "spaces/<space>/main.js"))`.
+     */
+    export function shown(): { side: string; source: string | null; sideName: string; space: string; name: string; icon: string | null; fill: boolean; within: string | null; online: boolean }[];
     export function phoneChats(): boolean;
     /** Forgets a paired computer of `spaces()`: its connection ends and the copy of its app goes. */
     export function forget(id: string): void;
@@ -326,6 +332,7 @@ pub fn export() {
 /// The module for one of the Spaces a window can show (`sides.rs`): what a copy of that side's app asks of the window
 /// (its theme, its backdrop) applies while it is the one in sight. `None` is a run with no sides, such as a check.
 pub fn module(side: Option<Arc<Side>>) -> HostModule {
+    let personal = crate::DESKTOP && side.as_ref().is_some_and(|side| side.here);
     let picker = side.clone();
     let connection = side.clone();
     let (theming, behind, whose, linked, sided, switching, leaving, listed, barred) =
@@ -576,6 +583,36 @@ pub fn module(side: Option<Arc<Side>>) -> HostModule {
                 ("personal".into(), HostValue::Bool(listed.as_ref().is_some_and(|side| side.here))),
                 ("list".into(), HostValue::Array(list)),
             ]))
+        })
+        .function("shown", move |_| {
+            // Every paired computer's spaces shown on this device, with which side holds each and whether it answers.
+            // Not the side the window shows: its spaces are the window's own already (a phone's chosen computer).
+            let mounted = crate::sides::shown().map(|side| side.id.clone());
+            let list = crate::sides::all()
+                .into_iter()
+                .filter(|side| !side.here && Some(&side.id) != mounted.as_ref())
+                .flat_map(|side| {
+                    // Reusing a client slot must not transfer its sidebar preferences. Same opaque
+                    // identity as local storage; don't hand other mounted apps an identifier.
+                    let source = personal.then(|| side.data.file_name()?.to_str().map(str::to_owned)).flatten();
+                    let rows = side.shown.lock().unwrap().as_array().cloned().unwrap_or_default();
+                    rows.into_iter().filter_map(move |row| {
+                        let space = row["space"].as_str()?.to_owned();
+                        Some(HostValue::Object(vec![
+                            ("side".into(), HostValue::Str(side.id.clone())),
+                            ("sideName".into(), HostValue::Str(side.name())),
+                            ("source".into(), source.clone().map_or(HostValue::Null, HostValue::Str)),
+                            ("space".into(), HostValue::Str(space.clone())),
+                            ("name".into(), HostValue::Str(row["name"].as_str().unwrap_or(&space).to_owned())),
+                            ("icon".into(), row["icon"].as_str().map_or(HostValue::Null, |icon| HostValue::Str(icon.to_owned()))),
+                            ("fill".into(), HostValue::Bool(row["fill"] == true)),
+                            ("within".into(), row["within"].as_str().map_or(HostValue::Null, |id| HostValue::Str(id.to_owned()))),
+                            ("online".into(), HostValue::Bool(side.brain.connected())),
+                        ]))
+                    }).collect::<Vec<_>>()
+                })
+                .collect();
+            Ok(HostValue::Array(list))
         })
         .function("phoneChats", move |_| {
             let available = in_sight(&picker) && crate::kernel::multiple_hosts();

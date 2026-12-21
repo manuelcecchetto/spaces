@@ -56,9 +56,14 @@ function load(): Store {
 	}
 }
 
+/** Who is told when the paired devices change (`shown.ts`: a new device sees its spaces at once). */
+const devicesChanged: (() => void)[] = [];
+export const onDevices = (listener: () => void): void => void devicesChanged.push(listener);
+
 function save(store: Store): void {
 	writeFileSync(STORE, `${JSON.stringify(store, null, "\t")}\n`, { mode: 0o600 });
 	chmodSync(STORE, 0o600);
+	for (const listener of devicesChanged) listener();
 	publish("remote/devices", devices(store));
 	publish("remote/host", hostOf(store));
 }

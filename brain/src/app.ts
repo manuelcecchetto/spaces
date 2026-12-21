@@ -6,11 +6,11 @@
 // a tree that passes is committed and exported as the new published copy. So the window only ever runs code that was
 // checked and committed, what another conversation is still writing stays out, and every state it ran can be
 // returned to.
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { promisify } from "node:util";
-import { ADDITIONS, APP, CHECKS, HOST_EXE, LIVE } from "./home.ts";
+import { ADDITIONS, APP, CHECKS, HEADLESS, HOST_EXE, LIVE } from "./home.ts";
 import { caller, type Json } from "./rpc.ts";
 import { publish as announce, current } from "./topics.ts";
 import { HINT as HINT_FILE, hintProblems, placed, type Placed } from "./hints.ts";
@@ -416,7 +416,10 @@ async function checkShare(directory: string, entries: string[]): Promise<string[
 	let stdout = "";
 	let stopped: string | undefined;
 	try {
-		stdout = (await run(HOST_EXE, ["check-views", directory, ...entries], { timeout: 30_000 + 5_000 * entries.length, maxBuffer: 16 * 1024 * 1024 })).stdout;
+		// With no window to open a hidden one in, the views are drawn on the runtime's in-memory platform instead: the
+		// same load and draw, the platform's own text measuring, no desktop session (`windowless` in src/checks.rs).
+		const env = HEADLESS ? { ...process.env, SPACES_CHECK_WINDOWLESS: "1" } : process.env;
+		stdout = (await run(HOST_EXE, ["check-views", directory, ...entries], { timeout: 30_000 + 5_000 * entries.length, maxBuffer: 16 * 1024 * 1024, env })).stdout;
 	} catch (error) {
 		const failure = error as { stdout?: string; stderr?: string; message: string };
 		stdout = failure.stdout ?? "";
@@ -533,6 +536,73 @@ async function untouched(space: string): Promise<void> {
 	if ((await git("status", "--porcelain", "--", `spaces/${space}`)) !== "")
 		throw new Error("The agent is changing this space right now. Try again when it is done.");
 }
+
+/** A paired proposal is never a path or a working copy. Read only the published
+ * regular file, at the exact full revision its owner will be asked to approve. */
+function viewBytes(root: string, space: string) {
+	const dir = join(root, "spaces", space);
+	const file = join(dir, ENTRY);
+	if (!lstatSync(join(root, "spaces")).isDirectory() || !lstatSync(dir).isDirectory() ||
+		!lstatSync(file).isFile() || lstatSync(file).size > 128 * 1024) throw Error("Unsupported view.");
+	return readFileSync(file);
+}
+
+async function currentView(space: string) {
+	if (!/^[a-z0-9][a-z0-9-]*$/.test(space) || !listSpaces().includes(space)) throw Error("Unknown view.");
+	const base = await git("rev-parse", "HEAD");
+	if (readFileSync(`${LIVE}.commit`, "utf8") !== base) throw Error("Not live.");
+	const bytes = viewBytes(LIVE, space);
+	const path = `spaces/${space}/${ENTRY}`;
+	if (await git("hash-object", "--no-filters", join(LIVE, path)) !== await git("rev-parse", base + ":" + path))
+		throw Error("Not live.");
+	return { base, source: bytes.toString("utf8") };
+}
+
+export const viewBase = (space: string) => exclusive(() => currentView(space)).catch(() => {
+	throw Error("Source view unavailable.");
+});
+
+/** Only after exact source approval: stage immutable bytes in a private index.
+ * A local edit during the runtime check must survive, even inside this space. */
+export const publishView = (space: string, proposal: { base: string; source: string },
+	authorize: () => void, committed: (revision: string) => void) => exclusive(async () => {
+	authorize();
+	const { base, source } = await currentView(space);
+	if (proposal.base !== base || source === proposal.source || !HOST_EXE) throw Error("Cannot publish this revision.");
+	await untouched(space);
+	const path = `spaces/${space}/${ENTRY}`;
+	const file = join(APP, path);
+	const mode = (await git("ls-tree", base, "--", path)).split(" ")[0];
+	if (mode !== "100644" && mode !== "100755") throw Error("Not an ordinary view.");
+	mkdirSync(CHECKS, { recursive: true });
+	const index = join(CHECKS, `index-${process.pid}-${++scratch}`);
+	let checked: string | undefined;
+	try {
+		await gitWithIndex(index, "read-tree", base);
+		const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: APP, input: proposal.source }).toString().trim();
+		await gitWithIndex(index, "update-index", "--cacheinfo", mode, blob, path);
+		const tree = await gitWithIndex(index, "write-tree");
+		const fresh = await added(tree);
+		const verify = (directory: string) => {
+			authorize();
+			if (!viewBytes(directory, space).equals(Buffer.from(proposal.source))) throw Error("View changed.");
+		};
+		checked = await check(tree, [path], true, fresh, { keep: true, reviewed: verify });
+		const revision = await git("commit-tree", tree, "-p", base, "-m", "Update the shared view of " + space, "-m", `${BY}: ${caller()}`);
+		await untouched(space);
+		if (!checked || !viewBytes(APP, space).equals(Buffer.from(source))) throw Error("Local edit.");
+		verify(checked);
+		// Revocation and the compare-and-swap have no asynchronous gap.
+		execFileSync("git", ["update-ref", "HEAD", revision, base], { cwd: APP });
+		committed(revision);
+		if (viewBytes(APP, space).equals(Buffer.from(source))) writeFileSync(file, proposal.source);
+		await git("reset", "--quiet", "HEAD", "--", path);
+		await goLive(checked);
+	} finally {
+		rmSync(index, { force: true });
+		if (checked) rmSync(checked, { recursive: true, force: true });
+	}
+});
 
 /** Layout-only change. Compare again under the repository lock after local inference. */
 export const replaceView = (id: string, before: string, next: string) => exclusive(async () => {
@@ -700,7 +770,7 @@ async function added(tree: string): Promise<Map<string, Set<number>>> {
  */
 async function check(
 	tree: string, changed: readonly string[], references: boolean, fresh: ReadonlyMap<string, ReadonlySet<number>>,
-	{ keep, allViews }: { keep?: boolean; allViews?: boolean } = {},
+	{ keep, allViews, reviewed }: { keep?: boolean; allViews?: boolean; reviewed?: (directory: string) => void } = {},
 ): Promise<string | undefined> {
 	const directory = join(CHECKS, `${process.pid}-${++scratch}`);
 	let passed = false;
@@ -713,7 +783,12 @@ async function check(
 		} catch (error) {
 			throw new PublishError(`${MANIFEST} is not valid JSON: ${String(error)}`);
 		}
-		const failures = await checkViews(directory, allViews ? viewModules(directory) : viewsReached(directory, changed));
+		const entries = allViews ? viewModules(directory) : viewsReached(directory, changed);
+		if (reviewed) {
+			reviewed(directory);
+			for (const path of changed) if (!entries.includes(path)) entries.push(path);
+		}
+		const failures = await checkViews(directory, entries);
 		// Where a space works must exist, and what it is within must be a space, without a loop.
 		failures.push(...hintProblems(directory, spacesIn(directory)));
 		// What a space's buttons run must be declared in a shape that can run.

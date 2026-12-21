@@ -42,10 +42,16 @@ pub struct Side {
     pub brain: Arc<Brain>,
     pub bus: Arc<Bus>,
     pub recent: Mutex<Vec<crate::kernel::RecentChat>>,
+    /// What this paired computer shows on this device (`shown/<device>` of its brain, `brain/src/shown.ts`):
+    /// `[{ space, name, icon }]`, empty until it shows something.
+    pub shown: Mutex<serde_json::Value>,
     /// The published copy of this computer's own app, once its brain said where it is.
     live: Mutex<Option<PathBuf>>,
     // Cold notification clicks wait for this side's window, not any other ready copy.
     pending: Mutex<Option<Vec<(String, serde_json::Value)>>>,
+    /// The commit of this paired computer's app the copy on this device holds, once mirrored: a look its brain asks
+    /// of this window is drawn only from the commit it names (`look/<device>`, `Kernel::follow_device_looks`).
+    pub mirrored: Mutex<Option<String>>,
 }
 
 impl Side {
@@ -65,7 +71,7 @@ impl Side {
                 }
             }));
         }
-        Arc::new(Self { id, home, data, device, here, brain, bus, recent: Mutex::default(), live: Mutex::new(None), pending: Mutex::new(Some(Vec::new())) })
+        Arc::new(Self { id, home, data, device, here, brain, bus, recent: Mutex::default(), shown: Mutex::new(serde_json::Value::Array(Vec::new())), live: Mutex::new(None), pending: Mutex::new(Some(Vec::new())), mirrored: Mutex::new(None) })
     }
 
     pub fn navigate(&self, name: &str, value: serde_json::Value) {

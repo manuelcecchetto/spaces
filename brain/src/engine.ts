@@ -7,12 +7,12 @@ const object = (value: unknown): value is Record<string, unknown> => value !== n
 
 /**
  * Pi Durable's settings from what config.json's `engine` holds: only the fields they know, each of the type they take.
- * Anything else is left out, so a typo leaves the engine's default instead of failing every run; nothing at all is the
- * engine's defaults, as before there was this.
+ * Spaces runs each reply's tool calls in order unless the home explicitly opts into parallel rounds.
  */
 export function engineSettings(given: unknown): HarnessSettings {
-	if (!object(given)) return {};
-	const out: Record<string, unknown> = {};
+	const out: Record<string, unknown> = { toolExecution: "sequential" };
+	if (!object(given)) return out;
+	if (given.toolExecution === "parallel") out.toolExecution = "parallel";
 	if (object(given.retry)) out.retry = given.retry;
 	if (object(given.compaction)) out.compaction = given.compaction;
 	if (typeof given.restartLimit === "number" && given.restartLimit >= 1) out.restartLimit = given.restartLimit;

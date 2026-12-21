@@ -534,3 +534,50 @@ its jump button behind the tabs. A held Ask gesture needs the dock gone before r
 Tested on a 402-point iOS 27.2 simulator with a paired scratch home. Use XCTest for
 UIKit taps; GPUI input alone cannot exercise native buttons. Check a run and a chat
 scrolled away from the latest message, then repeat with the software keyboard visible.
+
+### 2026-12-21 · A brain with no window: publish, show and look
+
+`SPACES_HEADLESS=1` brains (a server, a PC reached only over ssh) had no window, so publish failed its check
+("cannot open windows while headless"), show broadcast to nobody, and look waited 20 s for "no window answered".
+Publish keeps its check on the brain: with `HEADLESS`, `checkShare` sets `SPACES_CHECK_WINDOWLESS=1` and
+`src/checks.rs` draws each view on gpui's in-memory platform (same views pass, same broken renders and unknown
+style methods fail). The check is never handed to a client: a client could lie, and it holds the old revision.
+Show and look go to the paired device whose window wrote last in the conversation (`chats.lastWriter`), only on a
+headless brain; a brain with a window still broadcasts on `ui`, so older phones keep working. Show posts on
+`ui/<device>`; the kernel turns it into `shown-open` on the window's own bus and `main.js` opens the `~side~space`
+row inside that window, never switching sides. Look publishes `look/<device>` with the commit just published and
+`stage/<device>` (the gate rewrites the device's `stage` watch to it); the kernel draws on a stage from that side's
+mirror only if its copy is that commit, and answers `host.looked` with base64 `pictures`, never paths. Only the
+asked device's answer is heard. Steps are refused there: they run live handlers and would write the brain's data
+from a window that only views it. `ui/`, `look/` and `stage/` topics of another device are refused in `watch`.
+With no device behind the turn, show and look say so instead of "Shown" or the timeout.
+Tried between a headless brain on the PC and a scratch Mac client on its own home: publish refused a dangling link
+then went live, show opened the space as its row in the Mac's window, look came back as a 1400×615 picture of it,
+and the failures read as written. Open: a device shown only some spaces cannot start a conversation there.
+
+### 2026-12-21 · The viewer's own agent in another computer's shared spaces
+
+Decided by the owner: when someone has only some of a brain's spaces, their own AI answers, not the brain's. The
+viewer's brain reads each pairing a desktop keeps beside its home (`<home> Client*/pairing.json`, `paired.ts`) and
+opens the same sealed session a window does; `paired_spaces` lists what each computer shares, and `data_get`,
+`data_set`, `data_add`, `data_edit`, `data_keys` take `computer`. Nothing here is a permission: the other brain's
+`shown.ts` gate decides every request, and now trims `data.keys` to the shared spaces' keys (it listed every key
+before). No publish or updater runs there. `brain/test/paired.test.ts` drives it over the real link; removing the
+trim fails it. Tried with a Mac scratch window paired to a headless PC brain sharing only one of two spaces: the
+Mac's agent listed and changed the shared one there, and both reads and writes of the other were refused.
+
+## Presence on a shown space (2026-12-21)
+
+One source, one managed object. Its multiplayer topic carries only a wakeup. A fresh read checks the device again; a known version transfers presence alone. The server stamps the paired device, the client chooses a view ID. Keep cursor coordinates in the document’s frame and discard stale text positions. Hiding the space clears that device’s positions, wakes the view and invalidates old requests even if it is shown again. This is not person-level identity or a replacement for the existing trust required to pair.
+
+Tried three sealed loopback pairings with two writers and a reader, disconnect, expiry and hide during inference, plus clicks in a disposable native Mac space. Not a physical phone test.
+
+- 2026-12-21, a desktop-only component broke iPhone startup. An older phone loads the
+  Mac's newer window even though it has no SpaceFrom exports. A named import in
+  seed/shown.js failed while linking, before host.shown could be checked. Use a
+  namespace and check both constructors before listing secondary rows or mounting
+  one. The primary paired home still supplies the phone's normal spaces and pages.
+  Reproduced the exact missing export on an older iPhone simulator binary. Without
+  changing that binary, checked recovery, cold launch, a native space and a WebView
+  with a live update from a paired scratch Mac. brain/test/shown-tree.test.ts links
+  the module against both complete and incomplete component sets.

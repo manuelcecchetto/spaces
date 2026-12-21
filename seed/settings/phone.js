@@ -78,7 +78,21 @@ export default class PhoneSettings extends View {
     /** What Enter in the field does: the open dialog's save. */
     this.named = () => undefined;
     this.name.on("submit", () => this.named());
-    follow(cx, "remote/devices", (list) => {
+    /** What each paired device sees (`spaces.sharing`): { "<device id>": { hidden?, only?, names } }. */
+    this.sharing = /** @type {Record<string, { hidden?: string[], only?: string[], names?: Record<string, string> }>} */ ({});
+    const sharing = (/** @type {Context} */ cx) =>
+      cx.spawn(async (cx) => {
+        try {
+          const list = await call("spaces.sharing", {});
+          this.sharing = Object.fromEntries((Array.isArray(list) ? list : []).map((/** @type {any} */ one) => [one.device, one]));
+          cx.notify();
+        } catch {}
+      });
+    // Asked again when the spaces or the devices change: hiding one from its menu shows here.
+    follow(cx, "spaces", (_ids, cx) => sharing(cx));
+    on(cx, "sharing", (_value, cx) => sharing(cx));
+    follow(cx, "remote/devices", (list, cx) => {
+      sharing(cx);
       this.devices = Array.isArray(list) ? list : [];
       // Its phone connected: the code is done with.
       if (this.devices.some((device) => device.id === this.shown?.id && device.seen !== null)) this.shown = null;
@@ -188,10 +202,10 @@ export default class PhoneSettings extends View {
             ? "It no longer knows this device. Pair it again, or forget it."
             : !one.connected
               ? one.id === all?.showing ? "Reconnecting…" : "Not reachable now. Spaces needs to be open there, on the same network or Tailscale."
-              : one.id === all?.showing ? "Shown in this window now" : "Connected",
+              : one.id === all?.showing ? "This window's spaces" : "Connected · its shared spaces are in your sidebar",
           control: h_flex()
             .gap(space.sm)
-            .when(client && one.id !== all?.showing, (el) => el.child(button({ id: `computer-show-${index}`, label: "Show", onClick: () => all?.show(one.id) }, cx)))
+            // No "Show": the window stays this device's own; that computer's shared spaces come in as rows (`shown.js`).
             .child(button({ id: `computer-forget-${index}`, label: "Forget", onClick: (_event, cx) => this.forget(one, cx) }, cx)),
         },
         cx,
@@ -255,12 +269,26 @@ export default class PhoneSettings extends View {
       .child(this.computers(cx));
   }
 
+  /** What a paired device sees, in words. Hide a space from its menu, or ask the agent. @param {string} id */
+  sees(id) {
+    const rule = this.sharing[id] ?? { only: [] };
+    const named = (/** @type {string[]} */ ids) => ids.map((one) => rule.names?.[one] ?? one).join(", ");
+    if (rule.only !== undefined) return rule.only.length === 0 ? "Nothing shared" : `Shared: ${named(rule.only)}`;
+    const hidden = rule.hidden ?? [];
+    return hidden.length === 0 ? "Everything shared" : `Everything shared but ${named(hidden)}`;
+  }
+
+  /** Whether everything is shared with a device. @param {string} id */
+  everything(id) {
+    return this.sharing[id]?.hidden !== undefined;
+  }
+
   /** @param {Context} cx */
   render(cx) {
     if (away()) return this.connected(cx);
     const colors = tone(cx);
     const paired = this.devices.filter((device) => device.seen !== null);
-    return page(name, "Pair only your own devices. A paired device can access your spaces and agent. To share individual spaces, use an invitation instead.", cx)
+    return page(name, "Pair only your own devices. A paired device sees nothing until you share: one space from its menu (Share with…), or everything here.", cx)
       .child(
         settingsGroup(
           null,
@@ -321,9 +349,24 @@ export default class PhoneSettings extends View {
               setting(
                 {
                   title: device.name,
-                  words: device.connected ? "Connected now" : `Last connected ${ago(device.seen ?? 0) === "now" ? "just now" : `${ago(device.seen ?? 0)} ago`}`,
+                  words: `${device.connected ? "Connected now" : `Last connected ${ago(device.seen ?? 0) === "now" ? "just now" : `${ago(device.seen ?? 0)} ago`}`} · ${this.sees(device.id)}`,
                   control: h_flex()
                     .gap(space.sm)
+                    .child(
+                      button(
+                        {
+                          id: `phone-share-all-${device.id}`,
+                          label: this.everything(device.id) ? "Stop sharing all" : "Share everything",
+                          onClick: (_event, cx) =>
+                            void cx.spawn(async (cx) => {
+                              await call("spaces.shareAll", { device: device.id, all: !this.everything(device.id) }).catch(() => undefined);
+                              emit("sharing", null);
+                              cx.notify();
+                            }),
+                        },
+                        cx,
+                      ),
+                    )
                     .child(button({ id: `phone-rename-${device.id}`, label: "Rename", onClick: (_event, cx) => this.rename(device, cx) }, cx))
                     .child(button({ id: `phone-forget-${device.id}`, label: "Forget", onClick: (_event, cx) => this.unpair(device, cx) }, cx)),
                 },

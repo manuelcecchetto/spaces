@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { liveRows } from "../../seed/lib/live-rows.js";
+import { humanRead } from "../../seed/lib/source-pins.js";
 import { Client } from "../src/connections/client.ts";
 import { Sources, type Projection } from "../src/connections/sources.ts";
 import { catalogue } from "../src/connections/catalogue.ts";
@@ -343,4 +345,36 @@ test("a revocation fences a pending approval at the protected write", async (t) 
 	hold.resolve();
 	assert.equal(await applying, "failed");
 	assert.equal(changed, false);
+});
+
+
+test("paired and desktop rows distinguish identical IDs, read fresh records, and disappear after revocation", async t => {
+ const { host, reader, act, offer, accept, data, spaces } = fixture(t);
+ const a = await accept(await offer({ model: false }), false);
+ const b = await act(reader, "connect", { invite: await offer({ model: false }), name: "Second", model: false });
+ const pins = [a,b].map(({anchor},i) => ({ anchor, kind: "brain", name: "Desk", id: String(i) }));
+ const tasks: Promise<void>[] = [];
+ let tick: any, link: any;
+ const cx = { notify() {}, spawn(fn: any) { tasks.push(fn(cx)); }, timer: { every(_: number, fn: any) { tick = fn; } } };
+ const send = (cmd: any) => act(reader,cmd.op,cmd);
+ const list = liveRows(cx, send, () => true, (_: any, _event: string, fn: any) => { link = fn; });
+ list.reset(pins,cx);
+ await Promise.all(tasks);
+ const rows = () => list.rows(pins).filter((r: any) => r.item);
+ assert.equal(rows().length,4);
+ assert.equal(new Set(rows().map((r: any) => r.rowKey)).size,4);
+ assert.ok(rows().every((r: any) => r.item.startsWith("s:")));
+ const target = rows()[0];
+ assert.match(JSON.stringify(await humanRead(send,target)),/bay 7/);
+ data["studio/brief"] = "bay 8";
+ assert.match(JSON.stringify(await humanRead(send,target)),/bay 8/);
+ spaces.push("later");
+ tick(cx); await Promise.all(tasks);
+ assert.equal(rows().length,6);
+ for (const { id } of (await act(host,"manage")).grants) await act(host,"revoke",{id});
+ tick(cx); await Promise.all(tasks);
+ assert.equal(rows().length,0);
+ await assert.rejects(humanRead(send,target));
+ link({up:false},cx);
+ assert.equal(rows().length,0);
 });

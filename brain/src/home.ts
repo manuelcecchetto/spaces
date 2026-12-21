@@ -28,6 +28,8 @@ export const CONFIG = join(HOME, "config.json");
 
 /** The host executable, which also checks a space and prints the guide for writing one. */
 export const HOST_EXE = process.env.SPACES_HOST_EXE;
+/** A brain started with no window (`SPACES_HEADLESS=1`): a service, a server, a computer nobody is logged in to. */
+export const HEADLESS = process.env.SPACES_HEADLESS === "1";
 
 export type Config = {
 	/** `provider/modelId` of a model pi is logged in to. */
@@ -86,7 +88,7 @@ export type Config = {
 	 * The conversation engine's run policy, as Pi Durable's `HarnessSettings` names it: `retry` ({ enabled, maxRetries,
 	 * baseDelayMs, maxAgentDelayMs }), `compaction` ({ enabled, reserveTokens, keepRecentTokens, backgroundTokens,
 	 * modelOverrides }), `restartLimit`, `afterFailedRun` ("keep" | "continue" | "withdraw"), `steeringMode` and
-	 * `followUpMode` ("all" | "one-at-a-time"). Absent fields keep the engine's defaults.
+	 * `followUpMode` ("all" | "one-at-a-time"), `toolExecution` ("sequential" by default or "parallel").
 	 */
 	readonly engine?: Readonly<Record<string, unknown>>;
 	/**

@@ -1,7 +1,7 @@
 // What keeps the store from growing with every write (`data.ts`): a key holds its newest value and no history, and a
 // write that changes nothing is not stored. Run: `node --test brain/test/*.test.ts`.
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -132,9 +132,13 @@ test("a value says who changed it last, with no history, and every change is tol
 
 test("the store's history is dropped by pi-durable itself, not by a patch of ours that an upgrade could lose", async () => {
 	// `#clear` in pi-durable's storage/sqlite/commit.js drops a document's older revisions when it stores a full copy;
-	// it is the same in 1.5.2 and 1.7.0. Only the Claude Code provider is patched here (`postinstall`).
+	// it is the same in 1.5.2 and 1.7.0. The native checkpoint patch may touch only the harness, not storage.
 	const patches = readdirSync(new URL("../patches/", import.meta.url));
-	assert.deepEqual(patches.filter((file) => !file.startsWith("@earendil-works+pi-claude-code+")), []);
+	const other = patches.filter((file) => !file.startsWith("@earendil-works+pi-claude-code+"));
+	assert.deepEqual(other, ["@earendil-works+pi-durable+1.7.0.patch"]);
+	const diff = readFileSync(new URL(`../patches/${other[0]}`, import.meta.url), "utf8");
+	for (const line of diff.split("\n").filter(line => /^(---|\+\+\+) /.test(line)))
+		assert.match(line, /\/pi-durable\/dist\/harness\/(compaction.js|generation.js|types.d.ts)$/);
 	const { harness, path, done } = await store();
 	try {
 		for (let n = 0; n < 5; n++) await setData(harness, "test/kept", { n }, context);

@@ -38,6 +38,10 @@ import { loginEnv } from "./shell.ts";
 import { caller, handle, type Json, listen, methods, settled } from "./rpc.ts";
 import { parkedQuestions, startCalls } from "./calls.ts";
 import { startRemote } from "./remote.ts";
+import { startMultiplayer } from "./multiplayer.ts";
+import { connectionInference } from "./connections/provider.ts";
+import { startDesktop } from "./desktop.ts";
+import { startShown } from "./shown.ts";
 import { repairLiveDocuments } from "./recover.ts";
 import { LOCAL, LOCAL_MODEL, localChoice } from "./on-device.ts";
 import { loadDevModel } from "./dev-model.ts";
@@ -307,6 +311,7 @@ const { registry, refresh: refreshApp } = createAgentRegistry({
 	ask: (chat, question, options, secret) => chats.ask(chat, question, options, secret),
 	park: (chat, question) => chats.park(chat, question),
 	unpark: (chat, id) => chats.unpark(chat, id),
+	writer: (chat) => chats.lastWriter(chat),
 });
 /** Settings shows the brain's state once it is seeded; a change before that is in the first value. */
 let settingsSeeded = false;
@@ -387,8 +392,7 @@ harness = await Harness.open(
 		// Each request also tells the additions the provider's status and headers (`afterResponse`'s `response`).
 		models: borrowedModels(heardModels(models)),
 		registry,
-		// The engine's run policy (retry, compaction, restartLimit, afterFailedRun, steeringMode, followUpMode), from
-		// config.json's `engine`, read at each use; nothing there leaves the engine's defaults.
+		// Read the home's engine policy at each use, including the default order of tool calls.
 		settings: () => {
 			const policy = engineSettings(readConfig().engine);
 			// The local provider fits recent turns itself. A coding-agent summary alone can exceed its window.
@@ -577,9 +581,10 @@ handle("host.looked", (params) => {
 		looked(params.n, {
 			path: typeof params.path === "string" ? params.path : undefined,
 			paths: Array.isArray(params.paths) ? params.paths.filter((path) => typeof path === "string") : undefined,
+			pictures: Array.isArray(params.pictures) ? params.pictures.filter((one) => typeof one === "string") : undefined,
 			cut: params.cut === true,
 			error: typeof params.error === "string" ? params.error : undefined,
-		});
+		}, caller());
 	return null;
 });
 // The same picture the agent's `look` gets, for a client that wants to see the window, or one space on its own.
@@ -1208,6 +1213,9 @@ await loadAdditions(await head());
 whenLive((commit) => void loadAdditions(commit));
 
 startRemote();
+startShown();
+startDesktop();
+startMultiplayer(harness, context, connectionInference(models));
 // The crash logs of earlier runs: reported, or waiting for the person's answer (`crash-reports.ts`).
 settleCrashReports();
 const stopListening = listen(SOCKET);
@@ -1219,7 +1227,6 @@ let workspace: import("./connections/client.ts").Client | undefined;
 let loading: Promise<void> | undefined;
 function startWorkspaces() {
  return loading ??= import("./connections/client.ts").then(async ({ Client }) => {
-  const { connectionInference } = await import("./connections/provider.ts");
   workspace = new Client(join(HOME, "connections"), connectionInference(models), value => publish("connections", value as Json),LIVE);
   workspace.personal.changed = () => publish("personal-lists", ++listRevision);
   const { Sources } = await import("./connections/sources.ts");

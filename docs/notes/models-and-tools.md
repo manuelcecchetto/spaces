@@ -207,3 +207,21 @@ something; put only a rule that holds every time in `AGENTS.md`.
 2026-12-12 · `agent.borrow` routes one private harness model reference, never a provider in the catalogue. Send only the explicit input and public choices. A remote selection names no tool implementation and supplies no arguments. Bind MCP actions to both the server object and original raw tool name: normalization collisions change order on a list refresh. Check again after connection or renewal immediately before `callTool`. `--borrow-mac` checks a real disposable window, not a synthetic MCP response.
 
 2026-12-12 · A borrowed turn may spend a fixed issuer price in addition to a call credit. Check capacity before sending and reserve at handoff; do not treat an uncertain response as a refund. `meter.test.ts` covers shared ceilings and late answers. A deterministic setup needs no provider. Local activation, hosted use and scheduled execution are separate decisions. See [the contracts](../relationships.md).
+
+### 2026-12-21 · Native ChatGPT checkpoints
+
+Codex [streamed compaction](https://github.com/openai/codex/pull/44255) ends the selected prefix with
+`compaction_trigger` on the normal Responses stream. The standalone compact route returned 404 here. Keep this
+separate from public API output windows. `codex-compaction.ts` accepts one terminal compaction item only; otherwise
+Durable still summarizes. Manual focus goes to the provider too. The authenticated request's ChatGPT account header
+is fingerprinted at dispatch. The wrapper only replaces the matching head on the exact Codex endpoint, after body
+hooks, using SSE so it can check the final account. Reset, omit and replace invalidate the head. Other providers or
+accounts get bounded dialogue excerpts plus the focus, not a second model-generated summary.
+
+The 1.7.0 pi-durable patch gives the compaction hook its resolved model and signal, commits usage and the private
+item with the normal head placement and passes only the active unedited head to generation. No storage format change.
+Remove it when upstream supports provider checkpoint storage and replay. Run `npm --prefix brain run postinstall`
+for an existing checkout before testing or bundling: the bundler copies the installed packages. The regression test
+uses SQLite, scripted responses and a recording transport. A separate live check with a synthetic book project
+reopened SQLite twice. Each continuation and the second trigger carried just one item and no plain title; the final
+answer recovered the title, publisher and editor.

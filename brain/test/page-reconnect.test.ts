@@ -8,7 +8,7 @@ import { runInNewContext } from "node:vm";
 const source = (name: string) => readFileSync(new URL(`../../seed/lib/${name}.js`, import.meta.url), "utf8");
 function view(call: (method: string, params?: object) => Promise<object>, away = false) {
 	const events = new Map<string, Function>();
-	const wakes: Function[] = [], urls: string[] = [];
+	const wakes: Function[] = [], urls: string[] = [], closed: string[] = [];
 	const cx = { spawn: (fn: Function) => fn(cx), notify() {}, theme: () => ({}),
 		sleep: () => new Promise(resolve => wakes.push(resolve)), timer: { after: (_ms: number, fn: Function) => wakes.push(fn) } };
 	const box: any = new Proxy({}, { get: () => () => box });
@@ -16,12 +16,12 @@ function view(call: (method: string, params?: object) => Promise<object>, away =
 		View: class {}, div: () => box, call, phone: () => ({}), away: () => away, button: () => box,
 		on: (_: unknown, name: string, fn: Function) => events.set(name, fn), follow: () => {},
 		MENU_BUTTON: { inset: 0, box: 0 }, space: { xs: 0 }, sans: "system", mono: "mono", radius: {},
-		tone: () => ({ pane: "#ffffff" }), WebViewState: (url: string) => { urls.push(url); return { load_url: (u: string) => urls.push(u), reload: () => urls.push(url) }; },
+		tone: () => ({ pane: "#ffffff" }), WebViewState: (url: string) => { urls.push(url); return { load_url: (u: string) => urls.push(u), reload: () => urls.push(url), release: () => closed.push(url) }; },
 	});
 	const page = new Page();
 	page.init({ space: "sample" }, cx);
 	async function draw() { await tick(); page.render(cx); }
-	return { urls, draw, page, wake: () => wakes.splice(0).forEach(fn => fn(cx)), link: (up: boolean) => events.get("link")?.({ up }, cx) };
+	return { urls, closed, draw, page, wake: () => wakes.splice(0).forEach(fn => fn(cx)), link: (up: boolean) => events.get("link")?.({ up }, cx) };
 }
 
 test("an interrupted first page lookup retries without another open or link event", async () => {
@@ -55,6 +55,20 @@ test("reconnect preserves a page unless its root or its own web revision changed
 	page.link(true);
 	await page.draw();
 	assert.equal(page.urls.length, 3);
+});
+
+test("a page published anew closes the one it replaces, and only that one", async () => {
+	let stamp = "a";
+	const page = view(async m => m === "pages.root" ? { root: "http://localhost/one" } : { stamp });
+	await page.draw();
+	page.link(true);
+	await page.draw();
+	assert.equal(page.closed.length, 0, "the same page stays open");
+	stamp = "b";
+	page.link(true);
+	await page.draw();
+	assert.equal(page.urls.length, 2);
+	assert.deepEqual(page.closed, [page.urls[0]]);
 });
 
 function bridge(fetch: Function, web: object = {}, src = "http://localhost/token/spaces/sample/web/spaces.js") {

@@ -4,6 +4,7 @@
 import { consumeMerge, reconcile, eligible, history, plan, records, remember, results } from "./recovery.ts";
 import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, defineDocFamily, type Harness, type Tx } from "@earendil-works/pi-durable";
+import type { Multiplayer } from "./multiplayer.ts";
 import { caller, type Json } from "./rpc.ts";
 import { has, publish, seed } from "./topics.ts";
 
@@ -19,7 +20,7 @@ export const REPLAY_LIMIT = 64;
  * Every write is stored as a full copy: a write replaces the whole value, so a change is as big as a copy anyway,
  * and the storage drops what came before a full copy. A key therefore costs its newest value, not its history.
  */
-const Value = defineDocFamily<{ value: Json; by?: string; at?: number }, null>({
+const Value = defineDocFamily<{ value: Json; by?: string; at?: number; multiplayer?: Multiplayer }, null>({
 	kind: "app.value",
 	version: 1,
 	scope: "session",
@@ -89,6 +90,43 @@ export async function loadData(harness: Harness, key: string, context: Context):
 	if (!has(PREFIX + key)) seed(PREFIX + key, await getData(harness, key, context));
 }
 
+/** Collaboration keeps one ordinary data value. Its history and conversation
+ * are internal: neither data.get nor sharing a data snapshot includes them. */
+export async function collaborative(harness: Harness, key: string, context: Context) {
+	checkKey(key);
+	const doc = await harness.snapshot(Value, key, context);
+	return { value: doc?.value ?? null, room: doc?.multiplayer } as { value: Json; room?: Multiplayer };
+}
+
+export async function commitCollaboration(harness: Harness, key: string, context: Context,
+	change: (draft: { value: Json; room?: Multiplayer }) => void) {
+	checkKey(key);
+	const by = caller();
+	let changed: Json | undefined;
+	await harness.commit(async tx => {
+		const doc = await tx.doc(Value, key, null);
+		const before = JSON.stringify(doc.value);
+		const metadata = JSON.stringify(doc.multiplayer ?? null);
+		const draft = { value: JSON.parse(before), room: JSON.parse(metadata) ?? undefined };
+		change(draft);
+		if (JSON.stringify(draft.room ?? null) !== metadata) {
+			if (draft.room) doc.multiplayer = draft.room;
+			else delete doc.multiplayer;
+		}
+		if (JSON.stringify(draft.value) !== before) {
+			changed = draft.value;
+			doc.value = draft.value;
+			doc.by = by;
+			doc.at = Date.now();
+		}
+	}, context);
+	if (changed !== undefined) {
+		publish(PREFIX + key, changed);
+		told(key, by, Date.now());
+	}
+	publish("multiplayer/" + key, null);
+}
+
 export async function setData(harness: Harness, key: string, value: Json, context: Context, guard?: (current: Json) => void): Promise<void> {
 	checkKey(key);
 	const text = JSON.stringify(value);
@@ -97,6 +135,7 @@ export async function setData(harness: Harness, key: string, value: Json, contex
 	let same = false;
 	await harness.commit(async (tx) => {
 		const doc = await tx.doc(Value, key, null);
+		if (doc.multiplayer) throw Error("Use multiplayer.edit for this key");
 		// An updater often stores what it stored last time. That is no change: nothing is written and nobody is told.
 		same = JSON.stringify(doc.value) === text;
 		const index = await tx.doc(Keys);
@@ -292,6 +331,7 @@ export async function recover(harness: Harness, context: Context, params: Record
 			const rule = rules.find(r => r.key === key);
 			if (!rule || !personal(key) || !matchRule) throw Error("Turn on history for a personal list first.");
 			const doc = await tx.doc(Value, key, null);
+			if (doc.multiplayer) throw Error("Use multiplayer.edit for this key");
 			if (doc.by?.startsWith("connection:")) throw Error("Choose a personal list.");
 			const pair = await reconcile(tx, rule, rules, entries, JSON.parse(JSON.stringify(doc.value)), matchRule(key), params, at);
 			result = pair.result as Json;
@@ -307,6 +347,7 @@ export async function recover(harness: Harness, context: Context, params: Record
 		const entry = entries.find(e => e.uid === uid);
 		if (!entry || !personal(entry.key)) throw Error("This change is no longer available.");
 		const doc = await tx.doc(Value, entry.key, null);
+		if (doc.multiplayer) throw Error("Use multiplayer.edit for this key");
 		if (doc.by?.startsWith("connection:")) throw Error("Choose a personal list.");
 		const { preview, next } = plan(entry, JSON.parse(JSON.stringify(doc.value)), field);
 		if (action === "preview") {

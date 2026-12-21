@@ -266,3 +266,49 @@ The two-home test covers independent field shapes, wrong targets, crash recovery
 2026-12-19 · data.test.ts closes and reopens SQLite between an accepted delivery and replay. Receipts use the relay room stream and sequence, not visitor-chosen ids.
 
 2026-12-19 · The durable document definition needs an explicit base policy even for write-once records. Verify with typecheck as well as SQLite restart.
+
+2026-12-21 · Native checkpoints use a small harness-only patch, not a storage patch. data.test.ts now limits the
+exception to those three harness files and still checks actual revision retention. See models-and-tools.md.
+
+### 2026-12-21 · Sequential tool rounds
+
+Spaces defaults `engine.toolExecution` to `"sequential"` in `engineSettings`, even for missing or invalid
+configuration. Earlier builds dropped the field and inherited parallel execution. `"parallel"` opts back in,
+except when a tool declares `executionMode: "sequential"`. This orders one reply's calls, not separate chats or
+calls made inside a script. `runs.test.ts` checks configuration. In a two-call harness trial, the second slot
+had no task ID during the first call by default, and had one with the parallel override.
+
+## Native multiplayer (2026-12-21)
+
+A replacement snapshot loses concurrent edits; undoing it can erase another device’s work. A managed object remains the original app.value. Its bounded gesture journal, grants, receipts, conversation and model reservations are metadata, not ordinary data reads. Apply gestures to a detached copy in one transaction. Reject overlaps; never resolve one by bumping a draft's revision. Only a value change wakes data followers. Public messages use a separate sequence. A shared question reserves a turn before tool-free inference; the ordinary transcript never enters the prompt.
+
+brain/test/multiplayer.test.ts exercises overlapping paths, UTF-16 splices, lost acknowledgements after reopening SQLite, device-specific undo, permission changes and synthetic assistant dispatch. The adoption contract and limits are in seed/guide/data.md. No installed space is opted in automatically.
+
+## Paired desktop offers (2026-12-21)
+
+A side is a reusable directory, not an identity. Bind personal requests and cached sessions to the pairing,
+and authorize by the authenticated device at the source, including for devices shown everything. See
+[desktop offers](../../seed/guide/desktop.md). Host-only policy, proposals and receipts live outside shared
+data. A request reserves its ID before dispatch; restart never replays running jobs. Unsharing deletes the
+offer. The standalone Docker backend uses a fresh CLI config to avoid inheriting proxy credentials.
+
+Run brain/test/desktop.test.ts with TEST_DESKTOP_HOST pointing to a matching native executable for real headless
+validation. TEST_DESKTOP_SOCKET and TEST_DESKTOP_IMAGE opt in to disposable local Linux jobs (cgroup v2).
+The default run uses loopback, two temporary homes, a stand-in validator and no daemon.
+
+### Project-backed compute (2026-12-21)
+
+A disposable job need not start empty. Source setup snapshots regular files or selected Git blobs at a pinned
+commit, checks the preview digest again and stores an offer-specific working copy. Host paths never enter the
+job. Image runners are conveniences, not permission boundaries. The project transport in isolated.ts uses Python
+inside the container; scratch must allow execution for selected executable scripts. Test it with a real image,
+not just a mocked runner. Save only named paths on normal program completion (including failed tests), in one
+SQLite transaction with the receipt. On revoke keep saved work for source review but discard access. There is
+no write-through or automatic integration into a host repository. See [the configuration guide](../../seed/guide/desktop.md).
+
+2026-12-22 · Undoing several of your own steps on one field, newest first, was refused: the undone step and its undo
+both counted as later changes. A pair that cancels out is now skipped in `gestures.ts`, except for text, which still
+shifts through both. An undo that was itself undone no longer cancels, and another device's change still conflicts.
+`multiplayer.read` tells only the source's own window which devices may write, so a picker can show them. Tried with
+two paired scratch windows on one whiteboard: a shape arriving while another was drawn, undo and redo on each side,
+the source stopped and started with drawings waiting, and access removed during a gesture. Not on physical devices.

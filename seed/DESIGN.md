@@ -291,9 +291,3 @@ and plain: what goes away is simply gone, except the chrome, which glides shut.
   "Keep waiting" beside it.
 - What the person sends while the agent works reads as a step of that work: "Steering" until the agent has
   read it, then "You steered", with their words after it.
-
-## Image search on a Mac
-
-Search images sits below New chat. Keep the matching line and source together beside the
-thumbnail. The preview uses the text selection colour on the original image, with an explicit
-step into the chat or space so a web page cannot cover the highlighted line.

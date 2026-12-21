@@ -96,3 +96,19 @@ export function emitUi(name: string, value: Json): void {
 	recent.splice(0, Math.max(0, recent.length - KEPT));
 	publish("ui", { n: sent, recent: [...recent] });
 }
+
+/** Messages for one device's window only (`ui/<device>`), by device: the agent's `show` for the window that asked. */
+const addressed = new Map<string, Message[]>();
+let sentTo = 0;
+
+/**
+ * Posts a message to the window of one paired device alone (`ui/<device>`, which only that device may follow): the
+ * agent shows a space where the person who asked is, not on every window of this brain.
+ */
+export function emitUiTo(device: string, name: string, value: Json): void {
+	const list = addressed.get(device) ?? [];
+	list.push({ n: ++sentTo, name, value });
+	list.splice(0, Math.max(0, list.length - KEPT));
+	addressed.set(device, list);
+	publish(`ui/${device}`, { n: sentTo, recent: [...list] });
+}

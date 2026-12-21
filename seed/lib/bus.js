@@ -211,9 +211,11 @@ export function on(cx, name, handler) {
     let seen = (await after(-1)).n;
     for (;;) {
       const { n, recent } = await after(seen);
-      for (const message of recent) if (message.n > seen && message.name === name) handler(message.value ?? undefined, cx);
+      let mine = false;
+      for (const message of recent) if (message.n > seen && message.name === name) ((mine = true), handler(message.value ?? undefined, cx));
       seen = n;
-      cx.notify();
+      // Only for a message of its own: the window listens to dozens of names, and drew itself again for every other.
+      if (mine) cx.notify();
     }
   });
 }

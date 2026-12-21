@@ -443,6 +443,55 @@ impl Kernel {
                 }
             }).detach();
         }
+        // That computer's agent showing one of its spaces to this device's window (`ui/<device>`, a brain with no
+        // window of its own): told to the views of the window's own side as `shown-open`, { side, space, page?, id?,
+        // title?, chat }, for the app to open the shown space however it likes. The window never switches to it.
+        if let Some(device) = side.device.clone().filter(|_| !side.here) {
+            let (owner, brain) = (side.clone(), side.brain.clone());
+            let executor = cx.background_executor().clone();
+            let topic = format!("ui/{device}");
+            cx.spawn(async move |_, _| {
+                let mut cursor = crate::bus::Cursor::default();
+                let mut chat = Value::Null;
+                while let Some(events) = cursor.next(&brain, &topic, "recent", &executor).await {
+                    for message in events {
+                        let value = &message["value"];
+                        match message["name"].as_str() {
+                            Some("beside") => chat = value["chat"].clone(),
+                            Some("open") => {
+                                let mut told = if value.is_string() { json!({ "space": value }) } else { value.clone() };
+                                told["side"] = json!(owner.id);
+                                told["chat"] = chat.clone();
+                                let own = sides::shown().filter(|one| one.here).or_else(sides::here);
+                                if let Some(own) = own { own.bus.post("shown-open".into(), told); }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }).detach();
+            Self::follow_device_looks(cx.entity().downgrade(), side.clone(), device.clone(), window, cx);
+        }
+        // What that computer shows on this device: kept on its side, and each change told to the views of every
+        // side's window as `shown`, for the app to list however it likes (`host.shown()`).
+        if let Some(device) = side.device.clone().filter(|_| !side.here) {
+            let owner = side.clone();
+            cx.spawn_in(window, async move |_, cx| {
+                let topic = format!("shown/{device}");
+                let mut rev = 0;
+                while let Some(next) = owner.brain.watch(&topic, rev).await {
+                    rev = next.rev;
+                    if owner.brain.closed() { break; }
+                    let value = if next.value.is_array() { next.value } else { json!([]) };
+                    let changed = *owner.shown.lock().unwrap() != value;
+                    *owner.shown.lock().unwrap() = value;
+                    if changed {
+                        for one in sides::all() { one.bus.post("shown".into(), json!({ "side": owner.id })); }
+                    }
+                    if cx.update(|_, _| ()).is_err() { break; }
+                }
+            }).detach();
+        }
         crate::bus::follow(side.brain.clone(), side.bus.clone(), cx);
         if crate::DESKTOP {
             crate::appearance::follow(side.clone(), window, cx);
@@ -569,6 +618,7 @@ impl Kernel {
                     };
                     if link.closed() { return; }
                     backoff = 1;
+                    *side.mirrored.lock().unwrap() = commit.clone();
                     if !pictures_started {
                         pictures_started = true;
                         let (link, uploads) = (link.clone(), side.home.join("uploads"));
@@ -614,6 +664,9 @@ impl Kernel {
                 return;
             }
             self.mount(side.clone(), commit, window, cx);
+        } else if !side.here {
+            // Its spaces shown inside this window start again from the new copy (`embed.rs`).
+            crate::embed::arrived(side, window, cx);
         } else if let Some(commit) = commit
             && side.here
         {
@@ -736,7 +789,9 @@ impl Kernel {
                 }
                 self.waiting_since = None;
                 self.scan_problem = None;
-                if !self.side.here { self.show_side(side, window, cx); }
+                // A client stays a client: a new computer's spaces come in as rows (`host.shown`), and the window
+                // moves to it only when it had nothing to show yet (a phone's first pairing).
+                if !self.side.here && self.content.is_none() { self.show_side(side, window, cx); }
                 cx.notify();
             }
             Err(error) => {
@@ -813,6 +868,63 @@ impl Kernel {
         .detach();
     }
 
+    /// A paired computer's agent looking at one of its spaces through this window (`look/<device>`, asked by a brain
+    /// with no window of its own, `takeOn` in brain/src/look.ts): drawn on a stage from the copy of its app this
+    /// device mirrors, only when that copy is the commit the request names, and answered with the pictures' bytes,
+    /// never paths of this device. No steps are played: they would run live handlers on someone else's data.
+    fn follow_device_looks(this: WeakEntity<Self>, side: Arc<Side>, device: String, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |_, cx| {
+            let topic = format!("look/{device}");
+            let brain = side.brain.clone();
+            let mut rev = 0;
+            let mut seen = None::<u64>;
+            while let Some(next) = brain.watch(&topic, rev).await {
+                rev = next.rev;
+                if brain.closed() { return; }
+                let request = next.value.clone();
+                let Some(n) = request["n"].as_u64() else { continue };
+                // The first value is what was asked before this window followed: whoever asked has given up on it.
+                if seen.is_none() || next.again { seen = Some(n); continue; }
+                if seen == Some(n) { continue; }
+                seen = Some(n);
+                let wanted = request["commit"].as_str().map(str::to_owned);
+                let have = side.mirrored.lock().unwrap().clone();
+                if wanted.is_some() && wanted != have {
+                    drop(brain.call("host.looked", json!({ "n": n, "error": "this device's copy of the app is not the one just published yet: look again in a moment" })));
+                    continue;
+                }
+                let phone = request["phone"].as_bool().unwrap_or(false);
+                let width = request["width"].as_f64().unwrap_or(if phone { PHONE.0 } else { 780. }) as f32;
+                let page = request["height"].as_f64().unwrap_or(if phone { PHONE.1 } else { 660. }) as f32;
+                let most = request["pages"].as_u64().unwrap_or(6).clamp(1, 6) as usize;
+                let stem = std::env::temp_dir().join(format!("spaces-look-{}-{n}.jpg", std::process::id()));
+                let path = stem.to_string_lossy().into_owned();
+                let answer = match this.update(cx, |this, cx| this.open_stage(width, page, Some(side.clone()), cx)) {
+                    Ok(Ok((stage, measured, content, arrived))) => {
+                        if phone { theme::pose(stage, Some(theme::IPHONE)); }
+                        let taken = Self::pictures(stage, &measured, &content, &arrived, page, most, false, &path, &[], cx).await;
+                        theme::pose(stage, None);
+                        let _ = cx.update(|_, cx| crate::ready::forget("stage", cx));
+                        let _ = stage.update(cx, |_, window, _| window.remove_window());
+                        taken
+                    }
+                    Ok(Err(error)) => Err(format!("{error:#}")),
+                    Err(_) => return,
+                };
+                let reply = match answer {
+                    Ok((paths, cut)) => {
+                        let pictures: Vec<String> = paths.iter().filter_map(|file| std::fs::read(file).ok())
+                            .map(|bytes| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes)).collect();
+                        for file in &paths { let _ = std::fs::remove_file(file); }
+                        json!({ "n": n, "pictures": pictures, "cut": cut })
+                    }
+                    Err(error) => json!({ "n": n, "error": error }),
+                };
+                drop(brain.call("host.looked", reply));
+            }
+        }).detach();
+    }
+
     /// Pictures of one space for the agent's `look`, drawn in a window of their own that is never on screen, so the
     /// person's window stays where it is. The brain sets the `stage` topic to the space and then asks here, through
     /// `host/stage`, with the size; the window lives for one picture.
@@ -837,7 +949,7 @@ impl Kernel {
                 let most = request["pages"].as_u64().unwrap_or(6).max(1) as usize;
                 // A print breaks its pages where nothing is cut (`look::capture_page`), at full resolution.
                 let print = request["print"].as_bool().unwrap_or(false);
-                let answer = match this.update(cx, |this, cx| this.open_stage(width, page, cx)) {
+                let answer = match this.update(cx, |this, cx| this.open_stage(width, page, None, cx)) {
                     Ok(Ok((stage, measured, content, arrived))) => {
                         if phone {
                             theme::pose(stage, Some(theme::IPHONE));
@@ -962,10 +1074,12 @@ impl Kernel {
         &mut self,
         width: f32,
         height: f32,
+        of: Option<Arc<Side>>,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<(AnyWindowHandle, Rc<std::cell::Cell<f32>>, Entity<Stage>, async_channel::Receiver<()>)> {
-        // The agent that looks is this computer's own, so the stage is of its app, whatever the window shows.
-        let side = sides::here().ok_or_else(|| anyhow!("this window has no Spaces of its own"))?;
+        // The agent that looks is this computer's own, so the stage is of its app, whatever the window shows; a
+        // paired computer's brain with no window asks for one of its own spaces, drawn from its copy here.
+        let side = match of { Some(side) => side, None => sides::here().ok_or_else(|| anyhow!("this window has no Spaces of its own"))? };
         let live = side.live().ok_or_else(|| anyhow!("the app has not loaded yet"))?;
         // A runtime of its own, freed with the stage: loaded into the window's, each look kept a copy of the app.
         let runtime = self.fresh()?;
@@ -2206,6 +2320,7 @@ pub fn run(components: FrozenComponentRegistry) {
         #[cfg(target_os = "ios")]
         crate::watch::start();
         gpui_shell::init_with_components(cx, &components);
+        crate::embed::set_catalog(&components);
         crate::log::step("components ready");
         #[cfg(target_os = "macos")]
         if crate::brain::resources().is_none() {

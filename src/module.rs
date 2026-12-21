@@ -68,9 +68,10 @@ pub fn module(brain: Option<Arc<Brain>>) -> HostModule {
             match answer {
                 Some(answer) => {
                     let mut value = answer.await.map_err(HostError::new)?;
-                    if let Some(brain) = proxied
-                        && let Some(root) = value["root"].as_str().and_then(|root| crate::pages_proxy::local_root(&brain, root, schemes))
-                    {
+                    if let Some(brain) = proxied {
+                        // Never let the source's loopback address resolve against a different computer.
+                        let root = value["root"].as_str().and_then(|root| crate::pages_proxy::local_root(&brain, root, schemes))
+                            .ok_or_else(|| HostError::new("could not start this computer's page proxy"))?;
                         value["root"] = serde_json::Value::String(root);
                     }
                     Ok(from_json(value))

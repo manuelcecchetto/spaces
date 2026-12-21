@@ -347,10 +347,10 @@ export class ChatStore {
 			const at = options.around as EntryId;
 			const before = await conversation.entries({ order: "descending", maxEntryId: at }, options.limit + 1, undefined, this.context);
 			const after = await conversation.entries({ order: "ascending", minEntryId: (options.around + 1) as EntryId }, options.limit, undefined, this.context);
-			return JSON.parse(JSON.stringify({ items: [...[...before.items].reverse(), ...after.items], next: null })) as Json;
+			return JSON.parse(JSON.stringify({ items: [...[...before.items].reverse(), ...after.items].map(publicEntry), next: null })) as Json;
 		}
 		const page = await conversation.entries({ order: options.order }, options.limit, options.cursor as never, this.context);
-		return JSON.parse(JSON.stringify({ items: page.items, next: page.next ?? null })) as Json;
+		return JSON.parse(JSON.stringify({ items: page.items.map(publicEntry), next: page.next ?? null })) as Json;
 	}
 
 	// A borrowed run has local-only observations. Its durable model reference is
@@ -1259,4 +1259,11 @@ const addUp = (sum: ReturnType<typeof emptyUsage>, one: UsageLike) => ({
 /** A transcript as `reduce` reads a view: its entries, without the places where more could be loaded. */
 function entriesOf(view: TranscriptView): Parameters<typeof reduce>[0] {
 	return { docs: view.docs, entries: view.items.flatMap((item) => (item.kind === "entry" ? [item.entry] : [])) };
+}
+
+// Opaque provider state is local to the engine, never part of chat.entries or recall.
+function publicEntry(entry: import("@earendil-works/pi-durable").EntryRecord) {
+	if (entry.kind !== "pi.compaction") return entry;
+	const { native, ...data } = (entry.data ?? {}) as Record<string, unknown>;
+	return native ? { ...entry, data: { ...data, native: true } } : entry;
 }

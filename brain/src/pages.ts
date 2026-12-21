@@ -17,6 +17,7 @@
 // which keeps what it made as an upload (a recording, a picture) that a message can carry, `here`, which sends work to
 // the space's conversation as `agent.here` does, and `log`, which reports the page's errors where the agent reads the
 // views' (`app_errors`).
+import { AsyncResource } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { createReadStream, existsSync, mkdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
@@ -27,13 +28,23 @@ import { listSpaces, reportErrors } from "./app.ts";
 import { handedOver, LIMIT as KEEP_LIMIT, receiveBytes, UPLOADS } from "./files.ts";
 import { HOME, LIVE } from "./home.ts";
 import { device, fromDevice } from "./device.ts";
-import { as, invoke, type Json } from "./rpc.ts";
+import { allowed, as, invoke, type Json } from "./rpc.ts";
 import { reveal } from "./system.ts";
 import { current, has, wait } from "./topics.ts";
 
 /** The names a page asks for the bridge by. */
 const BRIDGE = new Set(["spaces.js", "pigna.js"]);
 const TOKEN = randomBytes(18).toString("base64url");
+// Only a forwarded request with its device pass can use that device's address.
+// Never give a paired window the address used by the source's own WebViews.
+const tokens = new Map<string, string>();
+function pageToken(): string {
+	const id = device();
+	if (id === null) return TOKEN;
+	let token = tokens.get(id);
+	if (!token) tokens.set(id, token = randomBytes(18).toString("base64url"));
+	return token;
+}
 
 /**
  * What a page may call: the app's data and who changed it, which device it is shown on, the person's files. Nothing
@@ -139,7 +150,7 @@ const passes = new Map<string, string>();
 export async function forward(params: { method?: unknown; path?: unknown; headers?: unknown; body?: unknown }): Promise<Json> {
 	const base = await pagesRoot();
 	const path = typeof params.path === "string" ? params.path : "";
-	if (!path.startsWith(`/${TOKEN}/`)) throw new Error("not a page");
+	if (!path.startsWith(`/${pageToken()}/`)) throw new Error("not a page");
 	const method = typeof params.method === "string" ? params.method : "GET";
 	const headers: Record<string, string> = {};
 	for (const [name, value] of Object.entries((params.headers ?? {}) as Record<string, unknown>))
@@ -181,10 +192,11 @@ export function pagesRoot(): Promise<string> {
 		server.listen(0, "127.0.0.1", () => {
 			const address = server.address();
 			if (address === null || typeof address === "string") return reject(new Error("the page server has no port"));
-			resolve(`http://127.0.0.1:${address.port}/${TOKEN}`);
+			resolve(`http://127.0.0.1:${address.port}`);
 		});
 	});
-	return root;
+	const token = pageToken();
+	return root.then(origin => `${origin}/${token}`);
 }
 
 /**
@@ -295,6 +307,10 @@ async function listenForData(): Promise<void> {
 	}
 }
 
+// A refused watch is normally redirected to a quiet topic by the gate. Here we
+// read current() directly, so check the corresponding read instead, per cursor.
+const readable = (topic: string) => topic === "changes" ? allowed("pages.changes") : allowed("data.get", { key: topic.slice(5) });
+
 type Cursor = { id: number; topic: string; rev: number };
 async function batchFollow(request: IncomingMessage, response: ServerResponse): Promise<void> {
 	const batch = JSON.parse((await body(request)).toString("utf8")) as Cursor[];
@@ -304,14 +320,14 @@ async function batchFollow(request: IncomingMessage, response: ServerResponse): 
 	// Use watch to load persisted keys before reading their cursors: current alone creates a null topic.
 	const errors = new Map<string, string>();
 	for (const topic of new Set(batch.map(row => row.topic))) {
-		if (has(topic)) continue;
+		if (!readable(topic) || has(topic)) continue;
 		try { await invoke("watch", { topic, rev: 0 }); }
 		catch (error) { errors.set(topic, String(error)); }
 	}
 	const changed = (): Json[] => {
 		const result: Json[] = [];
 		for (const { id, topic, rev } of batch) {
-			const error = errors.get(topic);
+			const error = readable(topic) ? errors.get(topic) : "This topic is not shared with this device";
 			if (error !== undefined) result.push({ id, error });
 			else {
 				const next = current(topic);
@@ -323,12 +339,14 @@ async function batchFollow(request: IncomingMessage, response: ServerResponse): 
 	const ready = changed();
 	if (ready.length) return reply(response, ready);
 	if (response.destroyed) return;
-	const finish = () => {
+	// May be woken by another window's change. Restore this request's device
+	// when checking permissions again at delivery, including after a revocation.
+	const finish = AsyncResource.bind(() => {
 		pageChecks.delete(check);
 		clearTimeout(timer);
 		response.off("close", finish);
 		if (!response.destroyed) reply(response, changed());
-	};
+	});
 	const check = () => { if (batch.some(row => current(row.topic).rev !== row.rev)) finish(); };
 	// Six parked *pages* can still fill WebKit's six slots. Yield each slot periodically for queued files and saves;
 	// this also bounds a forward whose reply can no longer reach the phone.
@@ -371,7 +389,7 @@ async function answer(request: IncomingMessage, response: ServerResponse): Promi
 	const url = new URL(request.url ?? "/", "http://127.0.0.1");
 	const [token, ...rest] = url.pathname.split("/").slice(1);
 	// Nothing is said to a client without the token, not even that there is something here.
-	if (token !== TOKEN) return fail(response, 404, "not found");
+	if (token !== pageToken()) return fail(response, 404, "not found");
 	const path = rest.map((part) => decodeURIComponent(part)).join("/");
 
 	if (request.method === "POST" && path === "follow") return batchFollow(request, response);
@@ -379,9 +397,13 @@ async function answer(request: IncomingMessage, response: ServerResponse): Promi
 		const method = path.slice("call/".length);
 		if (!METHODS.has(method)) return fail(response, 403, `a page cannot call "${method}"`);
 		const params = JSON.parse((await body(request)).toString("utf8") || "{}") as Record<string, Json>;
-		if (method === "watch" && !FOLLOWS(params.topic)) return fail(response, 403, "a page follows data only: `data/<key>`, and `changes`");
+		const topic = method === "watch" ? params.topic : undefined;
+		if (method === "watch" && !FOLLOWS(topic)) return fail(response, 403, "a page follows data only: `data/<key>`, and `changes`");
 		try {
-			return reply(response, await invoke(method, params));
+			if (typeof topic === "string" && !readable(topic)) return fail(response, 403, "Topic not shared");
+			const result = await invoke(method, params);
+			if (typeof topic === "string" && !readable(topic)) return fail(response, 403, "Topic not shared");
+			return reply(response, result);
 		} catch (error) {
 			return fail(response, 400, error instanceof Error ? error.message : String(error));
 		}
@@ -391,6 +413,9 @@ async function answer(request: IncomingMessage, response: ServerResponse): Promi
 		if (device() !== null) return fail(response, 400, "a page shown on another device saves on that device");
 		return reply(response, save(url.searchParams, await body(request)));
 	}
+	// What a page does beyond its data (keep a file, start the agent) is for a device with everything shared.
+	if (request.method === "POST" && (path === "keep" || path === "here") && !allowed(path === "here" ? "chat.send" : "files.keep"))
+		return fail(response, 403, "not shared with this device");
 	if (request.method === "POST" && path === "keep") {
 		// Kept by the brain, where every upload is, wherever the page is shown: a message can then carry it.
 		const name = url.searchParams.get("name") ?? "";
@@ -439,11 +464,13 @@ async function answer(request: IncomingMessage, response: ServerResponse): Promi
 	}
 	if (request.method !== "GET" && request.method !== "HEAD") return fail(response, 405, "a page gets files and calls the app");
 
+	// A device reads the pages of the spaces shared with it, and uploads only with everything shared (`shown.ts`).
+	if (!allowed("remote.file", path.startsWith("uploads/") ? { root: "uploads", path } : { root: "live", path })) return fail(response, 404, `there is no ${path}`);
 	let file: string | undefined;
 	if (path.startsWith("uploads/")) file = inside(UPLOADS, path.slice("uploads/".length));
 	else {
 		const page = /^spaces\/([a-z0-9][a-z0-9-]*)\/web\/(.+)$/.exec(path);
-		if (page === null) return fail(response, 404, `there is no ${path}`);
+		if (page === null || !allowed("pages.stamp", { space: page[1] })) return fail(response, 404, `there is no ${path}`);
 		file = inside(join(LIVE, "spaces", page[1], "web"), page[2]);
 		// The bridge, wherever a page asks for it, unless the page has a file of that name.
 		// A page written while the app was called pigna-spaces asks for `pigna.js` and gets the same file.

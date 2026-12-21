@@ -11,7 +11,6 @@
 import { PathBuilder, View, div, image } from "gpui-kit";
 import { h_flex, v_flex, InputState } from "gpui-base";
 import { Picker } from "./picker.js";
-import { imageFinder } from "./image-search.js";
 import Chat from "./chat.js";
 import { loadPele } from "./diagram.js";
 import { loadMath } from "./math.js";
@@ -19,13 +18,15 @@ import Notch, { notchOpen } from "./notch.js";
 import { RAIL, SIDE, SIDE_LEAST, SIDE_MOST, ZOOMS } from "./layout.js";
 import { badgeOf, badgeSource, dropTo, indexChats, notchPlace, ordered } from "./lib/rows.js";
 import Home from "./home.js";
+import { liveRows } from "./lib/live-rows.js";
+import { sources as browseHome } from "./lib/brain.js";
 import Sources from "./sources.js";
 import SourceReader, { withSources } from "./source-reader.js";
 import { PIN_KEY, pinsOf } from "./lib/source-pins.js";
 import Question from "./question.js";
 import { knowSpaces } from "./answer.js";
 import Settings, { SECTIONS, inSettings, sectionOf, spaceSection } from "./settings.js";
-import { answered, app, chats, data, follow, kept, local, noting, settings, updates, writtenHere } from "./lib/brain.js";
+import { SAME, answered, app, chats, data, follow, kept, local, noting, settings, updates, writtenHere } from "./lib/brain.js";
 import { away, emit, linked, on } from "./lib/bus.js";
 import { route } from "./lib/links.js";
 import { ago } from "./lib/format.js";
@@ -44,6 +45,7 @@ import { HELD, ROOM, WINDOWS, names, key, same } from "./chrome.js";
 import { Phone } from "./phone.js";
 import { RowMenus } from "./row-menus.js";
 import { Sidebar } from "./sidebar.js";
+import { NAMES, PLACES, ShownSpace, bindShownPlaces, isShown, shownId, shownList, shownNames, shownPlacement } from "./shown.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /**
@@ -52,7 +54,7 @@ import { Sidebar } from "./sidebar.js";
  * What its module says of its row (`lib/rows.js`): `order`, `badge` (followed into `shown`), `actions`, `notch`, `drops`.
  * @typedef {{ id: string, name: string, glyph: string, fill?: boolean, theme?: import("./theme.js").Look, View?: import("gpui-kit").ViewClass,
  *   order?: number, actions?: unknown, notch?: "none" | "top" | "top-left" | "top-right", drops?: boolean, shown?: unknown, badge?: { cancel(): void },
- *   view?: import("gpui-kit").Entity, failure?: string, failedAt?: number, waits?: Wait }} Space
+ *   view?: import("gpui-kit").Entity, failure?: string, failedAt?: number, waits?: Wait, remote?: boolean, side?: string, sideName?: string, sharedParent?: string | null }} Space
  */
 /**
  * A view whose first data is on its way: the sheet shows the ring until `done`. @typedef {{ id: string, done: boolean }} Wait
@@ -182,6 +184,8 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
      * @type {Record<string, { within: string | null, folder: string | null, description: string | null, model?: string | null }>}
      */
     this.placed = {};
+    /** Where this computer's SPACE.md puts its spaces (`space-hints`), before shown ones are added (`replace`). @type {Record<string, any>} */
+    this.hints = {};
     /** The accounts models can come from, for "Runs on" in a space's menu. @type {{ id: string, name: string }[]} */
     this.accounts = [];
     /** The spaces whose spaces within are folded away in the sidebar. The choice outlives the window. */
@@ -319,7 +323,6 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
     this.inFly = false;
     /** Counts the moves, so a rest on the way to a flyout knows if the pointer moved again since. */
     this.aimed = 0;
-    this.findImages = imageFinder();
     /** The field of the dialog that renames a conversation. */
     this.name = InputState.new({ placeholder: "Name" });
     /** What Enter in that field does, which is set each time the dialog opens. @type {() => void} */
@@ -360,12 +363,27 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
     });
     follow(cx, "assistants", (map) => ((this.assistants = map ?? {}), this.arrange()));
     follow(cx, "spaces", (ids, cx) => this.load(ids, cx));
+    // The devices paired with this computer, for a space's "Seen on…" (`row-menus.js`).
+    /** @type {{ id: string, name: string }[]} */
+    this.pairedDevices = [];
+    if (!away()) follow(cx, "remote/devices", (list) => {
+      // Told again every few seconds for when each was last seen, which the window does not draw.
+      const paired = (Array.isArray(list) ? list : []).filter((one) => one.seen !== null).map(({ id, name }) => ({ id, name }));
+      if (JSON.stringify(paired) === JSON.stringify(this.pairedDevices)) return SAME;
+      this.pairedDevices = paired;
+    });
+    // Spaces other computers show here, listed with this computer's own (`shown.js`).
+    on(cx, "shown", (_value, cx) => this.reshown(cx));
+    local.follow(cx, NAMES, (_names, cx) => this.reshown(cx));
+    local.follow(cx, PLACES, (_places, cx) => this.reshown(cx));
     /** @type {ReturnType<typeof pinsOf>} */
     this.sourcePins = [];
     /** @type {{ pin: any, view: import("gpui-kit").Entity } | undefined} */
     this.inset = undefined;
-    data.follow(cx, PIN_KEY, value => {
+    this.catalogues = liveRows(cx, browseHome, linked, on);
+    data.follow(cx, PIN_KEY, (value, cx) => {
       this.sourcePins = pinsOf(value);
+      this.catalogues.reset(this.sourcePins, cx);
       this.checkInset();
     });
     on(cx, "source-place", (value, cx) => {
@@ -373,7 +391,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
         this.openSources(cx, { within: this.spaceId, place: { kind: "brain", anchor: value.anchor, item: value.item, name: value.title } });
     });
     follow(cx, "space-settings", (ids) => (this.spaceSettings = ids ?? []));
-    follow(cx, "space-hints", (map) => ((this.placed = map ?? {}), (this.spaces = this.inOrder(this.spaces)), this.dress()));
+    follow(cx, "space-hints", (map) => ((this.hints = map ?? {}), this.replace(), (this.spaces = this.inOrder(this.spaces)), this.dress()));
     follow(cx, "published", (value) => (this.published = value ?? null));
     /** The window's zoom (`settings/zoom`), and until when its level is in sight after it changed. */
     this.zoom = 1;
@@ -513,6 +531,14 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       const id = typeof place === "string" ? place : place?.space;
       if (away !== undefined && away.space === id && Date.now() - away.at < 3000) return;
       this.open(place, cx);
+    });
+    // Another computer's agent showing one of its spaces in this window (`shown-open` from `src/kernel.rs`, sent only
+    // to the window that wrote in that agent's conversation): opened as the shown space's own row, inside this
+    // window, which never switches to that computer. A space that computer does not show here opens nothing.
+    on(cx, "shown-open", (message, cx) => {
+      if (typeof message?.side !== "string" || typeof message?.space !== "string") return;
+      const id = shownId(message.side, message.space);
+      if (this.spaces.some((entry) => entry.id === id)) this.open(id, cx);
     });
     // A `spaces://` link opened from outside (`src/links.rs`), untrusted: `lib/links.js` decides what it does, by
     // default only `spaces://space/<id>` opening that space.
@@ -813,16 +839,62 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
     );
   }
 
+  /**
+   * The entries of the spaces other computers show here, each under its own name (or the one this window gave it)
+   * and icon, marked `remote`; one already made is kept with its view. @returns {Space[]}
+   */
+  shownEntries() {
+    const names = shownNames();
+    const rows = shownList();
+    const desktop = phone() === null;
+    if (desktop) bindShownPlaces(rows);
+    return rows.map((one) => {
+      const sharedParent = desktop ? one.within ?? null : null;
+      // Give a shared page the same sheet and off-screen parking as a local page.
+      const fill = desktop && one.fill === true;
+      const id = shownId(one.side, one.space);
+      const name = names[id] ?? one.name;
+      const glyph = glyphOf(one.space, one.icon);
+      const existing = this.spaces.find((entry) => entry.id === id);
+      if (existing !== undefined) {
+        if (existing.fill !== fill)
+          for (const step of this.trail) if (step.space === id && !step.own) step.fill = fill;
+        return Object.assign(existing, { name, glyph, fill, sharedParent, sideName: one.sideName });
+      }
+      const props = { side: one.side, space: one.space, name: one.name };
+      return { id, name, glyph, remote: true, fill, sharedParent, side: one.side, sideName: one.sideName, View: class extends ShownSpace { init(/** @type {any} */ _props, /** @type {Context} */ cx) { super.init(props, cx); } } };
+    });
+  }
+
+  /** Where each space sits: as this computer's SPACE.md says, and a shown one where this window put it (`shown.js`). */
+  replace() {
+    this.placed = { ...(this.hints ?? {}), ...shownPlacement(this.navSpaces) };
+  }
+
+  /** Brings the shown spaces in step with what the other computers show now. @param {Context} cx */
+  reshown(cx) {
+    const shown = this.shownEntries();
+    const ids = new Set(shown.map((entry) => entry.id));
+    for (const entry of this.spaces) if (isShown(entry.id) && !ids.has(entry.id) && entry.view !== undefined) this.letGo(entry.view, entry.fill);
+    this.spaces = this.inOrder([...this.spaces.filter((entry) => !isShown(entry.id)), ...shown]);
+    this.replace();
+    this.leaveSpaces((space) => isShown(space) && !ids.has(space), cx);
+    this.arrange();
+    cx.notify();
+  }
+
   /** Brings the list of spaces in step with the published ones. @param {string[]} ids @param {Context} cx */
   async load(ids, cx) {
     const known = new Map(this.spaces.map((entry) => [entry.id, entry]));
-    for (const entry of this.spaces) if (!ids.includes(entry.id)) (entry.badge?.cancel(), entry.view !== undefined && this.letGo(entry.view, entry.fill));
+    for (const entry of this.spaces) if (!isShown(entry.id) && !ids.includes(entry.id)) (entry.badge?.cancel(), entry.view !== undefined && this.letGo(entry.view, entry.fill));
     const loaded = await this.entries(ids, known, cx);
-    this.spaces = this.inOrder(loaded);
+    const shown = this.shownEntries();
+    this.spaces = this.inOrder([...loaded, ...shown]);
+    this.replace();
     // Answers draw a link to a space with its icon and name (`answer.js`).
     knowSpaces(this.spaces.map((entry) => ({ id: entry.id, name: entry.name, glyph: entry.glyph })));
     // A space that was taken away takes the steps from it on with it.
-    this.leaveSpaces((space) => !ids.includes(space), cx);
+    this.leaveSpaces((space) => !ids.includes(space) && !shown.some((entry) => entry.id === space), cx);
     if (this.saved !== undefined) {
       const saved = this.saved;
       this.saved = undefined;
@@ -1275,7 +1347,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
     const destinations = this.spaces.map(({ id, name }) => ({ id, name }));
     this.listing = this.section = this.newIn = undefined;
     this.cut(0);
-    this.trail.push({ n: ++this.steps, live: options.pin?.id ?? "index", own: true, title: "Connections",
+    this.trail.push({ n: ++this.steps, live: options.pin?.rowKey ?? options.pin?.id ?? "index", own: true, title: "Connections",
       view: cx.new(Sources, { ...options, destinations }) });
     this.how = "open";
     this.moved(cx);

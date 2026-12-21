@@ -400,14 +400,15 @@ test("a device's web page writes as that device, not as this computer", async ()
 	// A stand-in for the data: it answers who wrote.
 	handle("data.set", () => caller());
 	handle("test.page", (params) => forward(params));
-	const root = await pagesRoot();
-	const path = `${new URL(root).pathname}/call/data.set`;
+	handle("test.pageRoot", pagesRoot);
+	const localPath = `${new URL(await pagesRoot()).pathname}/call/data.set`;
 	const body = Buffer.from(JSON.stringify({ key: "a/x", value: 1 })).toString("base64");
 	const pairing = (await invoke("remote.pair", { name: "Page" })) as Pairing;
 	const { ask, socket } = await session(pairing);
+	const path = `${new URL(String(await ask("test.pageRoot"))).pathname}/call/data.set`;
 	const reply = (await ask("test.page", { method: "POST", path, headers: { "content-type": "application/json" }, body })) as { body: string };
 	assert.equal(JSON.parse(Buffer.from(reply.body, "base64").toString()).result, pairing.id);
-	const mine = (await invoke("test.page", { method: "POST", path, headers: {}, body })) as { body: string };
+	const mine = (await invoke("test.page", { method: "POST", path: localPath, headers: {}, body })) as { body: string };
 	assert.equal(JSON.parse(Buffer.from(mine.body, "base64").toString()).result, "host", "this computer's own page is the host's");
 	socket.destroy();
 });

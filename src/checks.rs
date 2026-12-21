@@ -36,6 +36,12 @@ pub fn run(directory: PathBuf, entries: Vec<String>, components: FrozenComponent
         crate::phone_preview::modules(&directory, visible).unwrap_or_else(|e| fail(&format!("phone setup: {e:#}")))
     });
     let mounted = picture || preview.is_some();
+    // A brain with no window (a service, a remote session, a server) has no desktop to open even a hidden window in.
+    // GPUI's test platform lays out and draws the views just the same, with the platform's real text system and no
+    // window server. `SPACES_CHECK_WINDOWLESS=1` asks for it; the brain sets it when it runs headless.
+    if std::env::var_os("SPACES_CHECK_WINDOWLESS").is_some() && !mounted {
+        windowless(directory, manifest_path, manifest, original, entries, components);
+    }
     // The preview may use the built-in icons, never a path from the person's uploads.
     let app = if mounted { crate::app().with_assets(gpui_kit::assets::AllAssets) } else { crate::app().with_assets(AppAssets::new(directory.clone())) };
     app.with_windowing(if cfg!(windows) || visible { WindowingRequest::Windowed(GraphicalEnvironment::detect()) } else { WindowingRequest::Headless })
@@ -110,6 +116,48 @@ pub fn run(directory: PathBuf, entries: Vec<String>, components: FrozenComponent
             std::process::exit(0);
         });
     unreachable!("the check exits from inside the application loop")
+}
+
+/// The same check on GPUI's test platform: no window server, no session, no Dock. The runtime still loads and draws each
+/// view once in a window that exists only in memory; the platform's own text system measures the text.
+fn windowless(
+    directory: PathBuf,
+    manifest_path: PathBuf,
+    manifest: Value,
+    original: String,
+    entries: Vec<String>,
+    components: FrozenComponentRegistry,
+) -> ! {
+    let text_system = gpui_kit::platform::current_platform(true).text_system();
+    let mut app = HeadlessAppContext::with_platform(text_system, std::sync::Arc::new(AppAssets::new(directory.clone())), || Ok(None));
+    app.allow_parking();
+    let window = app.update(|cx| {
+        gpui_shell::init_with_components(cx, &components);
+        crate::theme::apply(cx);
+        gpui_shell::set_storage_path(directory.join(".check-store.json"));
+        if let Ok(read) = PluginManifest::read(&directory) {
+            gpui_shell::set_capabilities(read.capabilities(&directory, &directory.join(".check-data")));
+        }
+        let runtime = ShellRuntime::new_with_components(cx, components.clone()).unwrap_or_else(|e| fail(&format!("the script runtime did not start: {e:#}")));
+        let options = WindowOptions {
+            show: false,
+            focus: false,
+            window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.), px(0.)), size: size(px(320.), px(240.)) })),
+            ..Default::default()
+        };
+        let window = cx
+            .open_window(options, |_, cx| { let inner: AnyView = cx.new(|_| Empty).into(); cx.new(|_| Preview(inner)) })
+            .unwrap_or_else(|e| fail(&format!("no window could be opened to check in: {e:#}")));
+        (runtime, AnyWindowHandle::from(window))
+    });
+    let (runtime, window) = window;
+    for entry in &entries {
+        let error = app.update(|cx| check(&runtime, &directory, &manifest, entry, window, cx)).err();
+        app.run_until_parked();
+        println!("{}", json!({ "entry": entry, "error": error }));
+    }
+    let _ = std::fs::write(&manifest_path, &original);
+    std::process::exit(0);
 }
 
 struct Preview(AnyView);

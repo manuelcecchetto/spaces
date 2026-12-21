@@ -129,7 +129,11 @@ export class Page extends View {
         if (address !== this.address) {
           this.address = address;
           // WebViewState adopts by URL across publishes. Keep that key in step with what is actually shown.
+          const old = this.state;
           this.state = undefined;
+          // The page at the old address is closed here: only dropped, its native view stayed on the window at its last
+          // place, under the new one, and over every space opened after it (2026-12-21).
+          old?.release();
         }
         cx.notify();
         return;

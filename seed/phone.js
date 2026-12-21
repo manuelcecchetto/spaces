@@ -236,7 +236,8 @@ export const Phone = (Base) =>
     /** @param {string | undefined} up @param {Context} cx */
     phoneUp(up, cx) {
       this.refreshPull.reset();
-      if (up === "chats" && host.phoneChats?.()) return;
+      // Chats is always this app's own list (subagents, spaces, runs); every computer's chats together is a row of
+      // its own ("Chats on all computers", main.js), never a screen put in its place.
       this.listing = up;
       cx.notify();
     }
@@ -349,7 +350,6 @@ export const Phone = (Base) =>
           .active(pressed)
           .on_click((_event, cx) => {
             this.refreshPull.reset();
-            if (tab.id === "chats" && host.phoneChats?.()) return;
             this.listing = this.listing === tab.id ? undefined : tab.id;
             cx.notify();
           })
@@ -452,7 +452,6 @@ export const Phone = (Base) =>
                 ...this.spaceRows(false, cx, (id) => !ids.includes(`space:${id}`)),
                 ...pins,
               ] : []),
-              { key: "connections", height: ROW, draw: () => this.connectionRow(cx) },
               ...this.sections(cx),
             ]
           : [

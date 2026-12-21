@@ -191,11 +191,11 @@ export const ROW = phone() === null ? 32 : 40;
  * `engaged` keeps it out while that menu is open. With `busy` the label shimmers: the agent is working there.
  *
  * @param {{ id: string, glyph?: string, inset?: boolean, label: string, selected?: boolean, rail?: boolean,
- *   trailing?: Element | null, actions?: Element | null, engaged?: boolean, busy?: boolean, onClick: OnClick }} row
+ *   trailing?: Element | null, actions?: Element | null, engaged?: boolean, busy?: boolean, remote?: boolean, onClick: OnClick }} row
  * @param {Context} cx
  */
 export const navRow = (
-  { id, glyph, inset = false, label, selected = false, rail = false, tip = true, trailing = null, actions = null, engaged = false, busy = false, onClick },
+  { id, glyph, inset = false, label, selected = false, rail = false, tip = true, trailing = null, actions = null, engaged = false, busy = false, remote = false, onClick },
   cx,
 ) => {
   const colors = tone(cx);
@@ -217,7 +217,18 @@ export const navRow = (
     .when(!selected, (el) => el.cursor_pointer().hover((style) => style.bg(colors.hover)).active(pressed))
     .when(rail && tip, (el) => el.tooltip(label))
     .on_click(onClick)
-    .when(Boolean(glyph), (el) => el.child(icon(glyph ?? "", 16).text_color(selected ? colors.fg : colors.muted)))
+    .when(Boolean(glyph) && !remote, (el) => el.child(icon(glyph ?? "", 16).text_color(selected ? colors.fg : colors.muted)))
+    // A space that lives on another computer: its own icon, with a small dot as the only hint (`shown.js`).
+    .when(Boolean(glyph) && remote, (el) =>
+      el.child(
+        div()
+          .relative()
+          .flex_none()
+          .size(16)
+          .child(icon(glyph ?? "", 16).text_color(selected ? colors.fg : colors.muted))
+          .child(div().absolute().right(-2).bottom(-2).size(7).rounded_full().bg(colors.accent)),
+      ),
+    )
     .when(!glyph && inset, (el) => el.child(div().flex_none().size(16)))
     .child(
       div()

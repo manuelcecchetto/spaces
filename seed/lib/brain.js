@@ -82,13 +82,16 @@ export function noting() {
 /** Whether the first reads of a newly made view have arrived. @param {string[]} topics */
 export const answered = (topics) => topics.every((topic) => !firstReads.has(topic));
 
+/** What `onValue` answers when nothing the view draws changed, so `follow` does not draw it again. */
+export const SAME = Symbol("same");
+
 /**
  * Follows a topic for as long as the view lives. Calls `onValue(value, cx)` with the current value and again after
- * every change, then re-renders the view. Call it from `init`.
+ * every change, then re-renders the view, unless `onValue` answers `SAME`. Call it from `init`.
  *
  * @param {import("gpui-kit").Context} cx
  * @param {string} topic
- * @param {(value: any, cx: import("gpui-kit").Context) => void} onValue
+ * @param {(value: any, cx: import("gpui-kit").Context) => unknown} onValue
  */
 export function follow(cx, topic, onValue) {
   // Cancelling the task does not abandon a watch already waiting on the brain: its answer would still reach `onValue`,
@@ -128,8 +131,7 @@ export function follow(cx, topic, onValue) {
       rev = next.rev;
       epoch = next.epoch;
       raw = next.value;
-      onValue(projected ? actions.topic(topic, raw) : raw, cx);
-      cx.notify();
+      if (onValue(projected ? actions.topic(topic, raw) : raw, cx) !== SAME) cx.notify();
     }
   });
   return {
@@ -143,6 +145,71 @@ export function follow(cx, topic, onValue) {
     },
   };
 }
+
+/** Opt in per existing object. Keep the snapshot at gesture start: using a
+ * later revision for an older draft would hide a conflict. See guide/data.md. */
+export const multiplayer = {
+  configure: (key, options) => call("multiplayer.configure", { ...options, key }),
+  read: (key) => call("multiplayer.read", { key }),
+  id: () => randomUUID(),
+  open(cx, key, receive) {
+    const view = randomUUID();
+    let stopped = false, snapshot = null, cursor = null;
+    const session = (from) => ({ key, token: from.token, generation: from.generation });
+    const moves = (from, id) => ({ ...session(from), id, base: from.rev });
+    const send = (from, state) => call("multiplayer.presence", { ...session(from), rev: from.rev, view, state });
+    const updates = cx.spawn(async (cx) => {
+      let rev = 0, epoch;
+      while (!stopped) {
+        try {
+          const next = await watch("multiplayer/" + key, rev, epoch);
+          if (stopped) return;
+          const update = await call("multiplayer.read", { key, known: snapshot?.version ?? null });
+          if (stopped) return;
+          const fresh = update.version === snapshot?.version ? { ...snapshot, ...update } : update;
+          if (!fresh.writable || fresh.rev !== cursor?.rev || fresh.token !== snapshot?.token) cursor = null;
+          snapshot = fresh;
+          rev = next.rev;
+          epoch = next.epoch;
+        } catch (error) {
+          if (stopped) return;
+          snapshot = cursor = null;
+          receive(null, cx, String(error));
+          cx.notify();
+          rev = 0;
+          await cx.sleep(RETRY);
+          continue;
+        }
+        receive(snapshot, cx, null);
+        cx.notify();
+      }
+    });
+    const heartbeat = cx.spawn(async (cx) => {
+      while (!stopped) {
+        await cx.sleep(5000);
+        if (!stopped && snapshot?.writable && cursor) await send(snapshot, cursor.state).catch(() => {});
+      }
+    });
+    return {
+      view,
+      edit: (from, id, changes) => call("multiplayer.edit", { ...moves(from, id), changes }),
+      undo: (from, id, undo) => call("multiplayer.edit", { ...moves(from, id), undo }),
+      say: (from, id, text) => call("multiplayer.message", { ...session(from), base: from.seq, id, text }),
+      ask: (from, id, text) => call("multiplayer.message", { ...session(from), base: from.seq, id, text, ask: true, model: from.model }),
+      presence(from, state) {
+        cursor = state === null || from.rev !== snapshot?.rev ? null : { rev: from.rev, state };
+        return send(from, state);
+      },
+      cancel() {
+        stopped = true;
+        updates.cancel();
+        heartbeat.cancel();
+        if (snapshot?.writable) void send(snapshot, null).catch(() => {});
+        snapshot = cursor = null;
+      },
+    };
+  },
+};
 
 /** The app's data: JSON values under keys such as `groceries/items`, kept in the brain's durable store. */
 export const data = {
@@ -689,6 +756,8 @@ export const app = {
   installSpace: (space, files) => call("space.install", { space, files }),
   /** Moves a space into another, or to the top with `null`: its SPACE.md's `within`, published. @param {string} space @param {string | null} within */
   moveSpace: (space, within) => call("space.move", { space, within }),
+  /** Suggest a parent on a paired desktop. @param {{device:string, space:string, within?:string|null, reset?:boolean}} placement */
+  placeOn: (placement) => call("spaces.placeOn", placement),
   /**
    * What a space and the spaces within it run on: a provider (an account, `claude-code-2`) or `provider/model`, or
    * the person's own model with `null`. Its SPACE.md's `model`, published. @param {string} space @param {string | null} model
@@ -842,3 +911,10 @@ export const connectionView = (request) => call("connections.view", request);
 
 /** Host-only external record access. See guide/external.md. */
 export const externalAccess = (command) => call("external.manage", command);
+
+// On the source, manage only after an explicit owner decision. See guide/desktop.md.
+export const desktop = {
+  targets: () => call("desktop.targets", {}),
+  manage: (options) => call("desktop.manage", options),
+  request: (options) => call("desktop.request", options),
+};

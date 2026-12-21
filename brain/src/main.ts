@@ -14,7 +14,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { flushCompileCache } from "node:module";
 import { CHATS_KEPT, ensureHome, HOME, LIVE, SETTINGS_KEPT, SOCKET } from "./home.ts";
 import { anotherBrain } from "./recover.ts";
-import { handle, type Json, serve } from "./rpc.ts";
+import { caller, handle, type Json, serve } from "./rpc.ts";
 import { seedSecrets } from "./secrets.ts";
 import { loginEnv } from "./shell.ts";
 import { current, follow, has, seed } from "./topics.ts";
@@ -73,6 +73,10 @@ handle("ready", () => {
 // client follows one. A topic `brain.ts` has still to seed is answered as soon as it is there (`follow`).
 handle("watch", async (params) => {
 	if (typeof params.topic !== "string") throw new Error('"topic" must be a string');
+	// What one device is shown is for that device and this computer only (`shown.ts`).
+	const by = caller();
+	for (const own of ["shown/", "ui/", "look/", "stage/"])
+		if (params.topic.startsWith(own) && by !== "host" && params.topic !== `${own}${by}`) throw new Error("another device's topic");
 	const rev = typeof params.rev === "number" ? params.rev : 0;
 	return follow(params.topic, rev, typeof params.epoch === "string" ? params.epoch : undefined);
 }, "Follows a topic: { topic, rev, epoch? } gives { value, rev, epoch } when the revision differs or the brain has restarted. brain.describe lists every topic.");

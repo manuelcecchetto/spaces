@@ -62,9 +62,13 @@ export const Sidebar = (Base) =>
 
     // Pins share the ordinary list and rail, not the space registry (or its move/delete menus).
     sourceRows(cx) {
-      return this.sourcePins.filter(p => !p.within).map(pin => item(`source-${pin.id}`, () =>
-        navRow({ id: `source-${pin.id}`, glyph: sourceIcon(pin.kind), label: pin.name, rail: this.rail,
-          selected: this.top()?.live === pin.id, onClick: (_, cx) => this.openSources(cx, { pin }) }, cx)));
+      const pins = this.catalogues ? this.catalogues.rows(this.sourcePins) : this.sourcePins.filter(p => !p.within);
+      return pins.map(pin => {
+        const key = pin.rowKey ?? pin.id;
+        return item(`source-${key}`, () => navRow({ id: `source-${key}`, glyph: pin.rowKey ? "file" : sourceIcon(pin.kind),
+          label: pin.label ?? pin.name, rail: this.rail, selected: this.top()?.live === key,
+          onClick: (_, cx) => this.openSources(cx, { pin }) }, cx));
+      });
     }
 
     // Only the tree sees these rows. No synthetic space enters the registry, menus or local ownership.
@@ -120,9 +124,6 @@ export const Sidebar = (Base) =>
                     cx,
                   ),
             )
-            .when(!configuring && !WINDOWS && !away() && phone() === null, el => el.child(
-              navRow({ id:"find-images", glyph:"search", label:"Search images", rail,
-                onClick: (_event, cx) => this.findImages(cx) }, cx))),
         )
         .child(
           this.navigation("sidebar-lists", configuring ? this.sections(cx) : [
@@ -144,7 +145,6 @@ export const Sidebar = (Base) =>
                 id: "pick-element", glyph: "square-dashed-mouse-pointer", label: "Point to change", rail,
                 trailing: shortcut("⇧⌘E", cx), onClick: (_, cx) => this.picker.start(cx),
               }, cx)))
-              .child(this.connectionRow(cx))
               .child(
                 navRow(
                   {
@@ -245,6 +245,7 @@ export const Sidebar = (Base) =>
             id: `space-${entry.id}`,
             glyph: entry.glyph,
             label: entry.name,
+            remote: entry.remote === true,
             rail,
             // A flyout names its spaces itself.
             tip: !flies,
@@ -291,7 +292,7 @@ export const Sidebar = (Base) =>
           .open(this.spaceMenu === entry.id)
           .on_open_change((open, cx) => {
             this.spaceMenu = open ? entry.id : undefined;
-            if (!open) ((this.deleting = undefined), (this.moving = false), (this.choosingModel = false));
+            if (!open) ((this.deleting = undefined), (this.moving = false), (this.movingAll = false), (this.choosingModel = false), (this.choosingSeen = false));
             cx.notify();
           })
           .trigger(row)
@@ -304,11 +305,14 @@ export const Sidebar = (Base) =>
               .children(
                 this.moving && this.spaceMenu === entry.id
                   ? this.moveRows(entry, inside, parent(entry.id), cx)
+                  : this.choosingSeen && this.spaceMenu === entry.id
+                    ? this.seenRows(entry, cx)
                   : this.choosingModel && this.spaceMenu === entry.id
                     ? this.modelRows(entry, cx)
                     : [
                       ...this.spaceActions(entry, cx),
-                      this.deleteRow(entry, inside, cx),
+                      // A space shown from another computer is not this one's to delete.
+                      ...(entry.remote ? [] : [this.deleteRow(entry, inside, cx)]),
                       ...(within.length > 0
                         ? [div().px(space.sm).pt(space.xs).pb(2).text_size(type.small).text_color(colors.faint).child(`With ${names(within)}`)]
                         : []),
@@ -513,6 +517,8 @@ export const Sidebar = (Base) =>
         { key: "label", label: "Settings" },
         ...SECTIONS.map((one) => ({ key: one.id, glyph: one.icon, label: one.name, section: one.id })),
         ...this.spaces.filter((entry) => inSettings(entry.id)).map((entry) => ({ key: `space-${entry.id}`, glyph: entry.glyph, label: entry.name, section: spaceSection(entry.id) })),
+        // Connections to other people's Spaces: set up once, so here and not in the sidebar (`sources.js`).
+        { key: "connections", glyph: "plug", label: "Connections", section: "connections", open: true },
         ...(spaces.length === 0 ? [] : [{ key: "label-spaces", label: "Your spaces" }]),
         ...spaces.map((entry) => ({ key: `space-${entry.id}`, glyph: entry.glyph, label: entry.name, section: spaceSection(entry.id) })),
       ];
@@ -531,9 +537,9 @@ export const Sidebar = (Base) =>
                     glyph: section.glyph,
                     label: section.label,
                     rail,
-                    selected: this.section === section.section,
+                    selected: "open" in section ? this.top()?.live === "index" : this.section === section.section,
                     trailing: section.section === "app" && this.behind !== null ? this.waiting(cx) : null,
-                    onClick: () => emit("settings", section.section),
+                    onClick: "open" in section ? (_event, cx) => this.openSources(cx) : () => emit("settings", section.section),
                   },
                   cx,
                 ),

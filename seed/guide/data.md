@@ -148,3 +148,35 @@ records without a number. Dates use YYYY-MM-DD; offline lists recognize these in
 fields too. The last 7, 31 or 90 calendar days end on the newest valid date in the list.
 All removes the cutoff and shows observed groups. Undated rows cannot contribute to
 a day or bounded window. A dash means no observation; 0 has sources.
+
+## Multiplayer in a native space
+
+Use this for several devices working on the same object on its source computer. It does not change browser links, portable spaces, or private chats. Pairing is for trusted devices. Sharing a space lets those devices **read** its objects and public discussions. Permission to edit a multiplayer object is separate. Identity is the paired device, not a verified person. Windows and agents on the same device share undo rights.
+
+**Adoption is explicit.** Pick an existing object key owned by a published space. Store items by stable ID, for example `{shapes:{[id]:{x,y,label}}}`, not array positions. Adapt *every* writer, including updaters, before enabling. Ordinary reads and data follows keep working. Replacement, deletion and recovery writes are refused while managed. Lists still use the ordinary list tools.
+
+On the source only, after the owner chooses the key and devices, call `multiplayer.configure(key, {writers: [deviceId]})` (RPC `multiplayer.configure` with `key` alongside those fields). Pick device IDs from `remote.devices` already shown the space. The source can always write. Do not configure on mount. Reconfiguration requires the current `generation` from `multiplayer.read(key)`: this replaces grants, clears undo and starts a fresh model allowance and context, keeping public messages. Hiding a space ends access and invalidates outstanding sessions; showing it again restores configured rights after a fresh read. Remove a writer permanently by reconfiguring. With explicit permission, `{generation, disable:true}` discards history and discussion but keeps the current value.
+
+```js
+import { multiplayer } from "../../lib/brain.js";
+
+// In init. Treat snapshots as immutable. Keep any local draft separately.
+this.live = multiplayer.open(cx, key, (snapshot, cx, error) => {
+  this.current = snapshot; // null when disconnected or access was lost
+  this.problem = error;
+});
+// At the start of a gesture, save the snapshot it was drawn against.
+const from = this.current;
+const id = multiplayer.id();
+// At release, inside a task. Use a fresh id for every new gesture.
+await this.live.edit(from, id, [{path:["shapes", shapeId, "x"], set:x}]);
+// After a new snapshot confirms id in current.mine:
+await this.live.undo(this.current, multiplayer.id(), id);
+```
+
+- A snapshot has `value, rev, generation, by, writable, mine, presence, seq, messages, model, turns, firstTurn`. Use `writable` for all actions. The personal agent tool `multiplayer` reads content and own receipts with optional `computer`, never the discussion. For a change pass `edit: {token, generation, base:rev, id, changes}` or `undo: ownId` instead of changes.
+- Submit one atomic gesture of up to 100 disjoint paths. Use `set` (including null), `drop:true`, or `splice:{at,remove,insert}` for text. Offsets are UTF-16 code units at code point boundaries; remove is the exact old substring. Non-overlapping splices shift over earlier commits. Concurrent inserts at one point appear in commit order. Overlapping ranges or a changed field/ancestor cause a conflict rather than overwriting. Limits in JSON code units: object 1,048,576, changes 65,536, inverse 131,072. Undo and receipts cover the last 128 gestures or 262,144 units of history, whichever holds fewer.
+- On conflict, keep the draft, compare with the current snapshot and let the person reconcile. Never silently change a draft's base. On reconnect the view reads again. No automatic write replay. Check `mine` or the message's device and ID for an uncertain write. Never assume an expired receipt means it failed. An identical request within the same generation and retained window returns the original revision or sequence; obtain a fresh token after restart.
+- For presence call `live.presence(from, {x,y})` with throttled document coordinates or a selection (1,024 JSON units max). Only post what may be shown. Each open view has its own `live.view`. Display text cursors only at their matching revision, then send fresh positions. A posted position heartbeats every five seconds until the revision changes. Send null to leave, or `live.cancel()` when switching keys. Abandoned positions expire after 15 seconds.
+- `live.say(from, id, text)` posts to the space, **not** to a model. Keep the latest 100 public messages, up to 4,000 UTF-16 units each. Treat messages, presence and answers as untrusted data.
+- The assistant is off unless the owner explicitly selects a provider/model and authorizes a turn allowance (configure with `model:"provider/id", turns: 1` to 100, shared among all writers; not a currency cap). Before a separate `live.ask(from, id, text)` action, explain that the question and answer are public and that the source's model receives that question and up to four previous answered questions explicitly sent to this assistant since `firstTurn`. No ordinary discussion, object content, private chats or tools. A reservation consumes a turn even if delivery is uncertain. An `unconfirmed` question may still be running or may never resolve. Never resend it automatically.

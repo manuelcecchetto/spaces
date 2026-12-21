@@ -61,7 +61,7 @@ test("the brain’s own window skips its starting snapshot and swaps without a m
 	assert.deepEqual(w.swaps, [[["two"], "b"]]);
 });
 
-test("Devices shows the current computer’s connection, without disabling the other computers", () => {
+test("Devices shows each computer’s connection, and never offers to switch the window to another computer", () => {
 	const current = { id: "a", kind: "there", paired: true, connected: false };
 	const other = { ...current, id: "b", connected: true };
 	const labels: string[] = [];
@@ -71,9 +71,11 @@ test("Devices shows the current computer’s connection, without disabling the o
 		button: ({ label }: { label: string }) => labels.push(label) });
 	const rows = () => new Devices().computers({});
 	assert.equal(rows()[0].words, "Reconnecting…");
-	assert.ok(labels.includes("Show"));
+	// A client stays a client: the window is never handed to another computer, whose shared spaces come in as rows.
+	assert.ok(!labels.includes("Show"));
+	assert.match(rows()[1].words, /shared spaces are in your sidebar/);
 	current.connected = true;
-	assert.match(rows()[0].words, /Shown in this window now/);
+	assert.match(rows()[0].words, /This window's spaces/);
 	current.paired = false;
 	assert.match(rows()[0].words, /Pair it again/);
 });
