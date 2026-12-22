@@ -2687,12 +2687,6 @@ impl Window {
         }
     }
 
-    /// Trace descendants during this draw, without invalidating the next frame.
-    /// Unlike refresh(), this also works from inside an element's layout.
-    pub fn require_fresh_paint(&mut self) {
-        self.refreshing = true;
-    }
-
     /// Close this window.
     pub fn remove_window(&mut self) {
         self.removed = true;

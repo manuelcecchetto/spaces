@@ -116,6 +116,76 @@ index b883a3f..c63e9cd 100644
      }
      return output;
    } catch (error) {
+diff --git a/node_modules/@earendil-works/pi-claude-code/src/model-catalog.ts b/node_modules/@earendil-works/pi-claude-code/src/model-catalog.ts
+index 69e6a6e..2ba506b 100644
+--- a/node_modules/@earendil-works/pi-claude-code/src/model-catalog.ts
++++ b/node_modules/@earendil-works/pi-claude-code/src/model-catalog.ts
+@@ -18,6 +18,27 @@ export interface DiscoveredClaudeModel {
+   supportsAutoMode?: boolean;
+ }
+ 
++// Models Claude Code offers that the bundled Anthropic catalogue does not list yet, checked by hand to accept system
++// messages and tool changes in the middle of a conversation. Without it every changed prompt section is folded into
++// the leading prompt, and the whole conversation is cached again. Drop an entry once the catalogue lists its model.
++const NATIVE_CHANGES_BEFORE_CATALOGUE = new Set(["claude-opus-5-6"]);
++
++// Sizes and list prices of models the bundled Anthropic catalogue does not list yet, from Anthropic's models and pricing
++// pages and what Claude Code reports for each. Without them a new model is taken for 200k tokens, so its context meter
++// fills five times too fast. Drop an entry once the catalogue lists its model.
++const FACTS_BEFORE_CATALOGUE: Record<string, Pick<ClaudeCodeModel, "contextWindow" | "maxTokens" | "cost">> = {
++  "claude-opus-5-6": {
++    contextWindow: 1_000_000,
++    maxTokens: 128_000,
++    cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
++  },
++  "claude-sonnet-5-6": {
++    contextWindow: 1_000_000,
++    maxTokens: 128_000,
++    cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
++  },
++};
++
+ // Pi exposes providers/all to extensions, but not individual generated model files.
+ const BUILTIN_ANTHROPIC_MODELS: Record<string, Model<"anthropic-messages">> = Object.fromEntries(
+   getBuiltinModels("anthropic").map((model) => [model.id, model]),
+@@ -95,7 +116,7 @@ function canonicalModelId(info: DiscoveredClaudeModel): string {
+   return withoutContextSuffix(info.resolvedModel || ALIASES[withoutContextSuffix(info.value)] || info.value);
+ }
+ 
+-function fallbackModel(info: DiscoveredClaudeModel, id: string): ClaudeCodeModel {
++function fallbackModel(info: DiscoveredClaudeModel, id: string, knownId: string): ClaudeCodeModel {
+   const supported = info.supportedEffortLevels;
+   const thinkingLevelMap = supported?.length
+     ? (Object.fromEntries(supported.map((level) => [level, level])) as ClaudeCodeModel["thinkingLevelMap"])
+@@ -112,6 +133,7 @@ function fallbackModel(info: DiscoveredClaudeModel, id: string): ClaudeCodeModel
+     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+     contextWindow: /\b1M context\b/iu.test(info.description) ? 1_000_000 : 200_000,
+     maxTokens: 64_000,
++    ...FACTS_BEFORE_CATALOGUE[knownId],
+   };
+ }
+ 
+@@ -139,7 +161,10 @@ export function modelFromDiscovery(info: DiscoveredClaudeModel): ClaudeCodeModel
+   const builtinId = id === "default" ? withoutContextSuffix(info.resolvedModel || "") : id;
+   const builtin = BUILTIN_ANTHROPIC_MODELS[builtinId];
+   NATIVE_ROUTE_BY_ID.set(id, info.value);
+-  NATIVE_TOOL_CHANGES_BY_ID.set(id, builtin?.compat?.supportsMidConvoToolChanges === true);
++  NATIVE_TOOL_CHANGES_BY_ID.set(
++    id,
++    builtin ? builtin.compat?.supportsMidConvoToolChanges === true : NATIVE_CHANGES_BEFORE_CATALOGUE.has(builtinId),
++  );
+   ADAPTIVE_THINKING_BY_ID.set(id, info.supportsAdaptiveThinking === true);
+   DISABLED_THINKING_BY_ID.set(
+     id,
+@@ -147,7 +172,7 @@ export function modelFromDiscovery(info: DiscoveredClaudeModel): ClaudeCodeModel
+     // adaptive models are assumed to be newer and therefore unable to disable thinking.
+     builtin ? builtin.thinkingLevelMap?.off !== null : info.supportsAdaptiveThinking !== true,
+   );
+-  return builtin ? fromBuiltin(info, id, builtin) : fallbackModel(info, id);
++  return builtin ? fromBuiltin(info, id, builtin) : fallbackModel(info, id, builtinId);
+ }
+ 
+ export const CLAUDE_CODE_MODELS: ClaudeCodeModel[] = FALLBACK_DISCOVERY.map(modelFromDiscovery);
 diff --git a/node_modules/@earendil-works/pi-claude-code/src/provider.ts b/node_modules/@earendil-works/pi-claude-code/src/provider.ts
 index e15020d..fc2b13c 100644
 --- a/node_modules/@earendil-works/pi-claude-code/src/provider.ts

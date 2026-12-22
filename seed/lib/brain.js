@@ -26,10 +26,6 @@ const actions = new ChatActions(call, () => emit("chat-actions"), actionEvent, (
   () => typeof host.linked === "function" ? host.linked() : true);
 
 /** Host-only page citations, never a browsing log. @param {string} url */
-export const imageText = {
-  search: (query) => call("images.search", { query }),
-  recognize: (src) => call("images.recognize", { src }),
-};
 export const webReferences = (url) => call("web.references", { url });
 
 /**

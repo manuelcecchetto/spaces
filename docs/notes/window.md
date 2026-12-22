@@ -481,28 +481,6 @@ choose Keep both on note. Restart; change the milk quantity to 6, tick it and ch
 to 3. Preview undo on the shopping merge, not a whole-key rollback. The second milk returned
 with its brand; all three edits and both lines of the bookmark note remained.
 
-### Point to change (2026-12-15)
-
-Desktop only. The sidebar or Shift + the platform shortcut modifier + E
-opens picker.js. Its shield covers native scripted content; outside-press
-capture is suspended, and Escape closes the picker. Left/right traverse
-paint order; up/down walk containment, returning to the same child. Keep
-the request field separate from the composer. Only its draft persists.
-The new chat receives the selected key, kind, ordinal and relative builder
-locations, never labels, screenshots or field contents. Local signatures
-detect replacement on submission. Identical anonymous repeated rows need
-stable IDs for identity across replacements; never infer a record from
-position alone. A web page, custom drawing or native widget is a unit, not
-a DOM or path inspector.
-
-Run node --test tests/targets.test.mjs. For a live check, put the same
-number in two keyed rows, add a Delete with distinct press and click
-signals, and leave an unsent draft on home. Select Delete without triggering
-either signal. Remove the selected row while typing and expect another
-pick, not a send. Try changing the second number, moving a label above
-a chart and changing the sidebar. Check the original draft after the
-sidebar forces a full script reload.
-
 2026-12-18 · Explore and Shared are lazy Settings sections. Keep both in the full registry for existing links, but use navSpaces for the sidebar, keyboard positions and phone navigation. Resolve parents against visible IDs so a nested space stays reachable. Settings has no current space, so Shared names its target on every page link. Checked fresh and upgraded scratch homes, including a saved link and Manage connections → Back; phone-window-sync covers tabs and nested spaces.
 
 2026-12-19 · Check windowProps in init, not only after openWindow resolves: the permanent handle list is populated after mount.
@@ -538,3 +516,7 @@ before. A listener that relied on being drawn for another's message must listen 
 Tried: `brain/test/seed-redraws.test.ts` (both tests fail on the old files), and in a scratch window with a counter in
 `render`, ten unrelated messages: 13 draws before, 0 after. The slow sidebar found the same day in a home whose agent
 had rewritten it was already solved here (2026-12-11 above).
+
+2026-12-22 · Point to change and image text search are gone (owner: too opinionated for the product). Both were ways of
+working that shipped to everyone, with tracing in gpui-shell and an image index in the brain that only they used. The
+brain deletes the index it left in a home (`image-text.sqlite`). Do not bring either back as a default.

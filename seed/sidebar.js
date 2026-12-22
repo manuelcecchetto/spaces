@@ -141,10 +141,6 @@ export const Sidebar = (Base) =>
               .flex_none()
               .px(GUTTER)
               .pb(GUTTER)
-              .when(phone() === null && !!window.trace_elements, (el) => el.child(navRow({
-                id: "pick-element", glyph: "square-dashed-mouse-pointer", label: "Point to change", rail,
-                trailing: shortcut("⇧⌘E", cx), onClick: (_, cx) => this.picker.start(cx),
-              }, cx)))
               .child(
                 navRow(
                   {

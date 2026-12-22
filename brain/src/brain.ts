@@ -26,7 +26,6 @@ import { forModel, upload as uploaded } from "./files.ts";
 import { runCommand, settleCommands, stopAll, stopCommand, type CommandsHost } from "./commands.ts";
 import { cut } from "./chat.ts";
 import { type AgentChoice, asChange, attachedNote, ChatOperations, ChatStore, type Picked, type SendMode } from "./chats.ts";
-import { imageSearch, scope as imageScope } from "./image-search.ts";
 import { webReferences } from "./web-references.ts";
 import { recover, listKeys, aboutData, addData, insertData, deliverData, dataKey, deleteData, describeKeys, editData, edits, getData, loadData, setData } from "./data.ts";
 import { choose, keep, pick, picked, receive, UPLOADS, upload } from "./files.ts";
@@ -1045,17 +1044,8 @@ const expireRecords = () => recover(harness, context, { action: "expire" }, []).
 void expireRecords();
 setInterval(expireRecords, 3600000).unref();
 
-
-const images = imageSearch(async () => imageScope(join(LIVE,"spaces"),key=>getData(harness,key,context),
-	await listKeys(harness,context),()=>chats.imageConversations()));
-handle("images.search", params => {
-	requireLocal(caller());
-	return images({query:string(params,"query")});
-}, "Find local text in current image attachments and clips: { query }. Mac only.", HOST_ONLY);
-handle("images.recognize", params => {
-	requireLocal(caller());
-	return images({src:string(params,"src")});
-}, "Read Vision lines for an accessible indexed image: { src }. Mac only.", HOST_ONLY);
+// 0.2.2 to 0.2.4 kept the text read from the person's images here. Nothing reads it any more.
+for (const end of ["", "-journal", "-wal", "-shm"]) rmSync(join(HOME, "image-text.sqlite" + end), { force: true });
 
 handle("web.references", async params => webReferences(join(LIVE,"spaces"), string(params,"url"), chats,
 	key => getData(harness,key,context), await listKeys(harness,context)),

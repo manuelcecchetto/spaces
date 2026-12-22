@@ -340,12 +340,3 @@ throws, once per failed build (a failed view is not built again every frame). Up
 view, so neither the agent's `app_errors` nor a crash report (`brain/src/crash-reports.ts`) heard of it. Drop it when
 gpui-shell reports render failures itself.
 
-
-## Element origins while picking (2026-12-15)
-
-During window.trace_elements(true) only, builders annotate specs with their JS call sites.
-ScriptView invalidates retained snapshots on both transitions. A layout-transparent
-element records the clipped box and nesting in paint order, including virtual rows.
-window.painted_elements() reads this runtime's latest frame. Only salted signatures
-of text are retained, never field values or pixels. Drop when upstream exposes
-script builder origins with painted bounds and ancestry.

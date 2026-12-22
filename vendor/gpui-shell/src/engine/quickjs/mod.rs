@@ -1450,7 +1450,6 @@ pub struct ShellRuntime {
     pending_component_state_releases: RefCell<Vec<Rc<ApplicationGeneration>>>,
     component_app_effects: RefCell<HashMap<usize, ComponentAppEffectGeneration>>,
     warned_deprecated_exports: RefCell<HashSet<&'static str>>,
-    pub(crate) inspection: Rc<crate::inspection::Inspection>,
     arena: RefCell<SpecArena>,
     /// Templates the script has defined, indexed by the id its closure keeps.
     ///
@@ -1802,7 +1801,6 @@ impl ShellRuntime {
             pending_component_state_releases: RefCell::new(Vec::new()),
             component_app_effects: RefCell::new(HashMap::new()),
             warned_deprecated_exports: RefCell::new(HashSet::new()),
-            inspection: Default::default(),
             arena: RefCell::new(SpecArena::new()),
             templates: RefCell::new(Vec::new()),
             discovery: RefCell::new(None),
@@ -6105,13 +6103,7 @@ globalThis.__gpui = (() => {
 
   globalThis.__diagnostics = false;
 
-  let tracing = false;
-  const trace = (id) => {
-    if (tracing) __origin(id, new Error().stack || "");
-    return id;
-  };
   const element = (id) => {
-    trace(id);
     const object = Object.create(globalThis.__diagnostics ? diagnostic : methods);
     object.__id = id;
     return object;
@@ -6172,7 +6164,7 @@ globalThis.__gpui = (() => {
     // there, and the style comes from the element holding it.
     const kind = typeof child;
     if (kind === "string" || kind === "number" || kind === "boolean") {
-      return trace(__text(String(child)));
+      return __text(String(child));
     }
     // A template's sentinel, reached only while a template body is running.
     // Checked after elements and strings so the ordinary description pays
@@ -7240,11 +7232,6 @@ globalThis.__gpui = (() => {
     // the pass that draws it.
     rem_size: () => __window_rem_size(),
     line_height: () => __window_line_height(),
-    trace_elements(active, overlay = "") {
-      __trace_elements(active, overlay);
-      tracing = active;
-    },
-    painted_elements: () => JSON.parse(__painted_elements()),
     viewport_size: () => __window_viewport_size(),
     // Spaces: how much room a text takes, wrapped at `width` when it is given.
     measure_text: (text, options) => __window_measure_text(String(text), options ?? {}),
@@ -7856,20 +7843,6 @@ impl ShellRuntime {
             }
             globals.set("__anchorNames", anchors)?;
 
-            let source = runtime.clone();
-            globals.set("__origin", Func::from(move |ctx: Ctx<'_>, id: SpecId, origin: String| -> JsResult<()> {
-                upgrade(&source, &ctx)?.arena.borrow_mut().record_origin(id, origin);
-                Ok(())
-            }))?;
-            let toggle = runtime.clone();
-            globals.set("__trace_elements", Func::from(move |ctx: Ctx<'_>, active: bool, overlay: String| -> JsResult<()> {
-                upgrade(&toggle, &ctx)?.inspection.toggle(active, overlay);
-                Ok(())
-            }))?;
-            let painted = runtime.clone();
-            globals.set("__painted_elements", Func::from(move |ctx: Ctx<'_>| -> JsResult<String> {
-                Ok(upgrade(&painted, &ctx)?.inspection.read())
-            }))?;
             constructor(&globals, "__div", runtime.clone(), || Component::Div)?;
             constructor(&globals, "__h_flex", runtime.clone(), || Component::HFlex)?;
             constructor(&globals, "__v_flex", runtime.clone(), || Component::VFlex)?;

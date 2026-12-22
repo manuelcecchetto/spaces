@@ -1144,11 +1144,6 @@ export class ChatStore {
 		return JSON.parse(JSON.stringify({ models, tools, total })) as Json;
 	}
 
-	imageConversations() {
-		return this.metas.flatMap(m => m.parent === undefined && m.archived === undefined
-			? [{chat:m.id,name:m.title,...(m.space ? {space:m.space} : {})}] : []);
-	}
-
 	async citations(page: string, spaces: Map<string,string>) {
 		if (!this.recall) throw Error("Recall unavailable");
 		const visible = () => this.metas.flatMap(m => m.parent === undefined && m.archived === undefined && m.space && spaces.has(m.space) ? [{chat:m.id,space:m.space,title:m.title}] : []);

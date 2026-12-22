@@ -40,3 +40,17 @@ test("who a visitor says they are is kept only as a name, a known shape of anima
 	assert.deepEqual(whoOf({ name: "x".repeat(99), animal: "<img>", colour: '"onclick=' }), { name: "x".repeat(40), animal: "otter", colour: "#888888" });
 	assert.deepEqual(whoOf(null), { name: "Someone", animal: "otter", colour: "#888888" });
 });
+
+test("a visitor's change to an object several devices edit is only what they changed, in groups that fit", async () => {
+	const { changesOf } = await import("../../seed/brain/shares.mjs");
+	const before = { pages: [{ id: "p" }], shapes: { a: { x: 1, y: 2 }, b: { x: 3 } } };
+	assert.deepEqual(changesOf(before, { pages: [{ id: "p" }], shapes: { a: { x: 9, y: 2 }, c: { x: 4 } } }), [
+		[{ path: ["shapes", "a", "x"], set: 9 }, { path: ["shapes", "b"], drop: true }, { path: ["shapes", "c"], set: { x: 4 } }],
+	]);
+	assert.deepEqual(changesOf(before, structuredClone(before)), []);
+	const many = { ...before, shapes: Object.fromEntries(Array.from({ length: 250 }, (_, n) => ["n" + n, { text: "x".repeat(500) }])) };
+	const groups = changesOf(before, many);
+	assert.equal(groups.flat().length, 252);
+	assert(groups.every((one: unknown[]) => one.length <= 100 && JSON.stringify(one).length <= 65536));
+	assert.throws(() => changesOf(before, null), /cannot be replaced/);
+});

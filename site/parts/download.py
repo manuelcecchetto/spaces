@@ -177,7 +177,7 @@ SOURCE = {
              '<a href="/github">GitHub</a>.',
 }
 
-# What's new: each version's notes, in a visitor's words. 0.1.7 to 0.2.0 are the notes of the signed update.json each
+# What's new: each version's notes, in a visitor's words. 0.1.7 to 0.2.4 are the notes of the signed update.json each
 # release published; 0.1.0 to 0.1.6, which had none, are the commits that prepared them. 0.1.13 was prepared but no
 # signed update or download of it is in the history, so it is left out.
 CHANGES = {
@@ -191,6 +191,16 @@ CHANGES = {
     "files": 'The files of each version since 0.1.26 are on <a href="/github/releases">GitHub</a>.',
     # (version, date, systems, notes)
     "versions": [
+        ("0.2.4", "2026-12-22", "mwl",
+         "A newly paired iPhone or computer sees only what you share with it. Shared spaces from another desktop "
+         "appear in your sidebar with their web pages, and spaces can support several editors at once."),
+        ("0.2.2", "2026-12-20", "mwl",
+         "New chat sits beside the tabs on the iPhone. Point to a control on the desktop to ask for a change, open a "
+         "side conversation about a passage, and preview a layout at phone size. Lists can recover removed records, "
+         "compare duplicates and draw charts."),
+        ("0.2.1", "2026-12-13", "mwl",
+         "New Chat can read the spaces another computer allows you to use, without adding them to your sidebar "
+         "first. Ask for editing access for a limited time, and keep a private list of what is assigned to you."),
         ("0.2.0", "2026-12-12", "mwl",
          "Collaboration (beta): invite someone to work with you while each of you keeps your own home, agent "
          "and settings. Ordinary members can read the entire common record, including drafts and history. On "

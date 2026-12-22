@@ -23,20 +23,16 @@ export function destinations(spaces: string) {
 	return list.sort((a,b)=>a.name.localeCompare(b.name));
 }
 
-export async function sharedKeys(get: (key:string)=>Promise<Json>) {
-	const links = await get('shares/list') ?? [];
-	if (!Array.isArray(links)) throw Error('Cannot check live links');
-	return new Set(links.flatMap(link => {
-		if (!link || typeof link !== 'object' || Array.isArray(link) || !Array.isArray(link.keys)) throw Error('Invalid link');
-		return link.revoked ? [] : link.keys;
-	}));
-}
-
 // A projection, not a history table. Only explicit contributions from still-local sources.
 export async function webReferences(spaces: string, raw: string, chats: ChatStore, get: (key:string)=>Promise<Json>, keys: string[]) {
 	const url = pageKey(raw);
 	if (!url) throw Error('Expected a page URL');
-	const shared = await sharedKeys(get);
+	const links = await get('shares/list') ?? [];
+	if (!Array.isArray(links)) throw Error('Cannot check live links');
+	const shared = new Set(links.flatMap(link => {
+		if (!link || typeof link !== 'object' || Array.isArray(link) || !Array.isArray(link.keys)) throw Error('Invalid link');
+		return link.revoked ? [] : link.keys;
+	}));
 	const sources = destinations(spaces).filter(s=>!shared.has(s.id+'/web-clips'));
 	const results: Record<string,Json>[] = [];
 	const available = new Set(keys);

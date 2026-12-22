@@ -177,13 +177,6 @@ includes retained draws, not presenting to the display or writing the line. No r
 do not enable the separate aggregate render log in the same run (it can reset them during a frame). Drop
 when upstream exposes a completed-frame callback with these timings and node count.
 
-## Require fresh paint for this draw only (2026-12-15)
-
-A script inspecting painted geometry needs child views to paint even when
-their contents are unchanged. Window::require_fresh_paint sets the existing
-per-draw refresh bit from layout, without scheduling a loop or disabling
-retention for future frames. Drop when there is an upstream equivalent.
-
 ## Pictures preserve native surface order (2026-12-16)
 
 With test-support, `Window::render_to_image_layers` in `src/fast/composition.rs` replays the

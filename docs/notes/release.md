@@ -46,6 +46,13 @@ something; put only a rule that holds every time in `AGENTS.md`.
   notarizing. A tag reading the cache without writing was not tried: the first real release shows it. The seven old
   `v0-rust-*` archives (9.7 GB) were deleted; the sccache entries are 3.4 GB in 3,100 pieces, and GitHub drops what
   nobody read for seven days.
+- 0.2.4 (2026-12-22, desktop public, iPhone and Watch to internal TestFlight and submitted for external testers).
+  0.2.3 was tagged but its draft never published: in the simulator its notarized build left a newly paired phone
+  loading forever (docs/notes/phone.md). Pair a fresh phone with the draft before publishing, with nothing shared
+  first. An iOS build found `gpui_kit::platform` missing there, so build iOS before tagging. The release binary for the
+  phone needs the same path remapping as `bundle.sh` (RUSTFLAGS), or `check-ipa.sh` refuses it. A scratch home that
+  is paired needs its own SPACES_REMOTE_PORT. The run on main can fail with "not acquired by Runner": that is GitHub's
+  Mac capacity, not the build. The signed update file is prepared on branch `feed-024`, not deployed.
 - 0.2.0 (2026-12-12): collaboration is beta. Public desktop tag b197a71, all three downloads read back
   and matched against GitHub's SHA-256 values. The notarized Mac build opened in a fresh home and passed
   stock and customized upgrades. Private builds with that same version need replacement by hand. At publication
@@ -247,3 +254,8 @@ The test uses an ad-hoc signed minimal phone host. The unstripped archive was re
 the staged archive had zero checkout paths and all four architecture UUIDs matched their dSYMs.
 
 2026-12-19 · Run scripts/check-personal-data.sh --public <candidate-checkout> from private main. A synthetic email in the candidate scanner must fail.
+
+2026-12-22 · Every release moves the site's download buttons with the signed update file. 0.2.1 and 0.2.2 left
+`site/static/_redirects` on 0.2.0, so a Mac reinstalled from the site got a version that does not list a paired
+computer's spaces. One preview changes `_redirects`, `BUILD` in `site/parts/kit.py`, `CHANGES` in
+`site/parts/download.py` and `update.json`; compare it with the last deployed copy, then wait for the owner's yes.

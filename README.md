@@ -44,12 +44,6 @@ What that means in practice:
 
 *The same app after one sentence each: "I want it girly", "like a serious newspaper", "playful and loud, like a comic".*
 
-On desktop, **Point to change** in the sidebar (⇧⌘E on Mac, Ctrl+Shift+E elsewhere)
-lets you point at a native control without pressing it. Move the pointer or use
-←/→ to browse, ↑ for a larger group, ↓ to narrow it. Click or press Enter,
-then describe the change. Esc cancels. The request starts a new chat, leaving
-your current draft alone. The target is a source reference, not a screenshot.
-
 ## What a space can be
 
 - **Something you keep:** a shopping list, a reading list, a diet log from photos of meals, habits.

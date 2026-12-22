@@ -10,7 +10,6 @@
 
 import { PathBuilder, View, div, image } from "gpui-kit";
 import { h_flex, v_flex, InputState } from "gpui-base";
-import { Picker } from "./picker.js";
 import Chat from "./chat.js";
 import { loadPele } from "./diagram.js";
 import { loadMath } from "./math.js";
@@ -330,7 +329,6 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
     this.name.on("submit", () => this.named());
     /** Takes the keyboard when nothing else has it, so the shortcuts below always have somewhere to land. */
     this.focus = cx.focus_handle();
-    this.picker = new Picker(cx, this.focus);
     // From the start: before anything had the keyboard, the menu bar's items of the app (New Chat, Settings…) were
     // greyed out, since macOS asks the window what is reachable from what has it, and nothing was. Only the copy the
     // app started with: a copy loaded anew by a publish is hidden, and would take the keyboard from the field the
@@ -343,7 +341,6 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       { keystroke: "secondary-,", action: "open_settings" },
       { keystroke: "secondary-[", action: "go_back" },
       { keystroke: "secondary-p", action: "export_pdf" },
-      { keystroke: "secondary-shift-e", action: "pick_element" },
       { keystroke: "secondary-k", action: "ask" },
       { keystroke: "secondary-r", action: "update_space" },
       { keystroke: "secondary-=", action: "zoom_in" },
@@ -1868,8 +1865,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       .when(hole, (el) => el.child(this.surround(colors.window)))
       .track_focus(this.focus)
       // Esc, wherever the keyboard is, once a field or a menu has had its turn at it (`escape`).
-      .on_action("pick_element", (_, cx) => this.picker.start(cx))
-      .on_key_down((event, cx) => this.picker.active ? this.picker.key(event, cx) : event.keystroke === "escape" && this.escape(current !== undefined, cx))
+      .on_key_down((event, cx) => event.keystroke === "escape" && this.escape(current !== undefined, cx))
       .on_mouse_move((event, cx) => (this.sizing !== undefined ? this.size(event.position.x, cx) : this.aim(event.position, cx)))
       .on_mouse_up("left", (_event, cx) => this.sized(cx))
       .on_action("new_chat", () => (instant(), emit("select", undefined)))
@@ -1951,8 +1947,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
             .when(current?.notch !== "top-left" && current?.notch !== "top-right", (el) => el.justify_center())
             .child(this.notch),
         ),
-      )
-      .when(this.picker.active, (el) => el.child(this.picker.draw(cx)));
+      );
   }
 
   /**

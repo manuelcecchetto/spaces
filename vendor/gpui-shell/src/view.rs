@@ -51,7 +51,6 @@ pub struct ScriptView {
     /// the VM that owns them is still alive.
     object: ViewObject,
     /// The published description. `None` only before the first render.
-    tracing: bool,
     current: Option<RenderSnapshot>,
     /// The snapshot this one replaced, held one generation longer.
     ///
@@ -136,7 +135,6 @@ impl ScriptView {
         crate::render_log::LIVE_VIEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Self {
             object,
-            tracing: false,
             current: None,
             previous: None,
             dirty: true,
@@ -354,19 +352,6 @@ impl Render for ScriptView {
             return self.refuse(entity, NestingRefusal::Reentered);
         }
         let theme = crate::theme_tokens::sync(cx);
-        let tracing = self.runtime.inspection.active.get();
-        // A retained child replays pixels without visiting its paint hooks. A
-        // partial frame would look like a removed selection when the caret blinks.
-        if tracing || self.tracing {
-            window.require_fresh_paint();
-        }
-        if tracing && DrawingViews::depth() == 0 {
-            self.runtime.inspection.begin();
-        }
-        if self.tracing != tracing {
-            self.tracing = tracing;
-            self.dirty = true;
-        }
         if self.theme.as_ref() != Some(&theme) {
             self.theme = Some(theme);
             self.dirty = true;

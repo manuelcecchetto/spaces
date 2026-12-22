@@ -225,3 +225,21 @@ for an existing checkout before testing or bundling: the bundler copies the inst
 uses SQLite, scripted responses and a recording transport. A separate live check with a synthetic book project
 reopened SQLite twice. Each continuation and the second trigger carried just one item and no plain title; the final
 answer recovered the title, publisher and editor.
+
+### 2026-12-22 · Prompt changes on Claude Opus 5.6
+
+Claude Code offered Opus 5.6 before the bundled Anthropic catalogue listed it, so `supportsNativeToolChanges` was false
+and every changed prompt section was folded into the leading prompt. In stored conversations 46 of 56 such changes
+cached the whole conversation again, against 6 of 65 on Opus 5.5. The pi-claude-code patch now names 5.6 in
+`NATIVE_CHANGES_BEFORE_CATALOGUE`. Live on a 22k-token conversation: a changed section cost 59 new tokens instead of
+22,459, an added tool 157 instead of 22,601, a removed section 224 instead of 22,625, and the model answered from the
+new text. Check a new model the same way before naming it, and drop the entry once the catalogue lists it. Run
+`npm --prefix brain run postinstall` in an existing checkout before bundling.
+
+### 2026-12-22 · Sizes and prices of Claude models the catalogue lacks
+
+For a model the bundled Anthropic catalogue does not list, the Claude provider guessed 200k tokens of context, 64k of
+output and no price, so Opus 5.6 and Sonnet 5.6 filled the context meter five times too fast and were compacted early.
+`FACTS_BEFORE_CATALOGUE` in the pi-claude-code patch now gives both 1M and 128k with Anthropic's list prices
+(platform.claude.com, models and pricing); Claude Code 2.1.354 reported the same sizes for each in `modelUsage`. An
+unknown model keeps the careful guess. Drop an entry once the catalogue lists its model.

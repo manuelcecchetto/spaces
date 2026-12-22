@@ -312,3 +312,8 @@ shifts through both. An undo that was itself undone no longer cancels, and anoth
 `multiplayer.read` tells only the source's own window which devices may write, so a picker can show them. Tried with
 two paired scratch windows on one whiteboard: a shape arriving while another was drawn, undo and redo on each side,
 the source stopped and started with drawings waiting, and access removed during a gesture. Not on physical devices.
+
+2026-12-22 · A Co-edit link replaced a whole object with `data.set`, which a multiplayer object refuses, so a visitor's
+changes to one were lost. `shares.mjs` now sends only what the visitor changed as gestures, fitted again on a conflict,
+as the source computer. Tried on a scratch home against a managed whiteboard, without a real browser link or the relay.
+`brain/test/shares-rules.test.ts` covers the changes and their limits.

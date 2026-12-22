@@ -355,11 +355,30 @@ export default function (brain) {
         const theirs = value.find((r) => r?.id === share.pick.id);
         value = theirs ? before.map((r) => (r?.id === share.pick.id ? theirs : r)) : before;
       }
-      await brain.call("data.set", { key, value });
+      await brain.call("data.set", { key, value }).catch((error) => {
+        // Several devices edit this one at once (guide/data.md, Multiplayer): only what the visitor changed goes in.
+        if (!/multiplayer/i.test(String(error?.message ?? error))) throw error;
+        return editTogether(key, (now) => ("merge" in change ? mergePatch(now, change.merge) : change.replace ?? null));
+      });
       await log("changed it", key);
       return true;
     }
     return false;
+  }
+
+  /** Writes a visitor's change to an object several devices edit, fitted again when one of them was first. */
+  async function editTogether(key, next) {
+    for (let refused = 0; ; ) {
+      const { value, rev, token, generation } = await brain.call("multiplayer.read", { key, contentOnly: true });
+      const [changes] = changesOf(value, next(value));
+      if (changes === undefined) return;
+      try {
+        await brain.call("multiplayer.edit", { key, token, generation, base: rev, id: randomUUID(), changes });
+        refused = 0;
+      } catch (error) {
+        if (++refused > 5 || !/conflict|changed|expired/i.test(String(error?.message ?? error))) throw error;
+      }
+    }
   }
 
   /** Opens a share's socket, sends what changed, takes visitors' changes, and comes back when it drops. */
@@ -637,6 +656,31 @@ export default function (brain) {
   brain.instructions(
     "To share a space as a link (Watch: a live page others follow; Collect: a form whose answers land in the space; Review: comments and votes; Co-edit: everyone edits it together), call the window's `shares.preview` then `shares.create` through `node \"$SPACES_CALL\"` or tell the person to use the space's menu › Share…; the list and the visitors' comments, votes and activity are in shares/list and shares/<id>/*.",
   );
+}
+
+/** What turns one object into another, as the changes of `multiplayer.edit`, in groups small enough for one edit each. */
+export function changesOf(before, after) {
+  const plain = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  if (!plain(before) || !plain(after)) throw new Error("An object several devices edit cannot be replaced or deleted from a link.");
+  const all = [];
+  const walk = (a, b, path) => {
+    for (const name of new Set([...Object.keys(a), ...Object.keys(b)])) {
+      const at = [...path, name];
+      if (!Object.hasOwn(b, name)) all.push({ path: at, drop: true });
+      else if (plain(a[name]) && plain(b[name])) walk(a[name], b[name], at);
+      else if (JSON.stringify(a[name]) !== JSON.stringify(b[name])) all.push({ path: at, set: b[name] });
+    }
+  };
+  walk(before, after, []);
+  const groups = [];
+  let size = 0;
+  for (const one of all) {
+    const length = JSON.stringify(one).length + 1;
+    if (groups.length === 0 || groups.at(-1).length === 100 || size + length > 60000) (groups.push([]), (size = 0));
+    groups.at(-1).push(one);
+    size += length;
+  }
+  return groups;
 }
 
 /** RFC 7386 merge patch. */

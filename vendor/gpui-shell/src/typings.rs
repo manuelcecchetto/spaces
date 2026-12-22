@@ -2609,10 +2609,6 @@ const WINDOW: &str = r#"
     /** `Window::line_height`, in pixels. */
     line_height(): number;
     /** `Window::viewport_size`: the drawable area, in pixels. */
-    /** Trace builder locations and paint order; place the named occluding layer above popups. */
-    trace_elements(active: boolean, overlay?: string): void;
-    painted_elements(): Array<{ parent: number | null, kind: string, key: string | null, origin: string,
-      fingerprint: string | null, x: number, y: number, w: number, h: number }>;
     viewport_size(): Size;
     /**
      * What `text` takes in pixels, laid out by the window's text system: the window's text style with what is
