@@ -353,7 +353,8 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       ...NTH.map((n) => ({ keystroke: `secondary-${n}`, action: `space_${n}` })),
     ]);
 
-    follow(cx, "chats", (list, cx) => this.listed(list, cx));
+    // Null on a phone or computer these are not shared with.
+    follow(cx, "chats", (list, cx) => this.listed(list ?? [], cx));
     follow(cx, "questions", (list) => (this.asked = list ?? []));
     follow(cx, "runs", (list) => {
       this.runs = Array.isArray(list) ? list : [];
@@ -362,7 +363,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       this.backing();
     });
     follow(cx, "assistants", (map) => ((this.assistants = map ?? {}), this.arrange()));
-    follow(cx, "spaces", (ids, cx) => this.load(ids, cx));
+    follow(cx, "spaces", (ids, cx) => this.load(ids ?? [], cx));
     // The devices paired with this computer, for a space's "Seen on…" (`row-menus.js`).
     /** @type {{ id: string, name: string }[]} */
     this.pairedDevices = [];
@@ -415,7 +416,8 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
      */
     this.knowsStart = false;
     follow(cx, "settings", (value, cx) => {
-      if (value !== null && value !== undefined) this.knowsStart = true;
+      // A paired device not given everything is answered null: nothing to introduce there, and nothing more to wait for.
+      if ((value !== null && value !== undefined) || away()) this.knowsStart = true;
       if (value?.onboarded === false && !this.introduced) this.introduce(cx);
       // Each provider whose models can be chosen, once.
       /** @type {Map<string, string>} */
@@ -617,6 +619,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
     if (paired) on(cx, "mirrored", (copy, cx) => {
       mirrored = copy?.commit;
       swapReady(cx);
+      void this.recover(cx);
     });
     follow(cx, "app", (value, cx) => {
       this.behind = value?.behind ?? null;
@@ -628,6 +631,24 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       if ((!openingSnapshot || paired) && Array.isArray(value?.swap)) for (const id of value.swap) changed.add(id);
       swapReady(cx);
     });
+  }
+
+  /**
+   * A paired computer's files are here. A space just shared is in the list before them, so what failed for that is
+   * tried again: its entry, and the step open on it, which keeps its place in the trail. @param {Context} cx
+   */
+  async recover(cx) {
+    const own = this.spaces.filter((entry) => !isShown(entry.id));
+    if (own.some((entry) => entry.failure !== undefined)) await this.load(own.map((entry) => entry.id), cx);
+    for (const failed of this.trail.filter((step) => step.failure !== undefined && step.space !== undefined && !isShown(step.space))) {
+      const made = await this.step(failed, cx);
+      if (made === undefined || made.failure !== undefined) continue;
+      // The person may have gone back meanwhile.
+      if (!this.trail.includes(failed)) (made.own && made.view?.release());
+      else this.trail = this.trail.map((step) => (step === failed ? { ...made, n: failed.n } : step));
+      this.arrange();
+      cx.notify();
+    }
   }
 
   /** Shows the introduction over the whole window. The look it wears is its own until it ends. @param {Context} cx */

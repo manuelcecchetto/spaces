@@ -13,7 +13,7 @@ import Composer, { takePicked } from "./composer.js";
 import { designer } from "./collection.js";
 import Connect from "./connect.js";
 import { chats, follow } from "./lib/brain.js";
-import { emit, on } from "./lib/bus.js";
+import { away, emit, on } from "./lib/bus.js";
 import { LOCAL_MODEL } from "./marks.js";
 import { enter } from "./motion.js";
 import { ring } from "./ring.js";
@@ -79,7 +79,15 @@ export default class Home extends View {
     this.design = designer(cx);
     this.picked = null;
     on(cx, "home-model", (model) => (this.picked = model));
-    follow(cx, "settings", (settings) => (this.model = settings?.model ?? null));
+    /** A paired device not given everything has no settings of the computer it is paired with, so it cannot ask there. */
+    this.limited = false;
+    follow(cx, "settings", (settings) => {
+      this.limited = away() && settings === null;
+      this.model = settings?.model ?? null;
+    });
+    /** How many spaces this device sees. */
+    this.count = 0;
+    follow(cx, "spaces", (ids) => (this.count = ids?.length ?? 0));
   }
 
   get offline() {
@@ -97,6 +105,33 @@ export default class Home extends View {
   build(prompt, cx) {
     // On the model and thinking picked in home's menu, as a message typed there would be.
     emit("select", chats.send(undefined, prompt, takePicked("home")).chat);
+  }
+
+  /** On a device just paired: nothing is shared with it until the person does it on the other computer. @param {Context} cx */
+  unshared(cx) {
+    const colors = tone(cx);
+    const none = this.count === 0;
+    return v_flex()
+      .size_full()
+      .justify_center()
+      .items_center()
+      .px(space.xl)
+      .gap(space.sm)
+      .child(image("assets/spaces.png").w(44).h(44).flex_none())
+      .child(div().pt(space.sm).text_size(type.title).font_medium().text_color(colors.fg).text_center().child(none ? "Nothing shared yet" : "Open a shared space"))
+      .child(
+        div()
+          .max_w(320)
+          .text_size(type.body)
+          .line_height(1.5)
+          .text_color(colors.muted)
+          .text_center()
+          .child(
+            none
+              ? "On the other computer, open Settings › Devices and choose Share everything, or share one space from its menu."
+              : "Chat works here once everything is shared, in Settings › Devices on the other computer.",
+          ),
+      );
   }
 
   /** The first thing a new Mac shows: what the app needs before it can think, and the ways to give it. @param {Context} cx */
@@ -144,6 +179,7 @@ export default class Home extends View {
     // providers), the app's ring: home's field and pills would start a conversation that cannot be answered yet.
     if (this.model === undefined) return div().size_full().flex().items_center().justify_center().child(ring("home-wait", cx));
     ring("home-wait", cx, { shown: false });
+    if (this.limited) return this.unshared(cx);
     if (this.model === null) return this.welcome(cx);
     const edges = phone();
     if (edges !== null) return this.pocket(edges, cx);

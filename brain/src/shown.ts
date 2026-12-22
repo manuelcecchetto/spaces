@@ -18,7 +18,7 @@ import { HOME, LIVE } from "./home.ts";
 import { onDevices } from "./remote.ts";
 import { caller, handle, type Json, setGate } from "./rpc.ts";
 import { device as asking } from "./device.ts";
-import { current, publish } from "./topics.ts";
+import { current, nudge, publish } from "./topics.ts";
 
 const STORE = join(HOME, "shown.json");
 
@@ -128,7 +128,29 @@ function tell(shown: Shown): void {
 	const devices = new Set([...paired(), ...Object.keys(shown)]);
 	if (!devices.size) return;
 	const tree = listPlaced();
-	for (const device of devices) publish(`shown/${device}`, listFor(shown, device, tree));
+	for (const device of devices) {
+		publish(`shown/${device}`, listFor(shown, device, tree));
+		const ids = visible(shown[device] ?? { only: [] });
+		if (JSON.stringify(current(`spaces/${device}`).value) !== JSON.stringify(ids)) publish(`spaces/${device}`, ids);
+	}
+}
+
+/** The ids of the spaces a device may see: its own answer to the `spaces` topic, which names every space here. */
+const visible = (rule: Rule): string[] => listSpaces().filter((space) => permitted(rule, space));
+
+/**
+ * Revisions of a topic answered by a device's own are counted from here, so a cursor of one never matches the other's:
+ * when sharing changes, the next watch is answered at once, for a client that sends no epoch too (the kernel's).
+ */
+const SCOPED = 2 ** 40;
+/** Points a device's watch at `to`, with the revisions of the answer in their own range. */
+function instead(params: Record<string, Json>, to: string): (result: Json) => Json {
+	params.topic = to;
+	params.rev = typeof params.rev === "number" && params.rev >= SCOPED ? params.rev - SCOPED : 0;
+	return (result) => {
+		const next = result as { value: Json; rev: number };
+		return { ...next, rev: SCOPED + next.rev };
+	};
 }
 
 function store(shown: Shown): void {
@@ -136,9 +158,14 @@ function store(shown: Shown): void {
 	cached = shown;
 }
 
-function save(shown: Shown): void {
+function save(shown: Shown, device: string): void {
 	store(shown);
 	tell(shown);
+	// What was refused may be allowed now, and what it waits on may not be: it is answered, checked by the new rule
+	// (`gate`), and asks again. Its own topics stay as they are: theirs are acts, which would happen twice.
+	publish(`refused/${device}`, null);
+	const limited = shown[device]?.only !== undefined;
+	nudge(device, (topic) => topic === "spaces" || (limited && topic !== "app" && !/^(ui|look|stage|shown|spaces|refused)\//.test(topic)));
 	// The devices' copies of the app are made again (`remote.files`, now with a space more or less): a space taken
 	// back leaves the device's disk too, not only its sidebar. Quietly: the windows here do not reload for it.
 	const app = current("app").value;
@@ -179,7 +206,7 @@ export function startShown(): void {
 			const device = named(params, "device");
 			const shown = load();
 			shown[device] = params.all === true ? { hidden: [], places: shown[device]?.places ?? {} } : { only: [] };
-			save(shown);
+			save(shown, device);
 			return null;
 		},
 		"Shares every space with a paired device, those made later too ({ device, all: true }), or takes everything back to nothing ({ device, all: false }).",
@@ -194,7 +221,7 @@ export function startShown(): void {
 			const shown = load();
 			const rule = shown[device] ?? { only: [] };
 			shown[device] = rule.only !== undefined ? { ...rule, only: [...new Set([...rule.only, space])] } : { ...rule, hidden: (rule.hidden ?? []).filter((one) => one !== space) };
-			save(shown);
+			save(shown, device);
 			return null;
 		},
 		"Shares one of this computer's spaces with a paired device: { space, device } (a device id of remote.devices). A device sees nothing until shared; its window follows shown/<device>.",
@@ -208,7 +235,7 @@ export function startShown(): void {
 			const shown = load();
 			const rule = shown[device] ?? { only: [] };
 			shown[device] = rule.only !== undefined ? { ...rule, only: rule.only.filter((one) => one !== space) } : { ...rule, hidden: [...new Set([...(rule.hidden ?? []), space])] };
-			save(shown);
+			save(shown, device);
 			return null;
 		},
 		"Stops sharing a space with a paired device: { space, device }. It no longer appears there, and the device is told at once.",
@@ -305,19 +332,26 @@ function gate(method: string, params: Record<string, Json>): ((result: Json) => 
 		// A look this brain asked the device for (`look.ts`): its stage reads `stage` and is given the device's own.
 		if (topic === "stage") params.topic = topic = `stage/${device}`;
 		if ([`ui/${device}`, `look/${device}`, `stage/${device}`].includes(topic)) return undefined;
-		if (topic.startsWith("shown/") && topic !== `shown/${device}`) {
-			params.topic = `refused/${device}`;
-			return undefined;
-		}
+		if (topic.startsWith("shown/") && topic !== `shown/${device}`) return instead(params, `refused/${device}`);
+		// The list names spaces that are not shared: a device that has not everything follows its own.
+		if (topic === "spaces" && (!everything || rule.hidden?.length)) return instead(params, `spaces/${device}`);
 		if (topic.startsWith("multiplayer/")) {
-			if (!sees(topic.split("/")[1])) params.topic = `refused/${device}`;
-			return undefined; // Only wakeups. The read checks the space again.
+			// Only wakeups. The read checks the space again.
+			return sees(topic.split("/")[1]) ? undefined : instead(params, `refused/${device}`);
 		}
 		const key = topic.startsWith("data/") ? topic.slice(5) : null;
 		if (key !== null ? (!everything ? !sees(spaceOfKey(key)) : !space(spaceOfKey(key))) : !everything && !["app", `shown/${device}`].includes(topic))
 			// A topic not shared stays empty instead of failing: a window follows topics in a loop and would retry at once.
-			params.topic = `refused/${device}`;
-		return key === null || params.topic !== topic ? undefined : onDelivery(key);
+			return instead(params, `refused/${device}`);
+		if (key !== null) return onDelivery(key);
+		if (!everything) return undefined;
+		if (topic === "app" || topic === `shown/${device}`) return undefined;
+		// A wait can outlast the sharing it began under: what is delivered is checked again.
+		return (result) => {
+			const now = load()[device] ?? { only: [] };
+			if (topic === "spaces" && (now.only !== undefined || now.hidden?.length)) return { ...(result as object), value: visible(now), rev: SCOPED };
+			return now.only !== undefined ? { ...(result as object), value: null, rev: SCOPED } : result;
+		};
 	}
 	if (method === "remote.files" || method === "remote.file") {
 		if (params.root === "uploads") return everything ? undefined : no("Uploads");

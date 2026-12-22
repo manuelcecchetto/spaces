@@ -2,13 +2,15 @@
 // follows one: it asks for the value with the revision it already has, and is answered when the revision differs.
 // Nothing is pushed, so a client that went away simply never reads its answer.
 import { randomUUID } from "node:crypto";
+import { device as asking } from "./device.ts";
 import { type Json, watchSignal, whenSettled } from "./rpc.ts";
 
 /** Revisions belong to one run of this brain. */
 export const EPOCH = randomUUID();
 
 export type Versioned = { readonly value: Json; readonly rev: number };
-type Topic = { value: Json; rev: number; readonly waiting: Set<(current: Versioned) => void> };
+type Topic = { value: Json; rev: number; /** Who waits, and for which paired device. */
+	readonly waiting: Map<(current: Versioned) => void, string | null> };
 
 const topics = new Map<string, Topic>();
 
@@ -16,7 +18,7 @@ const topics = new Map<string, Topic>();
 function topic(name: string, initial: Json = null): Topic {
 	let found = topics.get(name);
 	if (found === undefined) {
-		topics.set(name, (found = { value: initial, rev: 1, waiting: new Set() }));
+		topics.set(name, (found = { value: initial, rev: 1, waiting: new Map() }));
 		for (const tell of awaited.get(name) ?? []) tell();
 		awaited.delete(name);
 	}
@@ -46,9 +48,17 @@ export function publish(name: string, value: Json): void {
 	const found = topic(name);
 	found.value = value;
 	found.rev += 1;
-	const waiting = [...found.waiting];
+	const waiting = [...found.waiting.keys()];
 	found.waiting.clear();
 	for (const wake of waiting) wake({ value, rev: found.rev });
+}
+
+/** Answers what one paired device waits on with the value as it is: what it may see changed, not the value. */
+export function nudge(device: string, which: (name: string) => boolean): void {
+	for (const [name, found] of topics)
+		if (which(name))
+			for (const [wake, by] of [...found.waiting])
+				if (by === device && found.waiting.delete(wake)) wake({ value: found.value, rev: found.rev });
 }
 
 export function current(name: string): Versioned {
@@ -84,7 +94,7 @@ export function wait(name: string, since: number): Promise<Versioned> {
 	signal?.throwIfAborted();
 	const found = topic(name);
 	if (found.rev !== since) return Promise.resolve({ value: found.value, rev: found.rev });
-	if (!signal) return new Promise((resolve) => found.waiting.add(resolve));
+	if (!signal) return new Promise((resolve) => found.waiting.set(resolve, asking()));
 	return new Promise((resolve, reject) => {
 		const wake = (next: Versioned) => {
 			signal.removeEventListener("abort", cancel);
@@ -94,7 +104,7 @@ export function wait(name: string, since: number): Promise<Versioned> {
 			found.waiting.delete(wake);
 			reject(signal.reason);
 		};
-		found.waiting.add(wake);
+		found.waiting.set(wake, asking());
 		signal.addEventListener("abort", cancel, { once: true });
 	});
 }

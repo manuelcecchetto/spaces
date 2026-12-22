@@ -75,7 +75,7 @@ handle("watch", async (params) => {
 	if (typeof params.topic !== "string") throw new Error('"topic" must be a string');
 	// What one device is shown is for that device and this computer only (`shown.ts`).
 	const by = caller();
-	for (const own of ["shown/", "ui/", "look/", "stage/"])
+	for (const own of ["shown/", "spaces/", "refused/", "ui/", "look/", "stage/"])
 		if (params.topic.startsWith(own) && by !== "host" && params.topic !== `${own}${by}`) throw new Error("another device's topic");
 	const rev = typeof params.rev === "number" ? params.rev : 0;
 	return follow(params.topic, rev, typeof params.epoch === "string" ? params.epoch : undefined);

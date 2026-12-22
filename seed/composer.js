@@ -126,7 +126,7 @@ export default class Composer extends View {
     this.draft.on("focus", (_event, cx) => ((this.focused = true), cx.notify()));
     this.draft.on("blur", (_event, cx) => ((this.focused = false), cx.notify()));
 
-    follow(cx, "settings", (value) => (this.settings = value));
+    follow(cx, "settings", (value) => (this.settings = value ?? this.settings));
     // The window's size changes with the keyboard: drawn again then, the phone's field closes as the keyboard goes.
     follow(cx, "window", () => {});
     // Files dropped on the window while this field is the one in sight.

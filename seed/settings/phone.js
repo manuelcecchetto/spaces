@@ -320,7 +320,7 @@ export default class PhoneSettings extends View {
                             .line_height(1.5)
                             .text_color(colors.muted)
                             .child(div().text_color(colors.fg).child("Open the Camera on your iPhone and point it at the code."))
-                            .child("Tap the Spaces link that shows over it. Spaces opens with your spaces.")
+                            .child("Tap the Spaces link that shows over it. Then choose Share everything below, or share one space from its menu.")
                             .child("The code pairs one iPhone, and works until it has."),
                         ),
               },

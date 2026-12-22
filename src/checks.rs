@@ -39,6 +39,8 @@ pub fn run(directory: PathBuf, entries: Vec<String>, components: FrozenComponent
     // A brain with no window (a service, a remote session, a server) has no desktop to open even a hidden window in.
     // GPUI's test platform lays out and draws the views just the same, with the platform's real text system and no
     // window server. `SPACES_CHECK_WINDOWLESS=1` asks for it; the brain sets it when it runs headless.
+    // A phone has no brain, and gpui's in-memory platform is not built for it.
+    #[cfg(not(target_os = "ios"))]
     if std::env::var_os("SPACES_CHECK_WINDOWLESS").is_some() && !mounted {
         windowless(directory, manifest_path, manifest, original, entries, components);
     }
@@ -120,6 +122,7 @@ pub fn run(directory: PathBuf, entries: Vec<String>, components: FrozenComponent
 
 /// The same check on GPUI's test platform: no window server, no session, no Dock. The runtime still loads and draws each
 /// view once in a window that exists only in memory; the platform's own text system measures the text.
+#[cfg(not(target_os = "ios"))]
 fn windowless(
     directory: PathBuf,
     manifest_path: PathBuf,

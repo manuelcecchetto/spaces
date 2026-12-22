@@ -16,11 +16,23 @@ function windowEvents(remote: boolean) {
 		away: () => remote, follow: listen, on: listen });
 	const win = new Window();
 	const swaps: unknown[] = [];
+	win.spaces = [], win.trail = [];
 	win.swap = (ids: string[], commit: string) => swaps.push([ids, commit]);
 	win.watchApp({});
 	return { swaps, app: (commit: string, ...swap: string[]) => events.get("app")!({ commit, swap, window: false }),
 		mirror: (commit: string) => events.get("mirrored")?.({ commit }) };
 }
+
+test("a space opened before its files came is made again where it was, once they have", async () => {
+	const Window = view("main", { View: class {}, Phone: same, RowMenus: same, Sidebar: same, frame: {}, WINDOWS: false, isShown: () => false });
+	const win = new Window();
+	const home = { n: 1, home: true }, failed = { n: 2, space: "one", failure: "missing" };
+	Object.assign(win, { spaces: [{ id: "one", failure: "missing" }, { id: "two" }], trail: [home, failed], arrange() {} });
+	win.load = async (ids: string[]) => { assert.deepEqual(ids, ["one", "two"]); win.spaces = ids.map((id) => ({ id })); };
+	win.step = async ({ space }: { space: string }) => ({ n: 9, space, view: "made" });
+	await win.recover({ notify() {} });
+	assert.deepEqual(win.trail, [home, { n: 2, space: "one", view: "made" }]);
+});
 
 test("paired window waits for the matching copy, whichever notice arrives first", () => {
 	const w = windowEvents(true);

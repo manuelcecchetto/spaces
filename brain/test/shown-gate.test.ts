@@ -70,3 +70,59 @@ test("a device's page is refused what its window is (invoke, the pages' path)", 
 	assert.equal(asDevice(() => allowed("remote.file", { root: "live", path: "spaces/jotter/web/index.html" })), true);
 	assert.equal(asDevice(() => allowed("remote.file", { root: "uploads", path: "uploads/a.png" })), false);
 });
+
+test("sharing that changes reaches a device that is waiting, with or without an epoch", async () => {
+	const { follow, publish } = await import("../src/topics.ts");
+	handle("watch", (params) => follow(String(params.topic), Number(params.rev), params.epoch as string | undefined) as never);
+	publish("spaces", ["jotter", "diet"]);
+	publish("chats", [{ id: 1 }]);
+	publish("settings", { model: "one" });
+	publish("app", { commit: "a" });
+	type Next = { value: unknown; rev: number; epoch?: string };
+	const share = (method: string, params: object) => ask("host", method, { device: "fresh", ...params });
+	for (const epoch of [true, false]) {
+		const watch = async (topic: string, from?: Next) =>
+			(await ask("fresh", "watch", { topic, rev: from?.rev ?? 0, ...(epoch && from ? { epoch: from.epoch } : {}) })).result as Next;
+		const waits = async (pending: Promise<unknown>) =>
+			assert.equal(await Promise.race([pending, new Promise((resolve) => setTimeout(resolve, 40, "waiting"))]), "waiting");
+		/** Follows as a window does, until the value is the one expected; an answer without end would not get there. */
+		const until = async (topic: string, from: Next, pending: Promise<Next>, value: unknown) => {
+			let next = await pending;
+			for (let turn = 0; turn < 3 && JSON.stringify(next.value) !== JSON.stringify(value); turn++) next = await watch(topic, next);
+			assert.deepEqual(next.value, value, topic);
+			// At most one answer more, then it waits.
+			const again = watch(topic, next);
+			const settled = await Promise.race([again, new Promise<undefined>((resolve) => setTimeout(resolve, 40))]);
+			if (settled !== undefined) (assert.deepEqual(settled.value, value), (next = settled), await waits(watch(topic, next)));
+			return next;
+		};
+		await share("spaces.shareAll", { all: false });
+		let spaces = await watch("spaces"), chats = await watch("chats"), settings = await watch("settings");
+		assert.deepEqual([spaces.value, chats.value, settings.value], [[], null, null]);
+		let waiting = [watch("spaces", spaces), watch("chats", chats), watch("settings", settings)];
+		await waits(Promise.race(waiting));
+		await share("spaces.showOn", { space: "jotter" });
+		spaces = await until("spaces", spaces, waiting[0], ["jotter"]);
+		chats = await until("chats", chats, waiting[1], null);
+		settings = await until("settings", settings, waiting[2], null);
+		waiting = [watch("spaces", spaces), watch("chats", chats), watch("settings", settings)];
+		await share("spaces.shareAll", { all: true });
+		spaces = await until("spaces", spaces, waiting[0], spaces.value && ["jotter", "diet"]);
+		chats = await until("chats", chats, waiting[1], [{ id: 1 }]);
+		settings = await until("settings", settings, waiting[2], { model: "one" });
+		let list = watch("spaces", spaces);
+		await share("spaces.hideFrom", { space: "diet" });
+		spaces = await until("spaces", spaces, list, ["jotter"]);
+		const app = await watch("app");
+		waiting = [watch("spaces", spaces), watch("chats", chats), watch("settings", settings), watch("app", app)];
+		await waits(Promise.race(waiting));
+		await share("spaces.shareAll", { all: false });
+		spaces = await until("spaces", spaces, waiting[0], []);
+		await until("chats", chats, waiting[1], null);
+		await until("settings", settings, waiting[2], null);
+		// Its copy of the app is always its own: the real snapshot, with a revision the mirror can check.
+		const copy = await waiting[3];
+		assert.equal((copy.value as { commit: string }).commit, "a");
+		assert.equal(copy.rev, app.rev + 1);
+	}
+});

@@ -581,3 +581,12 @@ Tried three sealed loopback pairings with two writers and a reader, disconnect, 
   changing that binary, checked recovery, cold launch, a native space and a WebView
   with a live update from a paired scratch Mac. brain/test/shown-tree.test.ts links
   the module against both complete and incomplete component sets.
+
+- 2026-12-22, a newly paired phone loaded forever. Since nothing is shared until asked, its watches of `spaces`,
+  `chats` and `settings` were answered null: `main.js` threw on the null list and waited for settings that never came.
+  Now `shown.ts` gives a device its own list of spaces, wakes refused watches when sharing changes, and checks a
+  waiting answer against the sharing in force when it is delivered. Revisions of a redirected watch are counted from
+  2^40, so the cursor of one topic never matches the other's, for the kernel's watches too, which send no epoch; reset
+  to 0 on each watch instead, they were answered at once for ever. Home says what to do on the other computer. A space
+  in the list before its files, and the step open on it, are made again on `mirrored` (`recover`). Tried on an iPhone 18 Pro simulator with a scratch Mac: nothing, one space and everything
+  shared, live and after a relaunch. Not a physical phone. See `brain/test/shown-gate.test.ts`.
