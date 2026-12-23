@@ -525,6 +525,44 @@ pub fn clear_exit_handler() {
     EXIT_HANDLER.with(|installed| *installed.borrow_mut() = None);
 }
 
+type FixHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
+thread_local! {
+    static FIX_HANDLER: RefCell<Option<FixHandler>> = const { RefCell::new(None) };
+}
+
+/// Spaces: installs what `Fix this` does on a view whose render threw, given the whole error. Without one the
+/// surfaces offer no such button (PATCH.md).
+pub fn on_fix_request(handler: impl Fn(&str, &mut Window, &mut App) + 'static) {
+    FIX_HANDLER.with(|installed| *installed.borrow_mut() = Some(Rc::new(handler)));
+}
+
+/// The button of a failed render, when the host can have it fixed.
+fn fix_button(failure: ViewFailure, message: &str, colors: FailureColors) -> Option<AnyElement> {
+    let handler = FIX_HANDLER.with(|installed| installed.borrow().clone())?;
+    if failure != ViewFailure::Render {
+        return None;
+    }
+    let message = message.to_owned();
+    Some(
+        Button::new("shell-failure-fix")
+            .accessibility_label("Fix this")
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(rems(1.625))
+            .px(rems(0.5))
+            .border_1()
+            .border_color(colors.border)
+            .text_size(rems(0.75))
+            .text_color(colors.foreground)
+            .hover(move |style| style.bg(colors.hover))
+            .on_click(move |_, window, cx| handler(&message, window, cx))
+            .child(SharedString::from("Fix this"))
+            .into_any_element(),
+    )
+}
+
 /// A failure reported over an interface that still works.
 ///
 /// A render that throws does not take the last valid description with it — the
@@ -614,6 +652,7 @@ pub fn error_banner(
                                 colors,
                             ))
                         })
+                        .children(fix_button(failure, message, colors))
                         .child(copy_button(copied, is_copied, payload, colors)),
                 ),
         )
@@ -703,6 +742,10 @@ pub fn error_overlay(
     cx: &mut App,
 ) -> AnyElement {
     let (heading, recovery) = match failure {
+        ViewFailure::Render if FIX_HANDLER.with(|installed| installed.borrow().is_some()) => (
+            "This could not be shown",
+            "Its code stopped on an error. Your agent can read it and fix it.",
+        ),
         ViewFailure::Render => (
             "This view could not be rendered",
             "Fix the script and save; the view re-renders on the next change.",
@@ -712,7 +755,8 @@ pub fn error_overlay(
             "Fix the script and save; it reloads on the next change.",
         ),
     };
-    failure_surface(heading, message, recovery, window, cx)
+    let fix = fix_button(failure, message, FailureColors::resolve());
+    surface(heading, message, recovery, fix, window, cx)
 }
 
 /// What a view's failure surface is reporting.
@@ -782,6 +826,17 @@ pub fn failure_surface(
     heading: &str,
     message: &str,
     recovery: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    surface(heading, message, recovery, None, window, cx)
+}
+
+fn surface(
+    heading: &str,
+    message: &str,
+    recovery: &str,
+    fix: Option<AnyElement>,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -880,6 +935,7 @@ pub fn failure_surface(
                                         colors,
                                     ))
                                 })
+                                .children(fix)
                                 .child(copy_button(copied, is_copied, payload, colors)),
                         ),
                 ),

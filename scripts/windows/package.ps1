@@ -39,7 +39,7 @@ if ($LASTEXITCODE -ge 8) { throw "copying seed failed" }
 robocopy brain (Join-Path $app "brain") /E /NFL /NDL /NJH /NJS /NP /XD node_modules test /XF .DS_Store "._*" | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "copying brain failed" }
 # The packages whole, without type declarations or jiti's cache, which names the path of the machine that filled it.
-robocopy brain\node_modules (Join-Path $app "brain\node_modules") /E /NFL /NDL /NJH /NJS /NP /XD "@types" .cache /XF .DS_Store | Out-Null
+robocopy brain\node_modules (Join-Path $app "brain\node_modules") /E /NFL /NDL /NJH /NJS /NP /XD "@types" .cache (Join-Path (Get-Location) "brain\node_modules\node_modules") /XF .DS_Store | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "copying the brain's packages failed" }
 
 # ripgrep, which the agent's guide searches with; Git Bash does not have it. Last on the PATH (SPACES_BIN).

@@ -10,6 +10,7 @@ import { type CompactionSettings, Harness } from "@earendil-works/pi-durable";
 import { requireLocal, borrowedGate, borrowedModels, borrowedSpace, stopBorrowed } from "./borrowed-agent.ts";
 import { borrowAgent, borrowChat, type BorrowHost } from "./borrow-chat.ts";
 import { engineSettings } from "./engine.ts";
+import { waitForConnection } from "./connection-loss.ts";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { countSkills, createAgentRegistry } from "./agent.ts";
@@ -395,7 +396,7 @@ harness = await Harness.open(
 		settings: () => {
 			const policy = engineSettings(readConfig().engine);
 			// The local provider fits recent turns itself. A coding-agent summary alone can exceed its window.
-			return { ...policy, compaction: { ...policy.compaction, modelOverrides: { [LOCAL_MODEL]: { enabled: false }, ...policy.compaction?.modelOverrides } } };
+			return { ...policy, retry: { ...policy.retry, wait: waitForConnection }, compaction: { ...policy.compaction, modelOverrides: { [LOCAL_MODEL]: { enabled: false }, ...policy.compaction?.modelOverrides } } };
 		},
 		env: ({ cwd }) => new NodeExecutionEnv({ cwd: cwd ?? APP }),
 		onReport: (report) => console.error("report", JSON.stringify(report)),

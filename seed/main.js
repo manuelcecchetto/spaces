@@ -25,7 +25,7 @@ import { PIN_KEY, pinsOf } from "./lib/source-pins.js";
 import Question from "./question.js";
 import { knowSpaces } from "./answer.js";
 import Settings, { SECTIONS, inSettings, sectionOf, spaceSection } from "./settings.js";
-import { SAME, answered, app, chats, data, follow, kept, local, noting, settings, updates, writtenHere } from "./lib/brain.js";
+import { SAME, agent, answered, app, chats, data, follow, kept, local, noting, settings, updates, writtenHere } from "./lib/brain.js";
 import { away, emit, linked, on } from "./lib/bus.js";
 import { route } from "./lib/links.js";
 import { ago } from "./lib/format.js";
@@ -562,6 +562,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
     on(cx, "source-impact", (anchor, cx) => this.openSources(cx, { impact: anchor }));
     on(cx, "go", (to, cx) => this.go(to, cx));
     on(cx, "back", (_value, cx) => this.back(cx));
+    on(cx, "fix-view", (failed) => this.fixView(String(failed?.error ?? "")));
     // Something that had the keyboard is gone (the notch closed): the window takes it, so its shortcuts still work.
     on(cx, "keys", () => this.focus.focus());
     // Settings, at a section when one is named: `emit("settings")`, `emit("settings", "model")`, or
@@ -1555,7 +1556,8 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       .transition("opacity", motion.fade)
       .when(!shown, (el) => el.invisible())
       .child(
-        solid(h_flex())
+        // A `solid` box keeps the presses under it even out of sight: only while it shows.
+        (shown ? solid(h_flex()) : h_flex())
           .items_center()
           .gap(space.sm)
           .h(32)
@@ -2152,6 +2154,23 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
             );
         }),
       );
+  }
+
+  /**
+   * "Fix this" on a view that threw while drawn: the agent of its space gets the error and what was open, since the
+   * same view may draw well for another record. @param {string} error
+   */
+  fixView(error) {
+    const step = this.trail.at(-1);
+    // The space in sight, whose agent knows the record, even when the code that threw is another space's or the app's.
+    const id = step?.space ?? /\bspaces\/([a-z0-9-]+)\//.exec(error)?.[1];
+    const open =
+      step?.space === undefined
+        ? ""
+        : ` The space "${step.space}" was open${step.page === undefined ? "" : `, on its page "${step.page}"${step.id === undefined ? "" : ` for the record ${JSON.stringify(step.id)}`}`}.`;
+    const prompt = `Something could not be drawn.${open} Find the cause, fix it, publish, and look at the same view again with the same record. The error:\n\n${error}`;
+    if (id === undefined) chats.send(undefined, prompt).then((chat) => emit("select", chat), () => {});
+    else agent.here(id, prompt, { shown: "Fix this" }).then(() => (step?.space === id ? emit("notch", "open") : emit("open", id)), () => {});
   }
 
   /** What one step of the trail shows. @param {Step} step @param {Context} cx */

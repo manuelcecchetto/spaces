@@ -21,7 +21,7 @@ done
 `, { mode: 0o755 });
 process.env.SPACES_HOME = home;
 process.env.SPACES_HOST_EXE = host;
-const { ensureApp, behindOriginal, SEED, undo } = await import("../src/app.ts");
+const { ensureApp, behindOriginal, publish, SEED, undo } = await import("../src/app.ts");
 const app = join(home, "app");
 const live = join(home, "live");
 const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: app, encoding: "utf8" }).trim();
@@ -148,4 +148,80 @@ test("restart after commit but before live promotion recovers HEAD without publi
 	await ensureApp();
 	assert.equal(read("theme.js", live), next);
 	assert.equal(read("theme.js"), next + "// draft");
+});
+
+test("a newer version whose files equal an earlier one's is taken in, and an older build is not", async () => {
+	const was = process.env.SPACES_VERSION;
+	try {
+		process.env.SPACES_VERSION = "9.0.1";
+		for (const path of [app, live]) rmSync(path, { recursive: true, force: true });
+		await ensureApp();
+		const shipped = git("rev-parse", "original^{tree}");
+		// 9.0.2 changed the theme, and the app took it in.
+		writeFileSync(join(app, "theme.js"), read("theme.js") + "\n// nine two\n");
+		git("add", "-A");
+		git("commit", "-qm", "The original app, as it ships now", "-m", "Spaces-Version: 9.0.2");
+		git("update-ref", "refs/heads/original", git("commit-tree", git("rev-parse", "HEAD^{tree}"), "-p", "original", "-m", "The original app, as it ships now", "-m", "Spaces-Version: 9.0.2"));
+		git("merge", "-q", "-s", "ours", "original", "-m", "taken in");
+		const tip = git("rev-parse", "original");
+
+		process.env.SPACES_VERSION = "9.0.1";
+		await ensureApp();
+		assert.equal(git("rev-parse", "original"), tip, "an older build opened again");
+		assert.match(read("theme.js"), /nine two/);
+
+		process.env.SPACES_VERSION = "9.0.3";
+		await ensureApp();
+		assert.equal(git("rev-parse", "original^{tree}"), shipped);
+		assert.equal(git("log", "-1", "--format=%(trailers:key=Spaces-Version,valueonly)", "original"), "9.0.3");
+		assert.doesNotMatch(read("theme.js"), /nine two/, "9.0.3 put the theme back");
+
+		// The same over an original recorded before versions were.
+		git("update-ref", "refs/heads/original", git("commit-tree", git("rev-parse", `${tip}^{tree}`), "-p", "original", "-m", "The original app, as it ships now"));
+		await ensureApp();
+		assert.equal(git("rev-parse", "original^{tree}"), shipped);
+	} finally {
+		if (was === undefined) delete process.env.SPACES_VERSION;
+		else process.env.SPACES_VERSION = was;
+	}
+});
+
+test("an update merged by hand keeps its second parent, and a part published first leaves the merge open", async () => {
+	for (const path of [app, live]) rmSync(path, { recursive: true, force: true });
+	await ensureApp();
+	git("checkout", "-qb", "release");
+	writeFileSync(join(app, "theme.js"), read("theme.js") + "\n// theirs\n");
+	writeFileSync(join(app, "motion.js"), read("motion.js") + "\n// theirs too\n");
+	git("commit", "-qam", "release");
+	git("checkout", "-q", "-");
+	writeFileSync(join(app, "theme.js"), read("theme.js") + "\n// mine\n");
+	git("commit", "-qam", "mine");
+	const release = git("rev-parse", "release");
+	assert.throws(() => git("merge", "--no-commit", "release"));
+	writeFileSync(join(app, "theme.js"), read("theme.js").replace(/^(<{7}|={7}|>{7}).*\n/gm, ""));
+	await publish("The other file first", ["motion.js"]);
+	assert.equal(git("rev-parse", "MERGE_HEAD"), release, "still open");
+	assert.match(git("ls-files", "--unmerged"), /theme\.js/, "with its conflict");
+	assert.throws(() => git("merge-base", "--is-ancestor", release, "HEAD"));
+	await publish("Take in the release", ["theme.js"]);
+	assert.equal(git("rev-parse", "HEAD^2"), release);
+	assert.throws(() => git("rev-parse", "--verify", "--quiet", "MERGE_HEAD"));
+	assert.match(read("theme.js"), /mine[\s\S]*theirs/);
+});
+
+test("an update settled by keeping the app as it is is taken in too", async () => {
+	for (const path of [app, live]) rmSync(path, { recursive: true, force: true });
+	await ensureApp();
+	git("checkout", "-qb", "release");
+	writeFileSync(join(app, "theme.js"), read("theme.js") + "\n// theirs\n");
+	git("commit", "-qam", "release");
+	git("checkout", "-q", "-");
+	writeFileSync(join(app, "theme.js"), read("theme.js") + "\n// mine\n");
+	git("commit", "-qam", "mine");
+	const mine = read("theme.js");
+	assert.throws(() => git("merge", "--no-commit", "release"));
+	writeFileSync(join(app, "theme.js"), mine);
+	await publish("Keep mine", ["theme.js"]);
+	assert.equal(git("rev-parse", "HEAD^2"), git("rev-parse", "release"));
+	assert.equal(git("status", "--porcelain", "--untracked-files=no"), "");
 });

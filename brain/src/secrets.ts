@@ -48,6 +48,14 @@ export function setSecret(name: string, value: string): void {
 	for (const listener of listeners) listener(name);
 }
 
+/** An updater renewed a secret it holds (`setSecret` in update-run.ts): nobody is told, or it would set itself off. */
+export function replaceSecret(name: string, value: string): string {
+	if (getSecret(name) === undefined) throw new Error(`The secret "${name}" is no longer stored.`);
+	if (value.trim() === "") throw new Error("A secret cannot be empty.");
+	write({ ...read(), [name]: value.trim() });
+	return value.trim();
+}
+
 export function removeSecret(name: string): void {
 	const { [name]: _gone, ...rest } = read();
 	write(rest);

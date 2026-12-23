@@ -520,3 +520,7 @@ had rewritten it was already solved here (2026-12-11 above).
 2026-12-22 · Point to change and image text search are gone (owner: too opinionated for the product). Both were ways of
 working that shipped to everyone, with tracing in gpui-shell and an image index in the brain that only they used. The
 brain deletes the index it left in a home (`image-text.sqlite`). Do not bring either back as a default.
+
+2026-12-23 · "Fix this" on a view that throws while drawn (`on_fix_request` in the vendored gpui-shell, `fix-view` on the bus, `fixView` in `main.js`): the agent of the space in sight gets the error, the page and the record's id. Publish draws views with no record, so such a page passes it; drawing pages with real records at publish is not done.
+
+2026-12-23 · `on()` of `lib/bus.js` runs one loop per view, not one per message name: the window held hundreds of the runtime's 1,024 tasks at rest and stopped drawing. It returns `{ cancel }`. The zoom level is `solid` only while it shows: hidden, it took the presses at the sheet's top right.

@@ -429,7 +429,12 @@ export function listFiles(root: string, what: "live" | "uploads" = "live", rules
 export function readWithin(root: string, path: string): Buffer {
 	const full = resolve(root, path);
 	if (full !== root && !full.startsWith(root + sep)) throw new Error(`${path} is not in the app`);
-	return readFileSync(full);
+	try {
+		return readFileSync(full);
+	} catch {
+		// Not the system's words: they name where this computer keeps it.
+		throw new Error(`there is no ${path}`);
+	}
 }
 
 export function startRemote(): void {

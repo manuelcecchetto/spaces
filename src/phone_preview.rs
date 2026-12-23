@@ -115,6 +115,12 @@ impl Preview {
 
 type State = Arc<Mutex<Preview>>;
 
+/// The functions of `native` (src/native.rs) that answer at once.
+const NATIVE: [&str; 16] = [
+    "menus", "dockBadge", "dockMenu", "recentDocument", "closeWindow", "placeWindow", "windows", "windowProps", "trayItem",
+    "trayMenu", "writeClipboard", "readClipboard", "sound", "accentColor", "openAtLogin", "hotkeys",
+];
+
 pub fn modules(directory: &Path, visible: bool) -> anyhow::Result<State> {
     let topics: BTreeMap<String, Value> = serde_json::from_slice(&std::fs::read(directory.join("topics.json"))?)?;
     let state = State::default();
@@ -135,6 +141,12 @@ pub fn modules(directory: &Path, visible: bool) -> anyhow::Result<State> {
             .function("orientations", |_| Ok(HostValue::Null))
             .async_function("photos", |_| Ok(async { Ok(HostValue::Array(vec![])) })),
     )?;
+    // What the Mac's own surfaces offer does nothing on a phone; without the module, a view that imports it does not load.
+    let mut native = HostModule::new("native");
+    for name in NATIVE {
+        native = native.function(name, |_| Ok(HostValue::Null));
+    }
+    gpui_shell::export_module(native.async_function("openWindow", |_| Ok(async { Ok(HostValue::Null) })))?;
     let store = state.clone();
     gpui_shell::export_module(HostModule::new("brain").async_function("call", move |args| {
         let method = args.string(0)?;

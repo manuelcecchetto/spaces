@@ -317,3 +317,5 @@ the source stopped and started with drawings waiting, and access removed during 
 changes to one were lost. `shares.mjs` now sends only what the visitor changed as gestures, fitted again on a conflict,
 as the source computer. Tried on a scratch home against a managed whiteboard, without a real browser link or the relay.
 `brain/test/shares-rules.test.ts` covers the changes and their limits.
+
+2026-12-23 · `data.add` skips a record that is already in the list with the same id and the same content: a watch that lost the answer sends again. Another record with that id is still added.

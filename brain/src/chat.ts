@@ -17,6 +17,7 @@ import {
 	ToolResultEntry,
 	UserEntry,
 } from "@earendil-works/pi-durable";
+import { connectionLoss, lostWords, waitingWords } from "./connection-loss.ts";
 import { type Picture, pictureAt, pictureOf, upload } from "./files.ts";
 import type { Json } from "./rpc.ts";
 
@@ -144,6 +145,8 @@ export type Turn = {
 	 */
 	compacted?: { readonly id: string; readonly reason: string; readonly at?: number; readonly step: number }[];
 	/** When the request that failed is tried again, in milliseconds since the epoch, while it waits to be. */
+	/** The reply waits for the network, and goes on by itself: what to say meanwhile. */
+	waiting?: string;
 	retryAt?: number;
 	/** A reply the provider answers later is being polled: when next. */
 	pollAt?: number;
@@ -283,6 +286,8 @@ function addAssistant(
  * taken, and a refused key or an exhausted plan says where to go next.
  */
 export function plainError(text: string): string {
+	if (connectionLoss(text) !== undefined) return lostWords(text);
+	if (/rejected zero-turn history replay/i.test(text)) return "Your Claude Code is too old to continue this conversation. Update it (run “claude update” in a terminal), then send the message again.";
 	const message = providerMessage(text);
 	const all = text.toLowerCase();
 	if (/api[_ ]?key[_ ]?(not valid|invalid)|invalid[_ ]api[_ ]key|incorrect api key|unauthori[sz]ed|\b401\b|authentication/.test(all))
@@ -315,7 +320,7 @@ export function providerMessage(text: string): string {
 			const found = deepest(inner, depth + 1);
 			if (found !== undefined) return found;
 		}
-		return own;
+		return own ?? (typeof record.detail === "string" ? record.detail : undefined);
 	};
 	const found = deepest(text, 0);
 	if (found === undefined) return text;
@@ -503,7 +508,8 @@ export function reduce(view: View, waiting: readonly (Said & { readonly at?: num
 			if (note.followUp !== true) last.steps.push({ id: `note:${note.ref}`, kind: "note", text: note.text, files: shown(note.files), queued: true, ...byOf(note) });
 		const retry = live.generation?.retry;
 		if (retry !== undefined) {
-			last.error = `Retrying: ${retry.error}`;
+			if (connectionLoss(retry.error) === undefined) last.error = `Retrying: ${plainError(retry.error)}`;
+			else last.waiting = waitingWords(retry.error);
 			last.retryAt = retry.at;
 		}
 		const deferred = live.generation?.deferred;

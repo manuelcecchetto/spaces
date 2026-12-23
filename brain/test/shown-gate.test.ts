@@ -1,7 +1,7 @@
 // What a paired device may reach of this computer by what is shared with it (`shown.ts`): refused at the source.
 // Run: `node --test brain/test/*.test.ts`.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -12,17 +12,25 @@ for (const space of ["jotter", "diet"]) {
 	mkdirSync(join(home, "live", "spaces", space), { recursive: true });
 	writeFileSync(join(home, "live", "spaces", space, "main.js"), `export const name = "${space}";\n`);
 }
-writeFileSync(join(home, "live", "theme.js"), "export {};\n");
+writeFileSync(join(home, "live", "theme.js"), "const logo = (id) => image(`assets/logos/${id}.svg`);\n");
+writeFileSync(join(home, "live", "spaces", "jotter", "main.js"), 'export const name = "jotter";\nconst tile = (x) => `uploads/map-${x}.jpg`;\n');
+writeFileSync(join(home, "live", "spaces", "diet", "main.js"), 'export const name = "diet";\nimage("assets/brand/mark.png"); image("assets/logos/one.svg");\n');
 writeFileSync(join(home, "remote.json"), JSON.stringify({ devices: [{ id: "old", name: "Old", key: "k", added: 1 }] }));
 
 const { answer, handle } = await import("../src/rpc.ts");
 const { startShown } = await import("../src/shown.ts");
-handle("data.get", (params) => `value of ${String(params.key)}`);
+const HELD: Record<string, object> = { "jotter/lines": { photo: "uploads/aaaaaaaa-it's mine.png" }, "diet/meals": { photo: "uploads/bbbbbbbb-lunch.png" } };
+let reading = false;
+handle("data.get", (params) => (reading ? HELD[String(params.key)]! : `value of ${String(params.key)}`) as never);
 handle("chat.watch", () => "a conversation");
 // The brain is never "settled" here, so a method nobody handles would wait rather than fail.
 handle("remote.file", () => "Ynl0ZXM=");
-handle("remote.files", () => ({ files: [["theme.js", 1, 1], ["spaces/jotter/main.js", 1, 1], ["spaces/diet/main.js", 1, 1]] }));
+const APP_FILES = ["theme.js", "assets/logos/one.svg", "assets/brand/mark.png", "assets/plain.png", "assets/diet/plate.png", "brain/guard.mjs", "spaces/jotter/main.js", "spaces/diet/main.js"];
+const UPLOADS = ["aaaaaaaa-it's mine.png", "tile/aaaaaaaa-it's mine.png.jpg", "bbbbbbbb-lunch.png", "map-1-2.jpg", "run-tile-1-2-3.jpg", "cccccccc-nobody.png"];
+handle("remote.files", (params) => ({ files: (params.root === "uploads" ? UPLOADS : APP_FILES).map((path) => [path, 1, 1]) }));
+handle("data.keys", () => [{ key: "jotter/lines" }, { key: "diet/meals" }]);
 startShown();
+const files = (...paths: string[]) => paths.map((path) => [path, 1, 1]);
 
 /** One request as a device would send it, answered as `{ result }` or `{ error }`. */
 const ask = (by: string, method: string, params: object): Promise<{ result?: unknown; error?: string }> =>
@@ -36,13 +44,102 @@ test("a device paired before sharing existed keeps everything", async () => {
 test("a new device reaches nothing until a space is shared", async () => {
 	assert.match(String((await ask("new", "data.get", { key: "jotter/lines" })).error), /not shared/);
 	assert.match(String((await ask("new", "chat.watch", {})).error), /not shared/);
-	assert.deepEqual((await ask("new", "remote.files", { root: "live" })).result, { files: [["theme.js", 1, 1]] });
+	assert.deepEqual((await ask("new", "remote.files", { root: "live" })).result, { files: files("theme.js", "assets/logos/one.svg", "assets/plain.png") });
 	await ask("host", "spaces.showOn", { space: "jotter", device: "new" });
 	assert.equal((await ask("new", "data.get", { key: "jotter/lines" })).result, "value of jotter/lines");
 	assert.match(String((await ask("new", "data.get", { key: "diet/meals" })).error), /not shared/);
-	assert.deepEqual((await ask("new", "remote.files", { root: "live" })).result, { files: [["theme.js", 1, 1], ["spaces/jotter/main.js", 1, 1]] });
+	assert.deepEqual((await ask("new", "remote.files", { root: "live" })).result, { files: files("theme.js", "assets/logos/one.svg", "assets/plain.png", "spaces/jotter/main.js") });
 	assert.match(String((await ask("new", "remote.file", { root: "uploads", path: "a.png" })).error), /not shared/);
 	assert.match(String((await ask("new", "chat.watch", {})).error), /not shared/);
+});
+
+test("a device with some spaces gets the uploads those name, and no other", async () => {
+	await ask("host", "spaces.showOn", { space: "jotter", device: "pictures" });
+	reading = true;
+	try {
+		assert.deepEqual((await ask("pictures", "remote.files", { root: "uploads" })).result, { files: files("aaaaaaaa-it's mine.png", "tile/aaaaaaaa-it's mine.png.jpg", "map-1-2.jpg") });
+		assert.equal((await ask("pictures", "remote.file", { root: "uploads", path: "map-1-2.jpg" })).result, "Ynl0ZXM=");
+		for (const path of ["bbbbbbbb-lunch.png", "cccccccc-nobody.png", "../remote.json"])
+			assert.match(String((await ask("pictures", "remote.file", { root: "uploads", path })).error), /not shared/, path);
+		HELD["jotter/lines"] = { photo: "uploads/cccccccc-nobody.png" };
+		assert.equal((await ask("pictures", "remote.file", { root: "uploads", path: "cccccccc-nobody.png" })).result, "Ynl0ZXM=", "one added since is found");
+		// The device may write that data: it cannot name its way to what can be guessed, or to everything.
+		HELD["jotter/lines"] = { a: "uploads/run-tile-1-2-3.jpg", b: "uploads/bbbb${", c: "uploads/${x}" };
+		for (const path of ["run-tile-1-2-3.jpg", "bbbbbbbb-lunch.png"])
+			assert.match(String((await ask("pictures", "remote.file", { root: "uploads", path })).error), /not shared/, path);
+		assert.equal(((await ask("old", "remote.files", { root: "uploads" })).result as { files: unknown[] }).files.length, UPLOADS.length, "everything shared: every upload");
+		assert.equal(((await ask("old", "remote.files", { root: "live" })).result as { files: unknown[] }).files.length, APP_FILES.length);
+		assert.match(String((await ask("pictures", "remote.file", { root: "live", path: "assets/brand/mark.png" })).error), /not shared/);
+	} finally {
+		HELD["jotter/lines"] = { photo: "uploads/aaaaaaaa-it's mine.png" };
+		reading = false;
+	}
+});
+
+test("a path spelled another way reaches nothing that is not shared", async () => {
+	mkdirSync(join(home, "live", "lib"), { recursive: true });
+	mkdirSync(join(home, "live", "brain"), { recursive: true });
+	writeFileSync(join(home, "live", "brain", "guard.mjs"), "");
+	await ask("host", "spaces.showOn", { space: "jotter", device: "spelling" });
+	await ask("host", "spaces.shareAll", { device: "most", all: true });
+	await ask("host", "spaces.hideFrom", { space: "diet", device: "most" });
+	const spelled = ["spaces/diet/main.js", "lib/../spaces/diet/main.js", "gone/../spaces/diet/main.js", "./spaces/diet/main.js", "spaces//diet/main.js", "spaces/./diet/main.js", "spaces/jotter/../diet/main.js", "spaces\\diet\\main.js"];
+	// The same file only where the file system does not tell capitals apart.
+	if (existsSync(join(home, "live", "SPACES"))) spelled.push("Spaces/diet/main.js", "spaces/DIET/main.js");
+	for (const device of ["spelling", "most"])
+		for (const path of spelled) assert.match(String((await ask(device, "remote.file", { root: "live", path })).error), /not shared/, `${device} ${path}`);
+	for (const path of ["brain/guard.mjs", "lib/../brain/guard.mjs", "prompts/role.md", "skills/x/SKILL.md", "guide/data.md", "DESIGN.md"])
+		assert.match(String((await ask("spelling", "remote.file", { root: "live", path })).error), /not shared/, path);
+	reading = true;
+	for (const path of ["map-x/../bbbbbbbb-lunch.png", "./bbbbbbbb-lunch.png", "tile/../bbbbbbbb-lunch.png"])
+		assert.match(String((await ask("spelling", "remote.file", { root: "uploads", path })).error), /not shared/, path);
+	const kept = HELD["jotter/lines"]!;
+	HELD["jotter/lines"] = { all: "uploads/bbbbbbbb*" };
+	assert.match(String((await ask("spelling", "remote.file", { root: "uploads", path: "bbbbbbbb-lunch.png" })).error), /not shared/, "data names no more than one file");
+	HELD["jotter/lines"] = kept;
+	reading = false;
+	assert.equal((await ask("spelling", "remote.file", { root: "live", path: "spaces/jotter/main.js" })).result, "Ynl0ZXM=");
+	assert.equal((await ask("most", "remote.file", { root: "live", path: "spaces/jotter/main.js" })).result, "Ynl0ZXM=");
+});
+
+test("a hidden space is out of reach by any direct way, deleted or not, and nothing inside an attached folder is given", async () => {
+	const { rmSync, symlinkSync } = await import("node:fs");
+	for (const method of ["data.delete", "files.read", "space.export", "commands.run"]) handle(method, () => "ran");
+	mkdirSync(join(home, "live", "spaces", "ghost"), { recursive: true });
+	writeFileSync(join(home, "live", "spaces", "ghost", "notes.js"), "");
+	mkdirSync(join(home, "project"));
+	writeFileSync(join(home, "project", "notes.txt"), "");
+	mkdirSync(join(home, "uploads"), { recursive: true });
+	symlinkSync(join(home, "project"), join(home, "uploads", "eeeeeeee-project"));
+	await ask("host", "spaces.shareAll", { device: "less", all: true });
+	await ask("host", "spaces.hideFrom", { space: "diet", device: "less" });
+	await ask("host", "spaces.showOn", { space: "jotter", device: "one" });
+	const no = async (device: string, method: string, params: object) => assert.match(String((await ask(device, method, params)).error), /not shared/, `${device} ${method} ${JSON.stringify(params)}`);
+	await no("less", "data.delete", { key: "diet/meals" });
+	await no("less", "space.export", { space: "diet" });
+	await no("less", "commands.run", { space: "diet", name: "x" });
+	await no("less", "files.read", { path: join(home, "live", "spaces", "diet", "main.js") });
+	await no("less", "files.read", { path: join(home, "live", "lib", "..", "spaces", "diet", "main.js") });
+	await no("less", "remote.file", { root: "live", path: "assets/diet/plate.png" });
+	await no("one", "remote.file", { root: "live", path: "spaces/ghost/notes.js" });
+	for (const device of ["old", "one", "less"]) await no(device, "remote.file", { root: "uploads", path: "eeeeeeee-project/notes.txt" });
+	assert.equal((await ask("less", "files.read", { path: join(home, "live", "spaces", "jotter", "main.js") })).result, "ran");
+	assert.equal((await ask("less", "space.export", { space: "jotter" })).result, "ran");
+	reading = true;
+	await no("less", "remote.file", { root: "uploads", path: "bbbbbbbb-lunch.png" });
+	assert.equal((await ask("less", "remote.file", { root: "uploads", path: "cccccccc-nobody.png" })).result, "Ynl0ZXM=", "one no hidden space names");
+	const listed = ((await ask("less", "remote.files", { root: "uploads" })).result as { files: [string][] }).files.map(([name]) => name);
+	assert.ok(listed.includes("cccccccc-nobody.png") && !listed.includes("bbbbbbbb-lunch.png"));
+	reading = false;
+	const main = join(home, "live", "spaces", "diet", "main.js");
+	const { readFileSync } = await import("node:fs");
+	const was = readFileSync(main, "utf8");
+	rmSync(main);
+	try {
+		await no("less", "data.get", { key: "diet/meals" });
+	} finally {
+		writeFileSync(main, was);
+	}
 });
 
 test("a space taken back is refused even with everything shared", async () => {
@@ -58,7 +155,7 @@ test("this computer itself is never refused", async () => {
 });
 
 test("a device's page is refused what its window is (invoke, the pages' path)", async () => {
-	const { allowed, as, invoke } = await import("../src/rpc.ts");
+	const { allowed, allowedOnceRead, as, invoke } = await import("../src/rpc.ts");
 	const { fromDevice } = await import("../src/device.ts");
 	await ask("host", "spaces.shareAll", { device: "page", all: false });
 	await ask("host", "spaces.showOn", { space: "jotter", device: "page" });
@@ -68,7 +165,13 @@ test("a device's page is refused what its window is (invoke, the pages' path)", 
 	assert.equal(asDevice(() => allowed("chat.send")), false);
 	assert.equal(asDevice(() => allowed("remote.file", { root: "live", path: "spaces/diet/web/index.html" })), false);
 	assert.equal(asDevice(() => allowed("remote.file", { root: "live", path: "spaces/jotter/web/index.html" })), true);
-	assert.equal(asDevice(() => allowed("remote.file", { root: "uploads", path: "uploads/a.png" })), false);
+	assert.equal(asDevice(() => allowed("remote.file", { root: "live", path: "brain/guard.mjs" })), false);
+	assert.equal(asDevice(() => allowed("remote.file", { root: "uploads", path: "aaaaaaaa-it's mine.png" })), false, "not known before the spaces are read");
+	reading = true;
+	await ask("page", "remote.files", { root: "uploads" });
+	assert.equal(await asDevice(() => allowedOnceRead("remote.file", { root: "uploads", path: "aaaaaaaa-it's mine.png" })), true);
+	assert.equal(await asDevice(() => allowedOnceRead("remote.file", { root: "uploads", path: "bbbbbbbb-lunch.png" })), false);
+	reading = false;
 });
 
 test("sharing that changes reaches a device that is waiting, with or without an epoch", async () => {

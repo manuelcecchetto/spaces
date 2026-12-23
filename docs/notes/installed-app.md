@@ -178,3 +178,7 @@ publishView takes the source repository lock, stages only approved main.js bytes
 export, checks the view even when module discovery would miss it, rechecks local edits and authority, and updates
 the ref against the full approved parent. Keep Git acceptance separate from live promotion. desktop.test.ts cuts
 the link between dispatch and promotion, then reads the receipt from a second home.
+
+2026-12-23 · Originals carry `Spaces-Version`: a newer version whose files equal an earlier original's is taken in, an older build opened again still is not. An original with no version is older than any build that writes one.
+
+2026-12-23 · A publish during a hand-made merge records `MERGE_HEAD` as its second parent once everything the update brings is in, also when every conflict was settled for the app as it is. A part published first resets only its own paths, so the merge and its conflicts stay open. Before, `behind` came back at the next start.

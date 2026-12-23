@@ -5,6 +5,7 @@ import { consumeMerge, reconcile, eligible, history, plan, records, remember, re
 import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, defineDocFamily, type Harness, type Tx } from "@earendil-works/pi-durable";
 import type { Multiplayer } from "./multiplayer.ts";
+import { isDeepStrictEqual } from "node:util";
 import { caller, type Json } from "./rpc.ts";
 import { has, publish, seed } from "./topics.ts";
 
@@ -155,9 +156,16 @@ export async function setData(harness: Harness, key: string, value: Json, contex
 	}
 }
 
+/** The id of a record of a list, when it has one. */
+const idOf = (record: Json): string | number | undefined => {
+	const id = record !== null && typeof record === "object" && !Array.isArray(record) ? record.id : undefined;
+	return typeof id === "string" || typeof id === "number" ? id : undefined;
+};
+
 /**
  * Adds records to the end of the list a key holds, starting the list when the key holds nothing. It reads and
- * writes in one commit, so records added at the same time by several writers are all kept. Returns the list's length.
+ * writes in one commit, so records added at the same time by several writers are all kept. A record that is there
+ * already, the same id and all, is not added twice. Returns the list's length.
  */
 export async function addData(harness: Harness, key: string, records: readonly Json[], context: Context, guard?: (current: Json, tx: Tx) => void | false | Promise<void | false>): Promise<number> {
 	checkKey(key);
@@ -165,6 +173,7 @@ export async function addData(harness: Harness, key: string, records: readonly J
 	const at = Date.now();
 	let list: Json[] = [];
 	let skipped = false;
+	let added: readonly Json[] = [];
 	await harness.commit(async (tx) => {
 		const doc = await tx.doc(Value, key, null);
 		const index = await tx.doc(Keys);
@@ -176,15 +185,24 @@ export async function addData(harness: Harness, key: string, records: readonly J
 			throw new Error(`${key} does not hold a list, so nothing can be added to it; replace it with data_set instead`);
 		// What a transaction reads is a view of the stored value that ends with the commit, so the list is copied out
 		// as plain JSON before it is written back and published.
-		list = [...(JSON.parse(JSON.stringify(doc.value ?? [])) as Json[]), ...records];
-		if (records.length === 0) return;
+		const before = JSON.parse(JSON.stringify(doc.value ?? [])) as Json[];
+		// Sent again because its answer was lost (a watch out of reach): the same record, id and all, is there already.
+		list = [...before];
+		added = records.filter((record) => {
+			const id = idOf(record);
+			const plain = JSON.parse(JSON.stringify(record)) as Json;
+			if (id !== undefined && list.some((one) => idOf(one) === id && isDeepStrictEqual(one, plain))) return false;
+			list.push(record);
+			return true;
+		});
+		if (added.length === 0) return;
 		doc.value = list;
 		doc.by = by;
 		doc.at = at;
 		if (!index.keys.includes(key)) index.keys.push(key);
 	}, context);
 	if (skipped) return 0;
-	if (records.length > 0) {
+	if (added.length > 0) {
 		publish(PREFIX + key, list);
 		told(key, by, at);
 	}

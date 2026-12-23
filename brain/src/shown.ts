@@ -9,18 +9,21 @@
 // those made later too. Kept in HOME/shown.json by device id. Only this computer changes it.
 // What is not shared is refused here, at the source (`gate` below, through `setGate` in rpc.ts), not hidden by the viewer:
 // a device with only some spaces shared reaches their files, their data and their topics, the app's own code they
-// import, and nothing else (no conversations, agent, settings, uploads or other spaces). A device with everything shared
+// import, the uploads their data or files name, and nothing else (no conversations, agent, settings, the brain's own
+// files, other uploads, or pictures only other spaces use). A device with everything shared
 // reaches what a paired device always did, less the spaces taken back.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { listPlaced, listSpaces, whenLive } from "./app.ts";
 import { HOME, LIVE } from "./home.ts";
+import { where } from "./open.ts";
 import { onDevices } from "./remote.ts";
-import { caller, handle, type Json, setGate } from "./rpc.ts";
-import { device as asking } from "./device.ts";
+import { as, caller, handle, invoke, type Json, setGate } from "./rpc.ts";
+import { asThisComputer, device as asking } from "./device.ts";
 import { current, nudge, publish } from "./topics.ts";
 
 const STORE = join(HOME, "shown.json");
+const UPLOADS = join(HOME, "uploads");
 
 /** What one device sees: every space less `hidden`, or with `only` just those. */
 type Rule = { hidden?: string[]; only?: string[]; places?: Record<string, string | null> };
@@ -53,7 +56,8 @@ function read(): Shown {
 				// An earlier shape, a plain list, was "only these".
 				if (Array.isArray(rule)) return [device, { only: strings(rule) }];
 				const one = (rule ?? {}) as Record<string, unknown>;
-				const access: Rule = "only" in one ? { only: strings(one.only) } : { hidden: strings(one.hidden) };
+				// An entry that says neither shares nothing.
+				const access: Rule = Array.isArray(one.hidden) && !("only" in one) ? { hidden: strings(one.hidden) } : { only: strings(one.only) };
 				if (one.places && typeof one.places === "object")
 					access.places = Object.fromEntries(Object.entries(one.places).filter(([, id]) => id === null || typeof id === "string"));
 				return [device, access];
@@ -284,12 +288,137 @@ export function startShown(): void {
 const spaceOfFile = (path: string): string | null => /^spaces\/([^/]+)\//.exec(path.replaceAll("\\", "/"))?.[1] ?? null;
 const spaceOfKey = (key: string): string => key.split("/")[0] ?? "";
 
+/**
+ * Whether `path` is written the one way its file is: a rule reads the path as text, and the file system takes others for
+ * the same file (`lib/../spaces/diet/main.js`, and on a Mac or Windows `Spaces/diet/main.js`). What does not exist passes:
+ * there is nothing to give.
+ */
+function asWritten(root: string, path: string): boolean {
+	const parts = path.split("/");
+	// All of them first: `gone/../spaces/diet/main.js` starts with a folder that is not there.
+	if (parts.some((part) => part === "" || part === "." || part === ".." || part.includes("\\") || part.includes("\0"))) return false;
+	let at = root;
+	for (const part of parts) {
+		const next = join(at, part);
+		const entry = lstatSync(next, { throwIfNoEntry: false });
+		if (entry === undefined) return true;
+		// An attached folder is a link in the uploads to the person's own: what is inside it was not handed over.
+		if (entry.isSymbolicLink() && (root === LIVE || part !== parts.at(-1) || at !== root)) return false;
+		if (!readdirSync(at).includes(part)) return false;
+		at = next;
+	}
+	return true;
+}
+
+/** The path in the published app of a file named by its full path, however it is reached; null for any other file. */
+function opened(path: Json | undefined): string | null {
+	try {
+		const inside = relative(realpathSync.native(LIVE), realpathSync.native(where(path)));
+		return inside.startsWith("..") || isAbsolute(inside) ? null : inside.split(sep).join("/");
+	} catch {
+		return null;
+	}
+}
+
+/** The text files under `folder`, or none when it is not there. */
+function texts(folder: string, deep = true): string[] {
+	const found: string[] = [];
+	for (const entry of existsSync(folder) ? readdirSync(folder, { withFileTypes: true }) : []) {
+		const path = join(folder, entry.name);
+		if (entry.isDirectory()) {
+			if (deep && entry.name !== "node_modules") found.push(...texts(path));
+		} else if (/\.(js|mjs|html|css|json|md)$/.test(entry.name)) found.push(readFileSync(path, "utf8"));
+	}
+	return found;
+}
+
+/**
+ * The app's own files a device with only some spaces is not given: the brain's and the agent's own, and the pictures only
+ * spaces not shared use (in `assets/<their id>/`, or named by their files and by nothing the device has).
+ */
+function foreign(sees: (space: string) => boolean): (path: string) => boolean {
+	const spaces = listSpaces();
+	// A device asks for each file by itself: what the files name is read once for each published copy.
+	const key = JSON.stringify([(current("app").value as { commit?: string } | null)?.commit ?? null, spaces.filter(sees)]);
+	if (judged?.key === key) return judged.of;
+	const of = judging(spaces, sees);
+	judged = { key, of };
+	return of;
+}
+let judged: { key: string; of: (path: string) => boolean } | undefined;
+
+function judging(spaces: string[], sees: (space: string) => boolean): (path: string) => boolean {
+	let theirs: string[] | undefined;
+	let its: string[] = [];
+	return (path) => {
+		// What runs in the brain here, and what this computer's agent is told: a window reads none of it.
+		if (/^(?:brain|prompts|skills|guide)\//.test(path) || /^[^/]+\.md$/.test(path)) return true;
+		if (!path.startsWith("assets/")) return false;
+		const owner = path.split("/")[1] ?? "";
+		if (spaces.includes(owner)) return !sees(owner);
+		if (theirs === undefined) {
+			theirs = spaces.filter((space) => !sees(space)).flatMap((space) => texts(join(LIVE, "spaces", space)));
+			its = [...spaces.filter(sees).flatMap((space) => texts(join(LIVE, "spaces", space))), ...texts(LIVE, false), ...["lib", "settings"].flatMap((folder) => texts(join(LIVE, folder)))];
+		}
+		// A view may build the name (`assets/logos/${id}.svg`): naming a folder is naming what is in it.
+		const parts = path.split("/");
+		const names = parts.slice(2).map((_, at) => `${parts.slice(0, at + 2).join("/")}/`).concat(path);
+		const named = (all: string[]) => all.some((text) => names.some((name) => text.includes(name)));
+		return named(theirs) && !named(its);
+	};
+}
+
+/** The uploads each set of shared spaces names, kept a moment: a device asks for its pictures one by one. */
+const keptNames = new Map<string, { at: number; files: Promise<ReadonlySet<string>> }>();
+const NAMED = 5000;
+
+/** The uploads (`<id>-<name>`) that the data and files of `spaces` name. */
+function uploadsOf(spaces: string[], anew: boolean): Promise<ReadonlySet<string>> {
+	const key = spaces.join(" ");
+	const kept = keptNames.get(key);
+	if (!anew && kept !== undefined && Date.now() - kept.at < NAMED) return kept.files;
+	const files = asThisComputer(() =>
+		as("host", async () => {
+			const held = ((await invoke("data.keys", {})) as { key: string }[]).filter((one) => spaces.includes(spaceOfKey(one.key)));
+			const found = new Set<string>();
+			// A name may hold an apostrophe, and in code one ends it: both readings.
+			const read = (text: string, code: boolean) => {
+				for (const [, name = ""] of text.matchAll(/uploads\/(?:tile\/)?([^"\\/?#\n]+)/g)) {
+					// A device may write the data of a space shared with it. A name there counts only when it could not be made
+					// up: the random id or the hash an upload is kept under, not a map tile's place.
+					if (!code) {
+						if (/^(?:shown-)?[0-9a-f]{8}[^*]*$/.test(name)) found.add(name);
+						continue;
+					}
+					const quoted = name.split(/['`]/)[0] ?? "";
+					// A name the code builds (`uploads/map-${x}.jpg`): what it starts with, as `map-*`.
+					found.add(name).add(quoted.includes("${") ? `${quoted.slice(0, quoted.indexOf("${"))}*` : quoted);
+				}
+			};
+			for (const one of held) read(JSON.stringify(await invoke("data.get", { key: one.key })) ?? "", false);
+			for (const space of spaces) for (const text of texts(join(LIVE, "spaces", space))) read(text, true);
+			return found;
+		}),
+	);
+	if (keptNames.size > 8) keptNames.clear();
+	keptNames.set(key, { at: Date.now(), files });
+	return files;
+}
+/** Whether `path` (in the uploads) is one of `files`, or the small tile of one. */
+function isOf(files: ReadonlySet<string>, path: string): boolean {
+	if (path.startsWith("tile/")) return isOf(files, path.slice(5).replace(/\.jpg$/, ""));
+	if (files.has(path)) return true;
+	// A start of one or two letters says nothing of whose picture it is.
+	for (const name of files) if (name.endsWith("*") && name.length > 4 && path.startsWith(name.slice(0, -1))) return true;
+	return false;
+}
+
 /** What a scoped device may still call: the window's own reports and its identity, which hold nothing of the spaces. */
 const HARMLESS = new Set(["host.active", "host.loaded", "host.errors", "host.looked", "host.window", "remote.me", "remote.profile", "remote.name", "push.register", "ready"]);
-const DATA = new Set(["data.get", "data.set", "data.add", "data.edit", "data.insert", "data.deliver", "data.about"]);
+const DATA = new Set(["data.get", "data.set", "data.add", "data.edit", "data.insert", "data.deliver", "data.about", "data.delete"]);
 
 /** Refuses or narrows what a paired device asks, by what is shared with it. Nothing for this computer's own callers. */
-function gate(method: string, params: Record<string, Json>): ((result: Json) => Json) | undefined {
+function gate(method: string, params: Record<string, Json>): (((result: Json) => Json | Promise<Json>) & { decides?: boolean }) | undefined {
 	const device = asking();
 	if (device === null) return undefined;
 	const rule = load()[device] ?? { only: [] };
@@ -297,7 +426,8 @@ function gate(method: string, params: Record<string, Json>): ((result: Json) => 
 	const live = new Set(listSpaces());
 	const sees = (space: string) => live.has(space) && permitted(rule, space);
 	// A space taken back is refused even to a device that has everything else.
-	const space = (name: string | null) => name === null || !live.has(name) || sees(name);
+	// One that is not there counts too: its files or its data may have stayed behind when it was deleted.
+	const space = (name: string | null) => name === null || permitted(rule, name);
 	const no = (what: string): never => {
 		throw new Error(`${what} is not shared with this device.`);
 	};
@@ -318,6 +448,12 @@ function gate(method: string, params: Record<string, Json>): ((result: Json) => 
 	if (["multiplayer.read", "multiplayer.edit", "multiplayer.presence", "multiplayer.message"].includes(method)) {
 		if (typeof params.key !== "string" || !sees(spaceOfKey(params.key))) no("That space");
 		return undefined;
+	}
+	// Whatever is asked of a space, a hidden one is not there for it.
+	if (everything && typeof params.space === "string" && !space(params.space)) no("That space");
+	if (everything && rule.hidden?.length && method === "files.read") {
+		const file = opened(params.path);
+		if (file !== null && !space(spaceOfFile(file))) no("That file");
 	}
 	if (DATA.has(method)) {
 		const key = typeof params.key === "string" ? params.key : "";
@@ -354,15 +490,44 @@ function gate(method: string, params: Record<string, Json>): ((result: Json) => 
 		};
 	}
 	if (method === "remote.files" || method === "remote.file") {
-		if (params.root === "uploads") return everything ? undefined : no("Uploads");
+		const file = typeof params.path === "string" ? params.path : "";
+		if (method === "remote.file" && !asWritten(params.root === "uploads" ? UPLOADS : LIVE, file)) no(file);
+		if (params.root === "uploads") {
+			if (everything && !rule.hidden?.length) return undefined;
+			const shared = listSpaces().filter(sees);
+			/** With some spaces only, what those name; with some hidden, all but what only the hidden ones name. */
+			const given = async (anew: boolean): Promise<(path: string) => boolean> => {
+				const its = await uploadsOf(shared, anew);
+				if (!everything) return (path) => isOf(its, path);
+				const theirs = await uploadsOf([...(rule.hidden ?? [])].sort(), anew);
+				return (path) => isOf(its, path) || !isOf(theirs, path);
+			};
+			/** What is shared may have changed while the spaces were read. */
+			const still = () => (load()[device] ?? rule) === rule || no("That file");
+			const path = typeof params.path === "string" ? params.path : "";
+			const trim = async (result: Json): Promise<Json> => {
+				const may = await given(method === "remote.files");
+				still();
+				if (method === "remote.files")
+					return { files: ((result as { files?: [string, number, number][] })?.files ?? []).filter(([name]) => may(name)) } as unknown as Json;
+				// One added a moment ago is not in what was kept.
+				if (!may(path) && !(await given(true))(path)) no("That file");
+				still();
+				return result;
+			};
+			return Object.assign(trim, { decides: true });
+		}
+		// With everything shared less some, only what the hidden spaces alone use is kept back.
+		const theirs = everything && !rule.hidden?.length ? () => false : foreign(sees);
+		const hidden = everything ? (path: string) => path.startsWith("assets/") && theirs(path) : theirs;
 		if (method === "remote.file") {
 			const path = typeof params.path === "string" ? params.path : "";
-			if (!space(spaceOfFile(path))) no(path);
+			if (!space(spaceOfFile(path)) || hidden(path)) no(path);
 			return undefined;
 		}
 		return (result) => {
 			const files = (result as { files?: [string, number, number][] })?.files ?? [];
-			return { files: files.filter(([path]) => space(spaceOfFile(path))) } as unknown as Json;
+			return { files: files.filter(([path]) => space(spaceOfFile(path)) && !hidden(path)) } as unknown as Json;
 		};
 	}
 	if (everything || HARMLESS.has(method) || method === "spaces.shown") return undefined;

@@ -20,6 +20,9 @@ export const device = (): string | null => asking.getStore() ?? null;
 /** Runs `work` as set off by the paired device `id`. Unlike `as` (rpc.ts) nothing inside takes it away again. */
 export const fromDevice = <T>(id: string, work: () => T): T => asking.run(id, work);
 
+/** Runs `work` as this computer's own, whoever set it off: for what goes on after the request that started it. */
+export const asThisComputer = <T>(work: () => T): T => asking.exit(work);
+
 /**
  * Refuses `what` ("Showing a folder in Finder") when a paired device asked for it: it would happen on this computer,
  * in front of whoever sits there, not where it was pressed.

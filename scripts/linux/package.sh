@@ -34,7 +34,7 @@ cp scripts/linux/install.sh "$APP/install.sh"
 rsync -a --exclude-from=.gitignore --exclude=test seed brain "$APP/"
 # Not jiti's compile cache (.cache): it names the path of the computer that filled it.
 rm -rf "$APP/brain/node_modules"
-rsync -a --exclude=@types --exclude=.cache brain/node_modules/ "$APP/brain/node_modules/"
+rsync -a --exclude=@types --exclude=.cache --exclude=/node_modules brain/node_modules/ "$APP/brain/node_modules/"
 
 # ripgrep, which the agent's guide searches with. Last on the PATH (SPACES_BIN).
 RG_VERSION=15.2.0

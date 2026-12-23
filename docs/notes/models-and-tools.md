@@ -259,3 +259,9 @@ kept 200k for Opus 5.6 with nothing logged and no new try for six hours. The Cla
 on a saved list as it is read, and `refreshCatalogue` logs a failure and asks again after 1, 5 and 15 minutes. Why the
 refresh failed on the Mac where it was seen is not known. Tried with a Claude that answers, fails and hangs, and in a
 scratch window. Test: `brain/test/claude-model-sizes.test.ts`.
+
+2026-12-23 · ChatGPT answers some zstd-compressed requests with 400 `{"detail":"Bad Request"}` and takes the same one plain (earendil-works/pi#12060). `plainResend` in `codex-compaction.ts` sends exactly that answer's request once more, uncompressed. A conversation goes to compressed HTTP after its first WebSocket failure, so a network drop led there. Tested with an invented server answer, not against ChatGPT. Remove it when pi-ai has its own.
+
+2026-12-23 · `modelOverrides` in models.json make the runtime list a provider with no models: that id is still free for an extra account (`accounts` in `providers.ts`). Before, the account was gone after a restart.
+
+2026-12-23 · Waiting on Claude Code's full stdin left an `error` listener each time (`writeFrame`): "11 error listeners added to [Socket]" was half of brain.log. `drained` in our pi-claude-code patch takes both off.

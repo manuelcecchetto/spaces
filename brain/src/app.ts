@@ -19,6 +19,7 @@ import { hazardProblems, ruleProblems } from "./hazards.ts";
 import { followRename } from "./moved.ts";
 import { iconProblems } from "./icons.ts";
 import { referenceProblems } from "./references.ts";
+import { newer } from "./update.ts";
 import { describe, UPDATER } from "./updater.ts";
 
 const run = promisify(execFile);
@@ -724,13 +725,26 @@ async function commitPaths(message: string, paths: readonly string[], references
 			throw new PublishError(`These paths could not be taken: ${(error.stderr ?? error.message).trim()}`);
 		});
 		const tree = await gitWithIndex(index, "write-tree");
-		if (tree === (await git("rev-parse", "HEAD^{tree}"))) return undefined;
+		// An update the agent merged by hand and resolved is published with its second parent, or the next start would
+		// merge it again. Only when all of it is in: a part published now leaves the merge open for the rest.
+		const merging = await git("rev-parse", "--verify", "--quiet", "MERGE_HEAD").catch(() => "");
+		const brings = merging === "" ? [] : (await git("diff", "--name-only", "--no-renames", `HEAD...${merging}`)).split("\n");
+		const left = merging === "" ? [] : (await git("diff", "--name-only", "--no-renames", tree)).split("\n");
+		const whole = merging !== "" && !left.some((path) => path !== "" && brings.includes(path));
+		if (tree === (await git("rev-parse", "HEAD^{tree}"))) {
+			if (!whole) return undefined;
+			// Every conflict was settled for the app as it is: nothing to draw anew, but the update is taken in.
+			await git("update-ref", "HEAD", await git("commit-tree", tree, "-p", "HEAD", "-p", merging, "-m", message, "-m", `${BY}: ${caller()}`));
+			await git("reset", "--quiet");
+			return await head();
+		}
 		const changed = (await git("diff-tree", "-r", "--name-only", "--no-renames", "HEAD", tree)).split("\n").filter(Boolean);
 		checked = await check(tree, changed, references, references ? await added(tree) : new Map(), { keep: true });
-		const commit = await git("commit-tree", tree, "-p", "HEAD", "-m", message, "-m", `${BY}: ${caller()}`);
+		const commit = await git("commit-tree", tree, "-p", "HEAD", ...(whole ? ["-p", merging] : []), "-m", message, "-m", `${BY}: ${caller()}`);
 		await git("update-ref", "HEAD", commit);
-		// The shared index follows the commit, so `git status` shows what is changed and not yet published.
-		await git("reset", "--quiet");
+		// The shared index follows the commit, so `git status` shows what is changed and not yet published. With the rest
+		// of a merge still open only these paths do: a whole reset would end the merge and forget its conflicts.
+		await (merging !== "" && !whole ? git("reset", "--quiet", "HEAD", "--", ...paths) : git("reset", "--quiet"));
 		return await goLive(checked);
 	} finally {
 		rmSync(index, { force: true });
@@ -995,12 +1009,17 @@ async function recordOriginal(): Promise<string> {
 	if (tree === (await git("rev-parse", `${tip}^{tree}`))) return tip;
 	// A build older than the app (an older bundle opened again) ships an original this app already went past: taken
 	// in, it would merge the newer original's changes back out. It is known by its tree among the earlier originals.
+	// A newer version may also put files back as an earlier one had them: its number says which of the two it is.
+	const version = process.env.SPACES_VERSION;
+	const shipped = (await git("log", "-1", `--format=%(trailers:key=${VERSION},valueonly)`, tip)).trim();
+	// A build that wrote no version is from before they were written, so older than this one.
+	const later = version !== undefined && (shipped === "" || newer(version, shipped));
 	const earlier = (await git("log", "--format=%T", tip)).split("\n");
-	if (earlier.includes(tree)) {
+	if (earlier.includes(tree) && !later) {
 		console.error("this build is older than the app: its original is not taken in");
 		return tip;
 	}
-	const next = await git("commit-tree", tree, "-p", tip, "-m", "The original app, as it ships now");
+	const next = await git("commit-tree", tree, "-p", tip, "-m", "The original app, as it ships now", ...(version === undefined ? [] : ["-m", `${VERSION}: ${version}`]));
 	await git("update-ref", `refs/heads/${ORIGINAL}`, next);
 	return next;
 }
@@ -1010,6 +1029,8 @@ async function recordOriginal(): Promise<string> {
  * committed by a publish. Commits from before this, and those of undo, reset and the original, have none.
  */
 const BY = "Spaces-By";
+/** The version of Spaces an original came with, as a trailer of its commit on `original`. */
+const VERSION = "Spaces-Version";
 
 export type Change = { id: string; short: string; message: string; files: string[]; at: number; by: string | null };
 

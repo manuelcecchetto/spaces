@@ -45,9 +45,11 @@ export const isHostOnly = (method: string): boolean => hostOnly.has(method);
 /**
  * What a paired device may ask, beyond `hostOnly`: set by `shown.ts`, which knows what is shared with each device.
  * It throws to refuse, may rewrite the params (a topic not shared becomes one that stays empty), and may give a
- * function that trims the answer (the files of spaces not shared).
+ * function that trims the answer (the files of spaces not shared). One that `decides` may still refuse, once it has
+ * read what the answer depends on.
  */
-type Gate = (method: string, params: Record<string, Json>) => ((result: Json) => Json) | undefined;
+type Trim = ((result: Json) => Json | Promise<Json>) & { decides?: boolean };
+type Gate = (method: string, params: Record<string, Json>) => Trim | undefined;
 let gate: Gate | undefined;
 export const setGate = (next: Gate | undefined): void => void (gate = next);
 
@@ -93,13 +95,23 @@ export async function invoke(method: string, params: Record<string, Json>): Prom
 	// A device's page reaches methods through here (`pages.ts`): it is refused what is not shared, as its window is.
 	const trim = gate?.(method, params);
 	const result = (await handler(params)) ?? null;
-	return trim === undefined ? result : trim(result);
+	return trim === undefined ? result : await trim(result);
 }
 
 /** Whether a paired device may ask `method` with no params, for paths that are not a method (a page's `here`). */
 export const allowed = (method: string, params: Record<string, Json> = {}): boolean => {
 	try {
-		gate?.(method, { ...params });
+		return gate?.(method, { ...params })?.decides !== true;
+	} catch {
+		return false;
+	}
+};
+
+/** The same, waiting for a gate that has to read something first (whether a shared space holds an upload). */
+export const allowedOnceRead = async (method: string, params: Record<string, Json> = {}): Promise<boolean> => {
+	try {
+		const trim = gate?.(method, { ...params });
+		if (trim?.decides === true) await trim(null);
 		return true;
 	} catch {
 		return false;
@@ -144,7 +156,7 @@ async function dispatch(line: string, reply: (message: object) => void, closed?:
 		const watch = request.method === "watch" || request.method === "chat.watch";
 		const run = () => handler(params);
 		const answered = await (watch && closed ? watchConnection.run(closed, run) : run());
-		const result = trim === undefined ? answered : trim(answered ?? null);
+		const result = trim === undefined ? answered : await trim(answered ?? null);
 		if (RPC_LOG !== undefined) logRequest(request, line.length, result, performance.now() - started);
 		reply({ id, result: result ?? null });
 	} catch (error) {

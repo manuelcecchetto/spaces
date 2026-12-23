@@ -9,6 +9,7 @@ import phone from "../seed/brain/phone.mjs";
 
 const main = `import { View } from "gpui-kit";
 import { data } from "../../lib/brain.js";
+import * as native from "native"; // the Mac's own surfaces: there, and doing nothing
 import { page } from "../../ui.js";
 import { item, card, heading } from "../../parts.js";
 import { spaceLook } from "../../space-look.js";
@@ -18,6 +19,7 @@ export const theme = spaceLook("green");
 export default class Walks extends View {
   init(_, cx) {
     this.routes = [];
+    native.dockBadge("1"); native.closeWindow("none");
     data.follow(cx, "walks/routes", rows => { this.routes = rows ?? []; });
   }
   render(cx) {

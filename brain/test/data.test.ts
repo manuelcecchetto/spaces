@@ -35,6 +35,21 @@ function revisions(path: string, kind: string): string[] {
 	}
 }
 
+test("a record sent twice because its answer was lost is kept once; another with the same id is not dropped", async () => {
+	const { harness, done } = await store();
+	try {
+		const set = { id: "s1", reps: 8, at: 5 };
+		assert.equal(await addData(harness, "gym/sets", [set], context), 1);
+		assert.equal(await addData(harness, "gym/sets", [{ at: 5, reps: 8, id: "s1" }, { id: "s2", reps: 6 }], context), 2);
+		assert.deepEqual(await getData(harness, "gym/sets", context), [set, { id: "s2", reps: 6 }]);
+		assert.equal(await addData(harness, "gym/sets", [{ id: "s1", reps: 9 }], context), 3);
+		assert.equal(await addData(harness, "gym/sets", [set, { id: "s4", reps: 1 }, { id: "s4", reps: 1 }], context), 4, "an older one of that id, and twice in one call");
+		assert.equal(await addData(harness, "gym/plain", ["a", "a", { reps: 1 }, { reps: 1 }], context), 4);
+	} finally {
+		await done();
+	}
+});
+
 test("a key keeps its newest value, not every value it ever held", async () => {
 	const { harness, path, done } = await store();
 	try {

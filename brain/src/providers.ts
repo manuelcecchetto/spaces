@@ -105,7 +105,9 @@ function accounts(models: ModelRuntime, say = false): Account[] {
 			ACCOUNT_ID.test(account.id) &&
 			account.id.startsWith(`${account.provider}-`) &&
 			!seen.has(account.id) &&
-			(registered.has(account.id) || models.getProviders().every((provider) => provider.id !== account.id)) &&
+			// Settings for its models in models.json (`modelOverrides`) make the runtime list the id without any model:
+			// that is this account's own, not another provider.
+			(registered.has(account.id) || models.getProviders().every((provider) => provider.id !== account.id) || models.getModels(account.id).length === 0) &&
 			typeof account.name === "string" &&
 			(account.provider !== "claude-code" || (typeof account.folder === "string" && account.folder.trim() !== ""));
 		if (!fine && say)

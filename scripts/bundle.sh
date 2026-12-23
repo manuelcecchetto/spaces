@@ -32,9 +32,10 @@ cp "$NODE" "$RES/node"
 # The brain finds the original app at brain/../seed, as in the repository. What .gitignore leaves out (generated
 # types, logs, pid files) stays out; the packages are copied whole, without the type declarations.
 rsync -a --exclude-from=.gitignore seed brain "$RES/"
-# Not jiti's compile cache (.cache): it names the path of the Mac that filled it. The trailing slash copies what node_modules holds, also when it is a link to another checkout's (a worktree).
+# Not /node_modules inside it: `ln -s` onto a folder that is there leaves a link to another checkout in it, and the
+# signature check refuses an app with a link out of it. Not jiti's compile cache (.cache): it names the path of the Mac that filled it. The trailing slash copies what node_modules holds, also when it is a link to another checkout's (a worktree).
 rm -rf "$RES/brain/node_modules"
-rsync -a --exclude=@types --exclude=.cache brain/node_modules/ "$RES/brain/node_modules/"
+rsync -a --exclude=@types --exclude=.cache --exclude=/node_modules brain/node_modules/ "$RES/brain/node_modules/"
 # A git for a Mac without one (scripts/git.sh, brain/src/git.ts).
 GIT=$(sh scripts/git.sh)
 rsync -a "$GIT/" "$RES/git/"

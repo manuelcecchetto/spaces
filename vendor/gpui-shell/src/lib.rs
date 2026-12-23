@@ -146,6 +146,7 @@ pub use metrics::RuntimeMetrics;
 pub use root::{DialogOptions, ShellRoot, ToastLevel, ToastRequest};
 pub use runtime::{
     ExitHandler, ExitRequest, clear_exit_handler, failure_surface, on_exit_request,
+    on_fix_request,
     resolve_app_root,
 };
 // Spaces: `with_current` too, so a host function can tell which window its script runs in (PATCH.md).

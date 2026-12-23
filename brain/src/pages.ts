@@ -28,7 +28,7 @@ import { listSpaces, reportErrors } from "./app.ts";
 import { handedOver, LIMIT as KEEP_LIMIT, receiveBytes, UPLOADS } from "./files.ts";
 import { HOME, LIVE } from "./home.ts";
 import { device, fromDevice } from "./device.ts";
-import { allowed, as, invoke, type Json } from "./rpc.ts";
+import { allowed, allowedOnceRead, as, invoke, type Json } from "./rpc.ts";
 import { reveal } from "./system.ts";
 import { current, has, wait } from "./topics.ts";
 
@@ -464,8 +464,8 @@ async function answer(request: IncomingMessage, response: ServerResponse): Promi
 	}
 	if (request.method !== "GET" && request.method !== "HEAD") return fail(response, 405, "a page gets files and calls the app");
 
-	// A device reads the pages of the spaces shared with it, and uploads only with everything shared (`shown.ts`).
-	if (!allowed("remote.file", path.startsWith("uploads/") ? { root: "uploads", path } : { root: "live", path })) return fail(response, 404, `there is no ${path}`);
+	// A device reads the pages of the spaces shared with it, and the uploads those hold (`shown.ts`).
+	if (!(path.startsWith("uploads/") ? await allowedOnceRead("remote.file", { root: "uploads", path: path.slice("uploads/".length) }) : allowed("remote.file", { root: "live", path }))) return fail(response, 404, `there is no ${path}`);
 	let file: string | undefined;
 	if (path.startsWith("uploads/")) file = inside(UPLOADS, path.slice("uploads/".length));
 	else {

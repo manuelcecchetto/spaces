@@ -270,3 +270,15 @@ The notarized image was tried in a new home and as an upgrade of a customized 0.
 the version before (`models-store.json` in pi's folder) for at least four minutes: the refresh at start had not
 replaced it and nothing was logged. `providers.check` on the Claude account replaced it at once. Cause not found. When
 a release changes what a model is, read the `settings` topic on an updated Mac, not only on a scratch upgrade.
+
+2026-12-23 · 0.2.6 (desktop public; no iPhone or Watch build). Again no Mac machine at GitHub: the job was cancelled
+without starting, and the Linux job took over 20 minutes. As for 0.2.5, the tagged tree was built and notarized on the
+owner's Mac and uploaded to the draft. Tried in a new home and as an upgrade of a customized 0.2.5 home with a model
+list set back to the old sizes and a Claude that does not answer.
+
+2026-12-23 · 0.2.7 prepared, not published. The candidate built from the source distribution was tried on the owner's
+Mac as a new home, as an upgrade of a customized 0.2.4 home (its accent, a changed `notch.js`, a space, data and a chat
+all kept), and as two paired copies with one of two spaces shared: the receiving copy held that space and its picture,
+nothing of the other, and no brain, prompt, skill or guide file. For a second scratch window, send `dev.input`
+`{"type":"link","url":"spaces://pair#…"}` with the key in base64url; its copy is in `<home> Client`. Not signed or
+notarized yet, and no Windows, Linux, iPhone or Watch build was made.

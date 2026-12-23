@@ -315,3 +315,29 @@ test("work handed on runs as tasks: a review sends the agent back, a round and a
 	const page = await conversation!.entries({ order: "ascending" }, 200, undefined, context);
 	assert.ok(page.items.some((entry) => JSON.stringify(entry.model ?? []).includes("Check again.")), "the review's words went to the agent");
 });
+
+test("a question is asked at once beside a command of the same reply; a command after it waits for the answer", { timeout: 30_000 }, async () => {
+	const order: string[] = [];
+	let release: () => void = () => undefined;
+	const gate = new Promise<void>((resolve) => (release = resolve));
+	registry.install(
+		defineExtension({
+			name: "waits",
+			tools: [
+				defineTool({ name: "long", description: "Waits.", executionMode: "sequential", parameters: obj({}), execute: async () => (order.push("long"), await gate, { output: [{ type: "text" as const, text: "long done" }] }) }),
+				defineTool({ name: "act", description: "Acts.", parameters: obj({}), execute: async () => (order.push("act"), { output: [{ type: "text" as const, text: "acted" }] }) }),
+			],
+		}),
+	);
+	answers.setResponses([call([fauxToolCall("long", {}), fauxToolCall("ask_question", { question: "Go on?", options: ["yes", "no"] }), fauxToolCall("act", {})]), fauxAssistantMessage("Fine.")]);
+	const chat = await chats.send(undefined, "Wait and ask.");
+	const asked = (await until("the question", () => current("questions").value as Q[], (list) => list.some((one) => one.chat === chat))).find((one) => one.chat === chat)!;
+	await until("the command", () => order, (list) => list.length > 0);
+	release();
+	await new Promise((resolve) => setTimeout(resolve, 200));
+	assert.deepEqual(order, ["long"], "what follows the question waits for its answer");
+	chats.answer(chat, asked.id, "yes");
+	const results = await until("every result", () => toolResults(chat), (list) => list.length === 3);
+	assert.deepEqual(order, ["long", "act"]);
+	assert.deepEqual(results.map(textOf).sort(), ["acted", "long done", "yes"]);
+});

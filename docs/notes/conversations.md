@@ -266,3 +266,7 @@ after returning; even its revision should stay put if the command has not yet fi
 
 2026-12-21 · Both shapes of chat.entries expose only a boolean for native compaction, not the provider state.
 The recall index already uses only the model text of a compaction. Test: brain/test/codex-compaction.test.ts.
+
+2026-12-23 · A reply that loses the network waits for it (`brain/src/connection-loss.ts`, `retry.wait` in our pi-durable patch). Three tries in 14 seconds ended every reply on a train. ENOTFOUND, EAI_AGAIN, ENETUNREACH, ENETDOWN and EHOSTUNREACH wait without limit, every 10 seconds, use up no attempt and append no failed entry; a dropped connection (EPIPE, ECONNRESET, ETIMEDOUT, socket hang up) gets seven tries over about two minutes, since a request the provider will never take ends the same way; ECONNREFUSED is a local model that is not running and keeps the ordinary limit. A mistyped provider address waits too, which is why the words name the address. Finished tools are earlier entries and never rerun. `turn.waiting` carries the words, `turn.error` stays for errors. Proven in `connection-loss.test.ts` and seen in a scratch window with `synthetic fail fetch failed: getaddrinfo ENOTFOUND chatgpt.com`; the network itself was not cut.
+
+2026-12-23 · `ask_question` is `executionMode: "parallel"`: in a sequential round it starts at once, beside a command under way, and what follows it in the reply still waits for its answer (`startToolRound`, `beforeNext`). Queued behind a half-hour wait, a question was never seen.

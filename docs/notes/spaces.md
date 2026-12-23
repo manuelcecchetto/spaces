@@ -324,3 +324,5 @@ to count but not sum. [Restart](../live-chart/restart.jpg) kept Count by Categor
   the next space on a Mac, over the space's own conversation on an iPhone. `Page.refresh` now releases it. Seen with
   the old file and gone with the new one in a scratch Mac window and an iPhone 18 Pro simulator; a physical iPhone,
   Windows and Linux were not tried. See `brain/test/page-reconnect.test.ts`.
+
+2026-12-23 · An updater is given `setSecret(name, value)`: it replaces a secret it declares and no other, and both values are hidden in what it prints. For services that hand out a new refresh token at each renewal. It does not go through `onSecretSet`, or an updater would set itself off.

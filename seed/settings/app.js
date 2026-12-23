@@ -143,12 +143,13 @@ export default class AppSettings extends View {
     }
     const u = this.update;
     const current = u.current ?? this.version;
-    const name = current === null ? "Spaces" : `Spaces ${current}`;
+    // A phone shows the computer it is paired with, and that one's version: it says so, or it reads as the phone's own.
+    const name = `Spaces${current === null ? "" : ` ${current}`}${phone() === null ? "" : " on the computer this phone is paired with"}`;
     const since = u.checkedAt ? ago(u.checkedAt) : null;
     const checked = since === null ? "" : since === "now" ? "Checked just now." : `Checked ${since} ago.`;
     const words =
       u.state === "ready"
-        ? `Spaces ${u.version} is ready. Restarting takes a few seconds; your spaces and conversations stay.`
+        ? `Spaces ${u.version} is ready${phone() === null ? "" : " on the computer this phone is paired with"}. Restarting takes a few seconds; your spaces and conversations stay.`
         : u.state === "downloading"
           ? `Downloading Spaces ${u.version}${u.progress ? `, ${u.progress}%` : ""}…`
           : u.state === "checking"

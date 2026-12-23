@@ -123,6 +123,12 @@ try {
 					throw new Error(`secret("${name}") is not among this updater's \`export const secrets = [...]\``);
 				return secrets[name];
 			},
+			// A sign-in that is replaced each time it is renewed: only a secret it declares, for this run and the next.
+			setSecret: async (name: string, value: string) => {
+				if (!(name in secrets))
+					throw new Error(`setSecret("${name}") is not among this updater's \`export const secrets = [...]\``);
+				secrets[name] = await brain("secret.replace", { name, value });
+			},
 			// `options.chat` makes a click open that conversation; `options.heading` is its title when it has no space.
 			// The other options (sound, thread, level, actions, tag) are those of `notifications.post` (`extraOf`).
 			notify: (title: string, body?: string, options?: { chat?: number; heading?: string } & Record<string, unknown>) =>

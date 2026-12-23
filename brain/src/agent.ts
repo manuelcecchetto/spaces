@@ -468,6 +468,8 @@ export function createAgentRegistry(host: AgentHost) {
 
 	const askTool = defineTool({
 		name: "ask_question",
+		// Shown at once, beside a command the same reply runs: queued behind a long wait it was never seen.
+		executionMode: "parallel",
 		description:
 			"Ask the person one short question and wait for the answer. A card with the question appears at the bottom " +
 			"of the window, wherever they are, and they stay where they are. Give two to four `options` when the answer " +

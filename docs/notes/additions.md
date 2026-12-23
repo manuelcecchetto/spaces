@@ -187,3 +187,7 @@ only the local host may request the named report, change a reference or disconne
 2026-12-21 · A beforeCompact policy can opt in to provider-native compaction by model. The file chooses; the
 provider request runs outside the file's 30-second budget, under task cancellation and a 90-second deadline.
 No seed policy opts in. See [the transport and regression checks](models-and-tools.md#2026-12-21--native-chatgpt-checkpoints).
+
+2026-12-23 · A file that fails while running (a rejected promise of its background work) keeps `beforeTool`, `model`, `shell`, `beforeRequest` and `beforeProviderRequest` in force (`GUARDS`); its other hooks stop as before. An allow-list was lifted by an unrelated rejection. A `beforeTool` that itself throws or takes too long is still passed over.
+
+2026-12-23 · Files are loaded as this computer, whoever published (`asThisComputer` in `device.ts`): one loaded by a phone's publish kept the phone's identity in every timer.

@@ -1,6 +1,7 @@
 // A native checkpoint belongs to a single Codex account. The durable entry's model text stays portable:
 // only the final authenticated HTTP request can replace it. No authentication or session cache of our own.
 import { createHash } from "node:crypto";
+import { zstdDecompressSync } from "node:zlib";
 import type { Api, Message, Model, Models, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import type { CompactionHooks } from "@earendil-works/pi-durable";
 import { cut } from "./chat.ts";
@@ -78,8 +79,25 @@ function wire(options: SimpleStreamOptions, head?: Head, capture?: (account: str
 }
 
 /** Strip the engine-only field before dispatch, even if the request changed provider. */
+/**
+ * ChatGPT sometimes answers a compressed request with 400 {"detail":"Bad Request"} and takes the same one plain
+ * (earendil-works/pi#12060). Nothing ran, so it is sent once more, uncompressed. Any other answer is returned as it came.
+ */
+export function plainResend(send: typeof fetch): typeof fetch {
+	return async (input, init) => {
+		const response = await send(input, init);
+		const headers = new Headers(init?.headers);
+		if (response.status !== 400 || headers.get("content-encoding") !== "zstd" || !(init?.body instanceof Uint8Array)) return response;
+		if (!/^\s*\{\s*"detail"\s*:\s*"Bad Request"\s*\}\s*$/.test(await response.clone().text())) return response;
+		headers.delete("content-encoding");
+		headers.delete("content-length");
+		return send(input, { ...init, headers, body: zstdDecompressSync(init.body) });
+	};
+}
+
 export function replay(model: Model<Api>, options: SimpleStreamOptions & { nativeHead?: Head }) {
-	const { nativeHead: head, ...rest } = options;
+	const { nativeHead: head, ...given } = options;
+	const rest = codex(model) ? { ...given, fetch: plainResend(given.fetch ?? globalThis.fetch) } : given;
 	return head && codex(model) && head.state.provider === model.provider && head.state.api === model.api ? wire(rest, head) : rest;
 }
 

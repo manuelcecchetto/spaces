@@ -20,7 +20,7 @@ import { addData, checkKey, editData, edits, getData, setData } from "./data.ts"
 import { HOME, LIVE } from "./home.ts";
 import { addedMethod } from "./additions.ts";
 import { as, invoke, isHostOnly, type Json } from "./rpc.ts";
-import { getSecret, onSecretSet } from "./secrets.ts";
+import { getSecret, onSecretSet, replaceSecret } from "./secrets.ts";
 import { publish, seed } from "./topics.ts";
 import { describe, type Fence, type Plan, runUpdater, UPDATER } from "./updater.ts";
 
@@ -355,10 +355,12 @@ async function once(space: string, entry: Entry, why: Why): Promise<Outcome> {
 	if (entry.plan === undefined && entry.invalid !== undefined && why === "asked") await describeAgain(space, entry);
 	const plan = entry.plan;
 	const secrets: Record<string, string> = {};
+	/** Every value it held or made, to hide: a renewed one too. */
+	const hidden: [string, string][] = [];
 	for (const name of plan?.secrets ?? []) {
 		const value = getSecret(name);
 		if (value === undefined) error ??= `it needs the secret "${name}", which is not stored yet`;
-		else secrets[name] = value;
+		else ((secrets[name] = value), hidden.push([name, value]));
 	}
 	if (plan === undefined) error = entry.invalid ?? "there is no updater";
 	if (error === undefined) {
@@ -371,6 +373,13 @@ async function once(space: string, entry: Entry, why: Why): Promise<Outcome> {
 			fence: fenceFor(entry.kept),
 			context: { space, why, last: (entry.kept.last ?? null) as unknown as Json },
 			onCall: (method, params) => as(`update:${space}`, async () => {
+				if (method === "secret.replace") {
+					const name = String(params.name);
+					if (!Object.hasOwn(secrets, name)) throw new Error(`an updater replaces only a secret it declares; got "${name}"`);
+					if (typeof params.value !== "string") throw new Error("a secret is text");
+					hidden.push([name, params.value.trim()]);
+					return replaceSecret(name, params.value);
+				}
 				if (method === "data.get") return getData(host.harness(), params.key as string, host.context);
 				if (method === "data.set" || method === "data.add" || method === "data.edit") {
 					const key = params.key;
@@ -409,9 +418,9 @@ async function once(space: string, entry: Entry, why: Why): Promise<Outcome> {
 		});
 		// A secret never leaves in what the run printed or threw: those reach the agent, the log and the window.
 		const hide = (text: string) =>
-			Object.entries(secrets).reduce(
-				(hidden, [name, value]) =>
-					value.length < 4 ? hidden : hidden.split(value).join(`[secret ${name}]`).split(encodeURIComponent(value)).join(`[secret ${name}]`),
+			hidden.reduce(
+				(shown, [name, value]) =>
+					value.length < 4 ? shown : shown.split(value).join(`[secret ${name}]`).split(encodeURIComponent(value)).join(`[secret ${name}]`),
 				text,
 			);
 		error = run.error === undefined ? undefined : hide(run.error);

@@ -340,3 +340,11 @@ throws, once per failed build (a failed view is not built again every frame). Up
 view, so neither the agent's `app_errors` nor a crash report (`brain/src/crash-reports.ts`) heard of it. Drop it when
 gpui-shell reports render failures itself.
 
+
+## Fix this on a view that threw (2026-12-23)
+
+`on_fix_request` in `src/runtime.rs` (exported from `lib.rs`): the host says what `Fix this` does on a view whose
+render threw. `error_banner` and `error_overlay` show the button, and plainer words, only when it is installed;
+reload failures and `failure_surface` stay as they were. Spaces has the agent fix the view (`fix-view` in
+`seed/lib/bus.js`). Before, the only way out of a crashed space was to copy the error by hand. Drop it when
+gpui-shell lets a host add an action to its failure surfaces.

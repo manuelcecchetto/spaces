@@ -24,6 +24,17 @@ export function aimedAt(item, device) {
   return item.device === "all" && !(item.except ?? []).includes(device);
 }
 
+/**
+ * Whether what a notification says may leave for this phone, by what is shared with it (`spaces.sharing`): one aimed at
+ * every window only when its space is shared, and with only some spaces shared, never one of no space.
+ */
+export function shared(item, rule) {
+  if (!rule) return false;
+  if (item.device !== "all") return true;
+  if (rule.only) return Boolean(item.space) && rule.only.includes(item.space);
+  return !(rule.hidden ?? []).includes(item.space);
+}
+
 /** The words a push carries, sealed: what the phone's extension shows, and where a press goes. */
 export function wanted(item, device) {
   return {
@@ -116,9 +127,10 @@ export default function (brain) {
   });
 
   async function send(items) {
+    const rules = new Map((await brain.call("spaces.sharing", {})).map((one) => [one.device, one]));
     for (const phone of await phones()) {
       if (connected.has(phone.id)) continue;
-      for (const item of items.filter((one) => aimedAt(one, phone.id))) {
+      for (const item of items.filter((one) => aimedAt(one, phone.id) && shared(one, rules.get(phone.id)))) {
         try {
           const answer = await fetch(`${gateway()}/v1/send`, {
             method: "POST",

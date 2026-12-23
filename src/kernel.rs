@@ -2143,6 +2143,8 @@ fn menus(cx: &mut App) {
     cx.on_action(move |_: &Minimize, cx| on_window(cx, |window| window.minimize_window()));
     cx.on_action(move |_: &Zoom, cx| on_window(cx, |window| window.zoom_window()));
     crate::native::listen(cx);
+    // A view that throws while drawn has no script left to offer a way out: main.js has the agent fix it.
+    gpui_shell::on_fix_request(|error, _, _| crate::bus::post("fix-view".into(), json!({ "error": error })));
     set_menus(cx);
 }
 

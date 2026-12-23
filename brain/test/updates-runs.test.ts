@@ -33,6 +33,8 @@ export const every = "1h"; export default async function update({ data }) { awai
 writeFileSync(join(dir("flaky"), "broken"), "");
 space("keyed", `export const every = "1d"; export const secrets = ["svc"]; export default async function update({ data, secret }) { await data.set("keyed/key", secret("svc")); }`);
 
+space("renews", `export const every = "1d"; export const secrets = ["token"]; export default async function update({ data, secret, setSecret }) { await data.set("renews/was", secret("token")); await setSecret("token", secret("token") + "-next"); await data.set("renews/now", secret("token")); console.log("renewed to " + secret("token")); await setSecret("svc", "stolen").catch((error) => console.log(error.message)); }`);
+
 const harness = await Harness.open(await openNodeSqliteStorage(join(home, "brain.sqlite")), { registry: createRegistry(), models: { getAuth: async () => undefined }, env: () => undefined } as never, context);
 after(async () => {
 	await harness.close(context);
@@ -41,7 +43,7 @@ after(async () => {
 
 const { getData } = await import("../src/data.ts");
 const { current } = await import("../src/topics.ts");
-const { setSecret } = await import("../src/secrets.ts");
+const { getSecret, setSecret } = await import("../src/secrets.ts");
 const { readUpdaters, runUpdate, settleClock, startUpdates } = await import("../src/updates.ts");
 await startUpdates({ harness: () => harness, context, notifications: () => false });
 const topic = () => current("updates").value as unknown as { [space: string]: { error: string | null; running: boolean; ranAt: number | null } };
@@ -99,4 +101,18 @@ test("times from a clock that was ahead are now", () => {
 	assert.equal(settleClock(kept, now), true);
 	assert.deepEqual([kept.ranAt, kept.okAt, kept.seenAt], [now, now, now - 5]);
 	assert.equal(settleClock(kept, now), false);
+});
+
+test("an updater keeps a sign-in it renewed, and may replace no other secret", async () => {
+	setSecret("token", "first-value");
+	await until(() => topic().renews.running === false);
+	setSecret("token", "again-value");
+	const ran = await runUpdate("renews", "asked");
+	assert.equal(ran.ok, true, ran.error ?? "");
+	assert.equal(await getData(harness, "renews/was", context), "again-value");
+	assert.equal(await getData(harness, "renews/now", context), "again-value-next");
+	assert.equal(getSecret("token"), "again-value-next");
+	assert.notEqual(getSecret("svc"), "stolen");
+	assert.match(ran.log ?? "", /not among this updater's/);
+	assert.doesNotMatch(ran.log ?? "", /again-value/, "neither value is in what it printed");
 });

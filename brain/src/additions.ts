@@ -27,7 +27,7 @@ import type { BashExecution } from "@earendil-works/pi-durable/tools";
 import * as schema from "@earendil-works/pi-schema";
 import { compactedSize, cut, FROM_APP, NOTE_CODE } from "./chat.ts";
 import { ADDITIONS, HOME, LIVE } from "./home.ts";
-import { device, onlyHere } from "./device.ts";
+import { asThisComputer, device, onlyHere } from "./device.ts";
 import { getSecret } from "./secrets.ts";
 import { as, invoke, isHandled, handle, type Json, unhandle } from "./rpc.ts";
 import { current, follow, publish, seed } from "./topics.ts";
@@ -558,6 +558,8 @@ type Loaded = {
 	hooks: Hooks;
 	/** What the file held when it was loaded: one that holds the same is left running by the next load. */
 	sum?: string;
+	/** It failed while running, so its guards were in force and stay so (`GUARDS`). */
+	guarding?: boolean;
 };
 
 const text = (value: string) => ({ output: [{ type: "text" as const, text: value }] });
@@ -1223,6 +1225,7 @@ export function startAdditions(
 		const one = loaded.find((entry) => entry.report.file === file);
 		if (one !== undefined) {
 			one.report = { ...one.report, error: `Failed while running: ${message}` };
+			one.guarding = true;
 			publish("brain-additions", loaded.map((entry) => entry.report) as unknown as Json);
 		}
 		return true;
@@ -1258,7 +1261,9 @@ async function ready(): Promise<void> {
 
 /** Loads the published copy's files anew. `stamp` names the copy, so a changed file is read again. */
 export const loadAdditions = (stamp: string): Promise<void> => {
-	queue = queue.then(() => load(stamp), () => load(stamp));
+	// A publish asked from a phone loads files whose timers and follows then run on for days: they are this computer's.
+	const anew = () => asThisComputer(() => as("host", () => load(stamp)));
+	queue = queue.then(anew, anew);
 	void queue.finally(firstLoaded);
 	return queue;
 };
@@ -1426,7 +1431,7 @@ async function stop(one: Loaded): Promise<void> {
  */
 async function ask<K extends HookName>(one: Loaded, kind: K, what: string, args: Parameters<NonNullable<Hooks[K]>>[0], limit = CHOOSING): Promise<unknown> {
 	const given = one.hooks[kind] as ((value: typeof args) => unknown) | undefined;
-	if (given === undefined || one.report.error !== null) return undefined;
+	if (given === undefined || !answers(one, kind)) return undefined;
 	let timer: NodeJS.Timeout | undefined;
 	try {
 		return await Promise.race([
@@ -1440,7 +1445,13 @@ async function ask<K extends HookName>(one: Loaded, kind: K, what: string, args:
 		clearTimeout(timer);
 	}
 }
-const giving = (kind: HookName) => loaded.filter((one) => one.hooks[kind] !== undefined && one.report.error === null);
+/**
+ * What a file decides about what may run and what is sent. These stay in force when the same file fails while running:
+ * one rejected promise in its background work must not switch off a guard on tools.
+ */
+const GUARDS: ReadonlySet<HookName> = new Set(["beforeTool", "model", "shell", "beforeRequest", "beforeProviderRequest"]);
+const answers = (one: Loaded, kind: HookName) => one.report.error === null || (one.guarding === true && GUARDS.has(kind));
+const giving = (kind: HookName) => loaded.filter((one) => one.hooks[kind] !== undefined && answers(one, kind));
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 
 /**

@@ -35,7 +35,7 @@ import { MENU_BUTTON, attachments, composerHeight, composerInset, dockFoot, fiel
  *   | { id: string, kind: "tool", name: string, target: string, status: "running" | "waiting" | "done" | "failed", input?: string,
  *       output: string, size?: number, startedAt?: number, endedAt?: number, timeout?: number, images?: Picture[], details?: any }} Step
  * @typedef {{ id: string, text: string, files: Shown[], at: number, steps: Step[],
- *   stopReason?: string, answer?: { id: string, text: string, images?: Record<string, Picture> }, error?: string, endedAt?: number,
+ *   stopReason?: string, answer?: { id: string, text: string, images?: Record<string, Picture> }, error?: string, waiting?: string, endedAt?: number,
  *   live: boolean, pending?: boolean, stopping?: boolean }} Turn
  */
 
@@ -347,7 +347,7 @@ export default class Chat extends View {
         const any = /** @type {any} */ (step);
         rows.push({ key: `${turn.id}:step:${step.id}`, turn: index, part: "step", step: at, sig: `${size(any.text)}|${any.status}|${size(any.output)}|${size(any.target)}|${size(any.images)}|${any.queued}` });
       });
-      rows.push({ key: `${turn.id}:tail`, turn: index, part: "tail", sig: `${size(turn.answer?.text)}|${size(turn.error)}|${turn.live}|${size(turn.answer?.images)}` });
+      rows.push({ key: `${turn.id}:tail`, turn: index, part: "tail", sig: `${size(turn.answer?.text)}|${size(turn.error)}|${size(turn.waiting)}|${turn.live}|${size(turn.answer?.images)}` });
     });
     return rows;
   }
@@ -692,6 +692,7 @@ export default class Chat extends View {
             .child(this.prose(`answer-${turn.answer?.id}`, turn.answer?.text ?? "", turn.answer?.images, colors)),
         ),
       )
+      .when(tail && turn.waiting !== undefined, (el) => el.child(div().text_size(type.ui).line_height(1.5).text_color(colors.muted).child(turn.waiting ?? "")))
       .when(tail && turn.error !== undefined, (el) => el.child(this.problem(turn.error ?? "", colors)))
       .when(tail && !turn.live && turn.answer !== undefined, (el) => el.child(this.footer(turn, colors)));
   }

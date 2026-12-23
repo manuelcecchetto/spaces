@@ -1,8 +1,39 @@
 diff --git a/node_modules/@earendil-works/pi-claude-code/src/claude-cli.ts b/node_modules/@earendil-works/pi-claude-code/src/claude-cli.ts
-index b883a3f..c63e9cd 100644
+index b883a3f..e3dac23 100644
 --- a/node_modules/@earendil-works/pi-claude-code/src/claude-cli.ts
 +++ b/node_modules/@earendil-works/pi-claude-code/src/claude-cli.ts
-@@ -885,10 +885,37 @@ export function rewriteInitialRequest(
+@@ -614,14 +614,26 @@ async function writeFrame(child: ChildProcess, frame: NativeFrame): Promise<stri
+   if (!child.stdin?.writable) throw new Error("Claude Code stdin closed during history replay");
+   const uuid = randomUUID();
+   if (!child.stdin.write(`${JSON.stringify({ ...frame, uuid })}\n`)) {
+-    await new Promise<void>((resolve, reject) => {
+-      child.stdin!.once("drain", resolve);
+-      child.stdin!.once("error", reject);
+-    });
++    await drained(child.stdin);
+   }
+   return uuid;
+ }
+ 
++/** Waits until a full pipe takes more, and leaves no listener behind: a long history fills it many times. */
++export async function drained(stdin: NonNullable<ChildProcess["stdin"]>): Promise<void> {
++  await new Promise<void>((resolve, reject) => {
++    const settle = (error?: Error) => {
++      stdin.off("drain", onDrain);
++      stdin.off("error", settle);
++      if (error) reject(error);
++      else resolve();
++    };
++    const onDrain = () => settle();
++    stdin.once("drain", onDrain);
++    stdin.once("error", settle);
++  });
++}
++
+ /** True when the result names user messages and this turn's frame is not one of them. */
+ function resultIsForAnotherMessage(result: NativeResult, uuid: string): boolean {
+   const ids = result.user_message_uuids;
+@@ -885,10 +897,37 @@ export function rewriteInitialRequest(
      normalizeLeadingSystemCache(payload.system);
    }
    if (initialSystemMessages?.length || nativeSystemInjections) setReplayCacheBreakpoints(messages!);
@@ -40,7 +71,7 @@ index b883a3f..c63e9cd 100644
  const CLAUDE_PROCESS_MAX_AGE_MS = 5 * 60 * 1_000;
  const MAX_CACHED_CLAUDE_PROCESSES = 2;
  
-@@ -1289,6 +1316,47 @@ interface AcquiredProcess {
+@@ -1289,6 +1328,47 @@ interface AcquiredProcess {
  }
  
  const processCache = new Map<string, ClaudeProcess>();
@@ -88,7 +119,7 @@ index b883a3f..c63e9cd 100644
  let managerTail: Promise<void> = Promise.resolve();
  
  async function withManagerLock<T>(operation: () => Promise<T> | T): Promise<T> {
-@@ -1356,7 +1424,7 @@ async function acquireProcess(input: RunClaudeInput, plan: ClaudeLaunchPlan): Pr
+@@ -1356,7 +1436,7 @@ async function acquireProcess(input: RunClaudeInput, plan: ClaudeLaunchPlan): Pr
        }
      }
  
@@ -97,7 +128,7 @@ index b883a3f..c63e9cd 100644
      worker.busy = true;
      const retained = retain && processCache.size < MAX_CACHED_CLAUDE_PROCESSES;
      if (retained) processCache.set(sessionId!, worker);
-@@ -1374,6 +1442,9 @@ export async function closeClaudeProcesses(sessionId?: string): Promise<void> {
+@@ -1374,6 +1454,9 @@ export async function closeClaudeProcesses(sessionId?: string): Promise<void> {
      }
      const all = [...processCache.values()];
      processCache.clear();
@@ -107,7 +138,7 @@ index b883a3f..c63e9cd 100644
      return all;
    });
    await Promise.allSettled(workers.map((worker) => worker.close()));
-@@ -1407,6 +1478,8 @@ export async function runClaudeRequest(input: RunClaudeInput): Promise<RunClaude
+@@ -1407,6 +1490,8 @@ export async function runClaudeRequest(input: RunClaudeInput): Promise<RunClaude
        });
      } else {
        await discardProcess(acquired);

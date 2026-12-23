@@ -1,37 +1,50 @@
-diff --git a/node_modules/@earendil-works/pi-durable/dist/harness/types.d.ts b/node_modules/@earendil-works/pi-durable/dist/harness/types.d.ts
---- a/node_modules/@earendil-works/pi-durable/dist/harness/types.d.ts
-+++ b/node_modules/@earendil-works/pi-durable/dist/harness/types.d.ts
-@@ -1131,4 +1131,6 @@
-      */
-     beforeCompact(compaction: {
-+        readonly model: Model<Api>;
-+        readonly signal: AbortSignal;
-         readonly reason: CompactionReason;
-         readonly entries: readonly EntryRecord[];
-@@ -1141,4 +1143,6 @@
-         readonly kind: "summary";
-         readonly summary: string;
-+        readonly native?: JsonObject;
-+        readonly usage?: Usage;
-     }>;
- }
 diff --git a/node_modules/@earendil-works/pi-durable/dist/harness/compaction.js b/node_modules/@earendil-works/pi-durable/dist/harness/compaction.js
+index c403297..fc2c4d0 100644
 --- a/node_modules/@earendil-works/pi-durable/dist/harness/compaction.js
 +++ b/node_modules/@earendil-works/pi-durable/dist/harness/compaction.js
-@@ -75,4 +75,5 @@
+@@ -74,6 +74,7 @@ export const CompactionTask = defineTask({
+             const firstKept = view.entries[cut].id;
              const { reason, instructions } = task.input;
              const compaction = {
 +                model, signal: runtime.signal,
                  reason,
                  entries: view.entries.slice(0, cut),
-@@ -89,5 +90,5 @@
+                 messages: summarizedMessages(view, cut),
+@@ -88,7 +89,7 @@ export const CompactionTask = defineTask({
+             if (decision?.kind === "decline")
                  return complete(runtime, context);
              if (decision?.kind === "summary")
 -                return place(runtime, firstKept, decision.summary, context);
 +                return place(runtime, firstKept, decision, ref, context);
              const request = {
                  attempt: 1,
-@@ -378,6 +379,11 @@
+                 model: ref,
+@@ -135,11 +136,11 @@ export const CompactionTask = defineTask({
+             runtime.signal.throwIfAborted();
+             const summary = summaryText(message);
+             const policy = runtime.settings.retry;
++            const lost = policy.wait?.(message, attempt);
+             const retry = message.stopReason === "error" &&
+-                isRetryableAssistantError(message) &&
+                 policy.enabled &&
+-                attempt <= policy.maxRetries;
+-            const until = retry ? runtime.now() + retryDelayMs(policy, attempt) : 0;
++                (lost !== undefined || (isRetryableAssistantError(message) && attempt <= policy.maxRetries));
++            const until = retry ? runtime.now() + (lost?.ms ?? retryDelayMs(policy, attempt)) : 0;
+             await runtime.commit(async (tx, current) => {
+                 await recordUsage(tx, runtime.conversationId, "models", `${message.provider}/${message.model}`, message.usage);
+                 const live = await tx.doc(LiveDoc, runtime.conversationId);
+@@ -149,7 +150,7 @@ export const CompactionTask = defineTask({
+                     const status = compactionStatus(live, runtime.taskId);
+                     if (status !== undefined)
+                         status.retry = { at: until, error: message.errorMessage ?? "" };
+-                    const checkpoint = { phase: "retry", ...request, until };
++                    const checkpoint = { phase: "retry", ...request, attempt: lost?.free === true ? attempt - 1 : attempt, until };
+                     return { status: "sleeping", checkpoint, until };
+                 }
+                 const text = summaryFailure(message);
+@@ -377,8 +378,13 @@ function truncate(text, maxChars) {
+     return `${text.slice(0, maxChars)}\n\n[... ${text.length - maxChars} more characters truncated]`;
  }
  /** Place a summary supplied by a hook in its own commit. */
 -async function place(runtime, firstKept, summary, context) {
@@ -45,24 +58,31 @@ diff --git a/node_modules/@earendil-works/pi-durable/dist/harness/compaction.js 
 +    }, context);
  }
  /**
-@@ -387,5 +393,5 @@
+  * Place the summary entry and complete (spec §8.7). A blocking compaction, owned by its generation, appends it: the
+@@ -386,7 +392,7 @@ async function place(runtime, firstKept, summary, context) {
+  * idle, otherwise at the next boundary, or settled `stale`.
   * REMINDER: nothing else may append to a busy conversation, so every non-blocking summary goes through admission.
   */
 -async function placeSummary(tx, runtime, current, live, firstKept, summary) {
 +async function placeSummary(tx, runtime, current, live, firstKept, summary, native) {
      removeCompactionStatus(live, runtime.taskId);
      delete live.compactionFailure;
-@@ -395,5 +401,5 @@
+     const text = `${SUMMARY_PREFIX}${summary}${SUMMARY_SUFFIX}`;
+@@ -394,7 +400,7 @@ async function placeSummary(tx, runtime, current, live, firstKept, summary) {
+         kind: CompactionEntry.kind,
          head: firstKept,
          model: [{ role: "user", content: [{ type: "text", text }], timestamp: runtime.now() }],
 -        data: { reason: current.input.reason },
 +        data: { reason: current.input.reason, ...(native ? { native } : {}) },
      };
      const result = current.owner === undefined
+         ? {
 diff --git a/node_modules/@earendil-works/pi-durable/dist/harness/generation.js b/node_modules/@earendil-works/pi-durable/dist/harness/generation.js
+index cb9461c..57eeca2 100644
 --- a/node_modules/@earendil-works/pi-durable/dist/harness/generation.js
 +++ b/node_modules/@earendil-works/pi-durable/dist/harness/generation.js
-@@ -154,4 +154,9 @@
+@@ -153,6 +153,11 @@ export const GenerationTask = defineTask({
+                 ...(thinkingLevel === "off" ? {} : { reasoning: thinkingLevel }),
                  onPayload: (payload) => providerPayload(runtime, model, payload, context),
              };
 +            // Only the active, unedited head at this request's cutoff. Never put provider state in messages.
@@ -72,3 +92,128 @@ diff --git a/node_modules/@earendil-works/pi-durable/dist/harness/generation.js 
 +                options.nativeHead = { state: head.data.native, message: head.model[0] };
              const message = await streamResponse(runtime, model, messages, options, attempt, context);
              const request = { attempt, compacted, model: ref, thinkingLevel, cutoff, messages: view.messages };
+             await classify(runtime, request, message, context);
+@@ -208,7 +213,7 @@ export const GenerationTask = defineTask({
+             const [next, ...rest] = pending;
+             if (next === undefined)
+                 return finishToolRound(runtime, assistant, tools, context);
+-            // Sequential round: start the next call and wait for it.
++            // Sequential round: start the next call and wait for it, and for what comes before the one after it.
+             await runtime.commit(async (tx) => {
+                 const live = await tx.doc(LiveDoc, runtime.conversationId);
+                 const slot = live.tools?.find((slot) => slot.callId === next && slot.taskId === undefined);
+@@ -221,7 +226,7 @@ export const GenerationTask = defineTask({
+                     tools: [...tools, taskId],
+                     pending: rest,
+                 };
+-                return { status: "waiting", checkpoint, on: [taskId], policy: "allSettled" };
++                return { status: "waiting", checkpoint, on: beforeNext(live.tools, rest, taskId), policy: "allSettled" };
+             }, context);
+         },
+         /**
+@@ -668,23 +673,27 @@ async function classify(runtime, request, message, context) {
+         }
+     }
+     const policy = settings.retry;
++    // The host's word on a failure of the network (`retry.wait`): how long to wait, and whether it is free.
++    const lost = overflow ? undefined : policy.wait?.(message, attempt);
+     // An overflow is never retried: only a compaction can make the next request fit.
+     const retry = message.stopReason === "error" &&
+         !overflow &&
+-        isRetryableAssistantError(message) &&
+         policy.enabled &&
+-        attempt <= policy.maxRetries;
+-    const until = retry ? runtime.now() + retryDelayMs(policy, attempt) : 0;
++        (lost !== undefined || (isRetryableAssistantError(message) && attempt <= policy.maxRetries));
++    const until = retry ? runtime.now() + (lost?.ms ?? retryDelayMs(policy, attempt)) : 0;
+     await runtime.commit(async (tx) => {
+         // Read before the first table write; only a failure uses it.
+         const failure = retry ? undefined : await prepareFailure(tx, runtime);
+         const live = await tx.doc(LiveDoc, conversationId);
+-        await appendAssistant(tx, conversationId, message);
++        // A wait for the network can take hours: tries that said nothing leave no entries.
++        if (!(retry && lost?.free === true && message.content.length === 0))
++            await appendAssistant(tx, conversationId, message);
+         if (failure === undefined) {
+             live.generation = { attempt, retry: { at: until, error: message.errorMessage ?? "" } };
+             const checkpoint = {
+                 phase: "retry",
+-                attempt,
++                // The retry phase counts the next attempt: a free wait gives this one back.
++                attempt: lost?.free === true ? attempt - 1 : attempt,
+                 ...(compacted === undefined ? {} : { compacted }),
+                 until,
+             };
+@@ -934,17 +943,19 @@ async function startToolRound(runtime, request, message, calls, context) {
+         const live = await tx.doc(LiveDoc, conversationId);
+         const entry = await appendAssistant(tx, conversationId, message);
+         const slots = [];
+-        const tools = [];
++        const begun = [];
+         const pending = [];
+         for (const call of calls) {
+             const unoffered = offered.has(call.name) ? {} : { unoffered: true };
+-            if (sequential && tools.length > 0) {
++            // A tool that says "parallel" itself never waits in line; what comes after it in the reply still waits for it.
++            const beside = offered.has(call.name) && tools.find((tool) => tool.name === call.name)?.executionMode === "parallel";
++            if (sequential && !beside && begun.length > 0) {
+                 pending.push(call.id);
+                 slots.push({ callId: call.id, name: call.name, status: "pending", ...unoffered });
+                 continue;
+             }
+             const taskId = await createToolTask(tx, runtime, entry.id, call.id, unoffered.unoffered);
+-            tools.push(taskId);
++            begun.push(taskId);
+             slots.push({ callId: call.id, name: call.name, taskId, status: "pending", ...unoffered });
+         }
+         delete live.generation;
+@@ -955,10 +966,16 @@ async function startToolRound(runtime, request, message, calls, context) {
+             // A run its boundary started without placing anything, as a continue after an answer, begins here.
+             live.run.first ??= entry.id;
+         }
+-        const checkpoint = { phase: "tools", assistant: entry.id, tools, pending };
+-        return { status: "waiting", checkpoint, on: tools, policy: "allSettled" };
++        const checkpoint = { phase: "tools", assistant: entry.id, tools: begun, pending };
++        return { status: "waiting", checkpoint, on: beforeNext(slots, pending), policy: "allSettled" };
+     }, context);
+ }
++/** What the next pending call waits for: the calls before it in the reply. With none left, every call of the round. */
++function beforeNext(slots, pending, started) {
++    const next = pending.length === 0 ? -1 : slots.findIndex((slot) => slot.callId === pending[0]);
++    const before = (next < 0 ? slots : slots.slice(0, next)).flatMap((slot) => (slot.taskId === undefined ? [] : [slot.taskId]));
++    return started === undefined || before.includes(started) ? before : [...before, started];
++}
+ /**
+  * The round's tools are terminal: ask the `afterTools` hooks, and wait for the tasks they ask for in `afterTools`, or
+  * end the round now.
+diff --git a/node_modules/@earendil-works/pi-durable/dist/harness/types.d.ts b/node_modules/@earendil-works/pi-durable/dist/harness/types.d.ts
+index b122613..ed0257c 100644
+--- a/node_modules/@earendil-works/pi-durable/dist/harness/types.d.ts
++++ b/node_modules/@earendil-works/pi-durable/dist/harness/types.d.ts
+@@ -598,6 +598,8 @@ export type ConversationStreamOptions = {
+ };
+ /** Durable generation attempt retries; the JSON shape of pi-ai `RetryPolicy`. */
+ export type ConversationRetryPolicy = {
++    /** Asked first about each failed attempt: a wait of `ms`, `free` when it uses up no attempt; undefined for the policy below. */
++    readonly wait?: (message: AssistantMessage, attempt: number) => { readonly ms: number; readonly free: boolean } | undefined;
+     enabled: boolean;
+     maxRetries: number;
+     baseDelayMs: number;
+@@ -1130,6 +1132,8 @@ export interface CompactionHooks {
+      * first entry kept verbatim.
+      */
+     beforeCompact(compaction: {
++        readonly model: Model<Api>;
++        readonly signal: AbortSignal;
+         readonly reason: CompactionReason;
+         readonly entries: readonly EntryRecord[];
+         readonly messages: readonly Message[];
+@@ -1140,6 +1144,8 @@ export interface CompactionHooks {
+     } | {
+         readonly kind: "summary";
+         readonly summary: string;
++        readonly native?: JsonObject;
++        readonly usage?: Usage;
+     }>;
+ }
+ export {};

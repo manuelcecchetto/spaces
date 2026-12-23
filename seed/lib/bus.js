@@ -47,6 +47,7 @@
 //   link        { up: boolean } (the host)                                                the paired link changed; not a URL
 //   mirrored    { commit } (the host)                                                     a quiet publish finished copying to this side
 //   menu        { id } (src/native.rs)                                                    an item added with native.menus/dockMenu `message`
+//   fix-view    { error } (src/kernel.rs)                                                 "Fix this" on a view that threw while drawn (main.js)
 //   hotkey      { id } (src/native.rs)                                                    a shortcut of native.hotkeys, from any app
 //   tray-menu   { id } (src/tray.rs)                                                      an item of native.trayMenu chosen
 //   notification { space, chat, action, reply?, tag? } (src/notify.rs)                    a notification's button or reply
@@ -201,21 +202,54 @@ export function followLink(url, cx) {
 export const back = () => emit("back");
 
 /**
+ * What each view listens to. One loop serves all the names a view asked for with the same `cx`: a loop for each held
+ * two of the 1,024 tasks the runtime allows the whole window, some fifty names for the window alone and more for every
+ * open chat, until nothing could start and views stopped drawing (2026-12-21).
+ * @type {WeakMap<import("gpui-kit").Context, Set<{ name: string, handler: (value: any, cx: import("gpui-kit").Context) => void }>>}
+ */
+const listeners = new WeakMap();
+
+/**
  * Handles every message of a name for as long as the view lives, then re-renders it. Call it from `init`.
  * @param {import("gpui-kit").Context} cx @param {string} name
  * @param {(value: any, cx: import("gpui-kit").Context) => void} handler
  */
 export function on(cx, name, handler) {
-  return cx.spawn(async (cx) => {
+  const mine = { name, handler };
+  // Stops listening: nothing more reaches `handler`. The loop ends once nothing is listened to; cancelling its task
+  // would not end it, for an `after` already waiting still answers.
+  const cancel = () => void heard.delete(mine);
+  let heard = listeners.get(cx);
+  if (heard !== undefined && heard.size > 0) {
+    heard.add(mine);
+    return { cancel };
+  }
+  heard = new Set([mine]);
+  listeners.set(cx, heard);
+  const all = heard;
+  cx.spawn(async (cx) => {
     /** The number of the last message handled. What was sent before the view existed is not for it. */
     let seen = (await after(-1)).n;
-    for (;;) {
+    while (all.size > 0) {
       const { n, recent } = await after(seen);
-      let mine = false;
-      for (const message of recent) if (message.n > seen && message.name === name) ((mine = true), handler(message.value ?? undefined, cx));
+      let draw = false;
+      for (const message of recent) {
+        if (message.n <= seen) continue;
+        for (const one of [...all]) {
+          if (one.name !== message.name || !all.has(one)) continue;
+          draw = true;
+          // One handler that throws must not leave the view deaf to everything else.
+          try {
+            one.handler(message.value ?? undefined, cx);
+          } catch (error) {
+            console.error(`error handling "${message.name}": ${error?.stack ? `${error}\n${error.stack}` : error}`);
+          }
+        }
+      }
       seen = n;
-      // Only for a message of its own: the window listens to dozens of names, and drew itself again for every other.
-      if (mine) cx.notify();
+      // Only for a message of its own: the window listens to some fifty names, and drew itself again for every other.
+      if (draw) cx.notify();
     }
   });
+  return { cancel };
 }

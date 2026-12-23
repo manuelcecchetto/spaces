@@ -16,7 +16,8 @@ test("a refused key is one sentence that says where to fix it, not the provider'
 
 test("a used-up plan says so; anything else is left as it is", () => {
 	assert.match(plainError('429 {"error":{"type":"rate_limit_error","message":"You have hit your usage limit."}}'), /^The provider says the plan or key has run out for now: You have hit your usage limit\.$/);
-	assert.equal(plainError("socket hang up"), "socket hang up");
+	assert.equal(plainError("the model went away"), "the model went away");
+	assert.match(plainError("socket hang up"), /^The connection was lost/);
 });
 
 test("Claude Code's and Homebrew's folders are found when the shell could not be read", () => {

@@ -1253,8 +1253,9 @@ export default class Notch extends View {
           div()
             .id(`notch-answer-${turn.answer?.id}`)
             .w_full()
-            .max_h(this.tight ? 132 : 236)
-            .overflow_y_scrollbar()
+            // On a phone the sheet itself scrolls (`panel`), and grows with the answer up to the screen: a box that
+            // scrolled inside it kept a long answer in a strip while most of the screen above stood empty.
+            .when(phone() === null, (el) => el.max_h(this.tight ? 132 : 236).overflow_y_scrollbar())
             .px(space.xs)
             .text_size(type.body)
             .line_height(1.5)
@@ -1303,12 +1304,12 @@ export default class Notch extends View {
         .text_size(type.ui)
         .child(Spinner.new().size("xsmall").color(colors.accent))
         .child(div().font_features("tnum").child(ShimmerText.new(turn.pending ? "Sending…" : `Working for ${span(Date.now() - turn.at)}`).id("notch-working"))),
+      turn.waiting !== undefined ? div().px(space.xs).text_size(type.ui).line_height(1.5).text_color(colors.muted).child(turn.waiting) : null,
       said?.kind === "text"
         ? div()
             .id(`notch-said-box-${said.id}`)
             .w_full()
-            .max_h(this.tight ? 110 : 200)
-            .overflow_y_scrollbar()
+            .when(phone() === null, (el) => el.max_h(this.tight ? 110 : 200).overflow_y_scrollbar())
             .px(space.xs)
             .map(enter(`notch-said-${said.id}`, cx, { keep: true, order: 0, rise: 6 }))
             .text_size(type.body)
@@ -1363,8 +1364,7 @@ export default class Notch extends View {
     return div()
       .id("notch-history-list")
       .w_full()
-      .max_h(280)
-      .overflow_y_scrollbar()
+      .when(phone() === null, (el) => el.max_h(280).overflow_y_scrollbar())
       .child(
         v_flex().children(
           mine.map((chat) =>

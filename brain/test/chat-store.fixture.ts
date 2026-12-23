@@ -18,13 +18,13 @@ const { current, has } = await import("../src/topics.ts");
 
 export { context, fauxAssistantMessage };
 
-export async function chatStore(responses: FauxResponseStep[] = [], registry = createRegistry()) {
+export async function chatStore(responses: FauxResponseStep[] = [], registry = createRegistry(), settings: object = {}) {
 	const dir = mkdtempSync(join(tmpdir(), "chat-store-db-"));
 	const faux = fauxProvider({ provider: "faux", models: [{ id: "one" }], tokensPerSecond: 100_000 });
 	const models = createModels();
 	models.setProvider(faux.provider);
 	faux.setResponses(responses);
-	const harness = await Harness.open(await openNodeSqliteStorage(join(dir, "brain.sqlite")), { registry, models, env: () => undefined } as never, context);
+	const harness = await Harness.open(await openNodeSqliteStorage(join(dir, "brain.sqlite")), { registry, models, settings, env: () => undefined } as never, context);
 	const store = new ChatStore(harness, async () => ({ model: { provider: "faux", modelId: "one" }, thinkingLevel: "off", cwd: dir, instructions: null, tools: null }), context);
 	await store.load();
 	// The full-text index `search` reads, on this store, as the brain starts one.

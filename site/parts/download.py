@@ -177,7 +177,7 @@ SOURCE = {
              '<a href="/github">GitHub</a>.',
 }
 
-# What's new: each version's notes, in a visitor's words. 0.1.7 to 0.2.5 are the notes of the signed update.json each
+# What's new: each version's notes, in a visitor's words. 0.1.7 to 0.2.6 are the notes of the signed update.json each
 # release published; 0.1.0 to 0.1.6, which had none, are the commits that prepared them. 0.1.13 was prepared but no
 # signed update or download of it is in the history, so it is left out.
 CHANGES = {
@@ -191,6 +191,9 @@ CHANGES = {
     "files": 'The files of each version since 0.1.26 are on <a href="/github/releases">GitHub</a>.',
     # (version, date, systems, notes)
     "versions": [
+        ("0.2.6", "2026-12-23", "mwl",
+         "When a Claude sign-in code is not whole, Spaces shows what Claude said and asks for it again. Claude Opus "
+         "5.6 and Sonnet 5.6 show their real size, 1M tokens, right after an update."),
         ("0.2.5", "2026-12-22", "mwl",
          "Claude Opus 5.6 and Sonnet 5.6 have their real size, 1M tokens, so the context meter no longer fills "
          "five times too fast. Long conversations on Opus 5.6 are cached again less often, and co-edit links work "
