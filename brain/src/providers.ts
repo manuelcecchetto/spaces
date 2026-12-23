@@ -232,7 +232,14 @@ async function claudeLogin(id: string, interaction: AuthInteraction, show: (step
 	return claudeSignIn(id, interaction, show, signal);
 }
 
-function claudeSignIn(id: string, interaction: AuthInteraction, show: (step: Step) => void, signal: AbortSignal): Promise<void> {
+/** How long Claude Code may take to answer a pasted code before the sign-in ends and says so. */
+const CODE_MS = 60_000;
+
+/**
+ * One run of `claude auth login`. A code it finds incomplete it refuses on stderr and waits for another, without
+ * ending: that refusal is shown and the code asked for again. Exported for the tests.
+ */
+export function claudeSignIn(id: string, interaction: AuthInteraction, show: (step: Step) => void, signal: AbortSignal, wait = CODE_MS): Promise<void> {
 	return new Promise((resolve, reject) => {
 		const env = claudeEnv(id);
 		const child = spawn(claudeCommand(env), ["auth", "login", "--claudeai"], { env, stdio: ["pipe", "pipe", "pipe"] });
@@ -241,32 +248,51 @@ function claudeSignIn(id: string, interaction: AuthInteraction, show: (step: Ste
 		signal.addEventListener("abort", kill, { once: true });
 		let stdout = "";
 		let stderr = "";
-		let shown = false;
+		let page: string | undefined;
+		/** Set while a code sent to Claude Code has no answer yet. */
+		let sent: NodeJS.Timeout | undefined;
+		const ask = (message: string) => {
+			// Claude Code opened its own page already: the link is only the way back to it.
+			show({ kind: "open", url: page!, instructions: null });
+			interaction.prompt({ type: "manual_code", message, placeholder: "Code from the page", signal: exited.signal }).then(
+				(code) => {
+					if (exited.signal.aborted) return;
+					show({ kind: "progress", message: "Signing in…" });
+					sent = setTimeout(() => {
+						finish(new Error("Claude did not answer that code. Check the connection and sign in again."));
+						kill();
+					}, wait);
+					// A code copied over two lines would be read as two codes.
+					child.stdin.write(`${code.replace(/\s+/g, "")}\n`);
+				},
+				() => undefined,
+			);
+		};
 		child.stdout.on("data", (chunk: Buffer) => {
 			stdout += chunk.toString();
 			// The link may be wrapped in an OSC 8 hyperlink, and coloured.
 			const plain = stdout.replace(/\x1b\]8;[^\x07\x1b]*(\x07|\x1b\\)/g, "").replace(/\x1b\[[\d;?]*[A-Za-z]/g, "");
 			const url = /visit:\s*(https:\/\/\S+)/.exec(plain)?.[1];
-			if (url === undefined || shown) return;
-			shown = true;
-			// Claude Code opened its own page already: the link is only the way back to it.
-			show({ kind: "open", url, instructions: null });
-			interaction
-				.prompt({ type: "manual_code", message: "Finish in your browser; this updates by itself. If the page shows a code instead, paste it here.", placeholder: "Code from the page", signal: exited.signal })
-				.then(
-					(code) => {
-						child.stdin.write(`${code.trim()}\n`);
-						show({ kind: "progress", message: "Signing in…" });
-					},
-					() => undefined,
-				);
+			if (url === undefined || page !== undefined) return;
+			page = url;
+			ask("Finish in your browser; this updates by itself. If the page shows a code instead, paste it here.");
 		});
-		child.stderr.on("data", (chunk: Buffer) => (stderr = (stderr + chunk.toString()).slice(-2000)));
+		child.stderr.on("data", (chunk: Buffer) => {
+			stderr = (stderr + chunk.toString()).slice(-2000);
+			if (sent === undefined) return;
+			// One that ends the sign-in is told by its exit, which comes right after; one that does not asks again.
+			clearTimeout(sent);
+			sent = setTimeout(() => {
+				sent = undefined;
+				if (!done) ask(lastLine(stderr));
+			}, 700);
+		});
 		child.stdin.on("error", () => undefined);
 		let done = false;
 		const finish = (error?: Error) => {
 			if (done) return;
 			done = true;
+			clearTimeout(sent);
 			signal.removeEventListener("abort", kill);
 			exited.abort();
 			if (error === undefined) resolve();

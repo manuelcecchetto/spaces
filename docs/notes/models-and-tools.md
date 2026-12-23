@@ -243,3 +243,19 @@ output and no price, so Opus 5.6 and Sonnet 5.6 filled the context meter five ti
 `FACTS_BEFORE_CATALOGUE` in the pi-claude-code patch now gives both 1M and 128k with Anthropic's list prices
 (platform.claude.com, models and pricing); Claude Code 2.1.354 reported the same sizes for each in `modelUsage`. An
 unknown model keeps the careful guess. Drop an entry once the catalogue lists its model.
+
+### 2026-12-23 · A Claude code that was not whole
+
+`claude auth login` (2.1.354) answers a code without its `#` part on stderr and waits for another; stderr was read only
+at its exit, so the window said "Signing in…" for good. `claudeSignIn` now shows that line and asks again, with the page
+still at hand, joins a code copied over two lines, and ends after a minute without an answer. Tried with a stand-in and
+with the real command and invented codes: not with a real account's code. Test: `brain/test/claude-sign-in.test.ts`.
+
+### 2026-12-23 · A model list an older version saved
+
+pi keeps each provider's list in `models-store.json` and shows it until the provider answers. `models.refresh` does not
+throw when one fails or is late: it says so in its result, which `refreshCatalogue` dropped, so a list saved by 0.2.4
+kept 200k for Opus 5.6 with nothing logged and no new try for six hours. The Claude provider now puts the known sizes
+on a saved list as it is read, and `refreshCatalogue` logs a failure and asks again after 1, 5 and 15 minutes. Why the
+refresh failed on the Mac where it was seen is not known. Tried with a Claude that answers, fails and hangs, and in a
+scratch window. Test: `brain/test/claude-model-sizes.test.ts`.

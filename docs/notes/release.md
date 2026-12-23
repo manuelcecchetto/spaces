@@ -259,3 +259,14 @@ the staged archive had zero checkout paths and all four architecture UUIDs match
 `site/static/_redirects` on 0.2.0, so a Mac reinstalled from the site got a version that does not list a paired
 computer's spaces. One preview changes `_redirects`, `BUILD` in `site/parts/kit.py`, `CHANGES` in
 `site/parts/download.py` and `update.json`; compare it with the last deployed copy, then wait for the owner's yes.
+
+2026-12-22 · 0.2.5 (desktop public; no iPhone or Watch build). GitHub had no Mac machine free: the Mac job was
+cancelled twice after 15 minutes without a step run ("not acquired by Runner"), while Windows and Linux built. The
+tagged tree was built on the owner's Mac instead, in the `open-source` worktree after `npm --prefix brain ci`, with
+`scripts/dmg.sh`, and uploaded to the same draft. Before that, compare `git rev-parse HEAD^{tree} v<version>^{tree}`.
+The notarized image was tried in a new home and as an upgrade of a customized 0.2.4 home.
+
+2026-12-23 · After an update a model's old size can stay. A second Mac updated from 0.2.4 kept the model list saved by
+the version before (`models-store.json` in pi's folder) for at least four minutes: the refresh at start had not
+replaced it and nothing was logged. `providers.check` on the Claude account replaced it at once. Cause not found. When
+a release changes what a model is, read the `settings` topic on an updated Mac, not only on a scratch upgrade.

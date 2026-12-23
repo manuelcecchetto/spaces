@@ -8,8 +8,9 @@ import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
 type Model = { id: string; contextWindow: number; maxTokens: number; cost: { input: number; output: number } };
-const { modelFromDiscovery } = (await jiti.import("@earendil-works/pi-claude-code/src/model-catalog.ts")) as {
+const { modelFromDiscovery, withKnownFacts } = (await jiti.import("@earendil-works/pi-claude-code/src/model-catalog.ts")) as {
 	modelFromDiscovery: (row: Record<string, unknown>) => Model;
+	withKnownFacts: <M extends { id: string }>(model: M) => M;
 };
 const size = (value: string, resolvedModel: string, description = "") => {
 	const model = modelFromDiscovery({ value, resolvedModel, displayName: value, description, supportsAdaptiveThinking: true });
@@ -30,4 +31,22 @@ test("a model the catalogue lists keeps what the catalogue says", () => {
 test("a model nobody checked keeps the careful guess, and the size its description gives", () => {
 	assert.deepEqual(size("claude-new-9", "claude-new-9"), [200_000, 64_000, 0, 0]);
 	assert.equal(size("claude-new-9", "claude-new-9", "New 9 with 1M context")[0], 1_000_000);
+});
+
+test("a list an older version saved shows the real size before Claude Code answers", async () => {
+	const { createClaudeCodeProvider } = (await jiti.import("@earendil-works/pi-claude-code/src/provider.ts")) as {
+		createClaudeCodeProvider: () => { getModels: () => readonly Model[]; refreshModels: (context: unknown) => Promise<void> };
+	};
+	const provider = createClaudeCodeProvider();
+	const saved = (id: string) => ({ id, provider: "claude-code", type: "chat", contextWindow: 200_000, maxTokens: 64_000, cost: { input: 0, output: 0 } });
+	await provider.refreshModels({
+		stored: { models: [saved("claude-opus-5-6"), saved("claude-new-9")], checkedAt: 0 },
+		publish: async (one: { update?: () => void }) => (one.update?.(), true),
+		allowNetwork: false,
+		signal: new AbortController().signal,
+	});
+	const size = (id: string) => provider.getModels().find((one) => one.id === id)?.contextWindow;
+	assert.equal(size("claude-opus-5-6"), 1_000_000);
+	assert.equal(size("claude-new-9"), 200_000);
+	assert.equal(withKnownFacts(saved("claude-sonnet-5-6")).maxTokens, 128_000);
 });

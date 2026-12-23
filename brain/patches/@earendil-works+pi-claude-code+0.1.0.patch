@@ -117,7 +117,7 @@ index b883a3f..c63e9cd 100644
      return output;
    } catch (error) {
 diff --git a/node_modules/@earendil-works/pi-claude-code/src/model-catalog.ts b/node_modules/@earendil-works/pi-claude-code/src/model-catalog.ts
-index 69e6a6e..2ba506b 100644
+index 69e6a6e..f8d68ac 100644
 --- a/node_modules/@earendil-works/pi-claude-code/src/model-catalog.ts
 +++ b/node_modules/@earendil-works/pi-claude-code/src/model-catalog.ts
 @@ -18,6 +18,27 @@ export interface DiscoveredClaudeModel {
@@ -148,16 +148,22 @@ index 69e6a6e..2ba506b 100644
  // Pi exposes providers/all to extensions, but not individual generated model files.
  const BUILTIN_ANTHROPIC_MODELS: Record<string, Model<"anthropic-messages">> = Object.fromEntries(
    getBuiltinModels("anthropic").map((model) => [model.id, model]),
-@@ -95,7 +116,7 @@ function canonicalModelId(info: DiscoveredClaudeModel): string {
+@@ -95,7 +116,13 @@ function canonicalModelId(info: DiscoveredClaudeModel): string {
    return withoutContextSuffix(info.resolvedModel || ALIASES[withoutContextSuffix(info.value)] || info.value);
  }
  
 -function fallbackModel(info: DiscoveredClaudeModel, id: string): ClaudeCodeModel {
++/** A model from a list an older version saved, with the size and price known now. */
++export function withKnownFacts<M extends { id: string }>(model: M): M {
++  const facts = FACTS_BEFORE_CATALOGUE[model.id];
++  return facts ? { ...model, ...facts } : model;
++}
++
 +function fallbackModel(info: DiscoveredClaudeModel, id: string, knownId: string): ClaudeCodeModel {
    const supported = info.supportedEffortLevels;
    const thinkingLevelMap = supported?.length
      ? (Object.fromEntries(supported.map((level) => [level, level])) as ClaudeCodeModel["thinkingLevelMap"])
-@@ -112,6 +133,7 @@ function fallbackModel(info: DiscoveredClaudeModel, id: string): ClaudeCodeModel
+@@ -112,6 +139,7 @@ function fallbackModel(info: DiscoveredClaudeModel, id: string): ClaudeCodeModel
      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
      contextWindow: /\b1M context\b/iu.test(info.description) ? 1_000_000 : 200_000,
      maxTokens: 64_000,
@@ -165,7 +171,7 @@ index 69e6a6e..2ba506b 100644
    };
  }
  
-@@ -139,7 +161,10 @@ export function modelFromDiscovery(info: DiscoveredClaudeModel): ClaudeCodeModel
+@@ -139,7 +167,10 @@ export function modelFromDiscovery(info: DiscoveredClaudeModel): ClaudeCodeModel
    const builtinId = id === "default" ? withoutContextSuffix(info.resolvedModel || "") : id;
    const builtin = BUILTIN_ANTHROPIC_MODELS[builtinId];
    NATIVE_ROUTE_BY_ID.set(id, info.value);
@@ -177,7 +183,7 @@ index 69e6a6e..2ba506b 100644
    ADAPTIVE_THINKING_BY_ID.set(id, info.supportsAdaptiveThinking === true);
    DISABLED_THINKING_BY_ID.set(
      id,
-@@ -147,7 +172,7 @@ export function modelFromDiscovery(info: DiscoveredClaudeModel): ClaudeCodeModel
+@@ -147,7 +178,7 @@ export function modelFromDiscovery(info: DiscoveredClaudeModel): ClaudeCodeModel
      // adaptive models are assumed to be newer and therefore unable to disable thinking.
      builtin ? builtin.thinkingLevelMap?.off !== null : info.supportsAdaptiveThinking !== true,
    );
@@ -187,9 +193,17 @@ index 69e6a6e..2ba506b 100644
  
  export const CLAUDE_CODE_MODELS: ClaudeCodeModel[] = FALLBACK_DISCOVERY.map(modelFromDiscovery);
 diff --git a/node_modules/@earendil-works/pi-claude-code/src/provider.ts b/node_modules/@earendil-works/pi-claude-code/src/provider.ts
-index e15020d..fc2b13c 100644
+index e15020d..0bccdcf 100644
 --- a/node_modules/@earendil-works/pi-claude-code/src/provider.ts
 +++ b/node_modules/@earendil-works/pi-claude-code/src/provider.ts
+@@ -1,6 +1,6 @@
+ import { createProvider, type AuthContext, type ProviderEnv } from "@earendil-works/pi-ai";
+ import { discoverClaudeModels, getClaudeStatus, LOGIN_HINT, POWERSHELL_ENV } from "./claude-cli.ts";
+-import { API_ID, CLAUDE_CODE_MODELS, modelFromDiscovery, PROVIDER_ID } from "./model-catalog.ts";
++import { API_ID, CLAUDE_CODE_MODELS, modelFromDiscovery, PROVIDER_ID, withKnownFacts } from "./model-catalog.ts";
+ import { streamClaudeCode } from "./stream.ts";
+ 
+ const PROVIDER_ENV_NAMES = [
 @@ -31,7 +31,44 @@ export function claudeCodeEnv(): Record<string, string | undefined> {
    return { ...process.env, ...lastProviderEnv };
  }
@@ -236,12 +250,14 @@ index e15020d..fc2b13c 100644
    let discoveredIds: Set<string> | undefined;
    const externalOAuthMarker = () => ({
      type: "oauth" as const,
-@@ -40,8 +77,8 @@ export function createClaudeCodeProvider() {
+@@ -39,9 +76,9 @@ export function createClaudeCodeProvider() {
+     refresh: "claude-code-external",
      expires: Date.now() + 365 * 24 * 60 * 60 * 1_000,
    });
-   return createProvider({
+-  return createProvider({
 -    id: PROVIDER_ID,
 -    name: "Claude Code Subscription (Experimental)",
++  const provider = createProvider({
 +    id,
 +    name: account.name ?? "Claude Code Subscription (Experimental)",
      baseUrl: "process://claude-code",
@@ -294,7 +310,7 @@ index e15020d..fc2b13c 100644
        discoveredIds = new Set(models.map((model) => model.id));
        return models;
      },
-@@ -105,8 +140,8 @@ export function createClaudeCodeProvider() {
+@@ -105,10 +140,19 @@ export function createClaudeCodeProvider() {
        return ids ? models.filter((model) => ids.has(model.id)) : models;
      },
      api: {
@@ -304,7 +320,18 @@ index e15020d..fc2b13c 100644
 +      streamSimple: (model, context, options) => streamClaudeCode(model, context, options, account.cwdOf),
      },
    });
++  const refresh = provider.refreshModels;
++  if (!refresh) return provider;
++  // The list kept from the last start is shown until Claude Code answers, and for good when it does not: one an older
++  // version saved must not bring that version's guesses back.
++  return {
++    ...provider,
++    refreshModels: (context) =>
++      refresh(context.stored ? { ...context, stored: { ...context.stored, models: context.stored.models.map(withKnownFacts) } } : context),
++  };
  }
+ 
+ export { API_ID, PROVIDER_ID };
 diff --git a/node_modules/@earendil-works/pi-claude-code/src/stream.ts b/node_modules/@earendil-works/pi-claude-code/src/stream.ts
 index a80889e..ff6b3d7 100644
 --- a/node_modules/@earendil-works/pi-claude-code/src/stream.ts

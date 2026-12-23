@@ -440,6 +440,9 @@ await Promise.all([loginEnv(), computerFirst]);
 const providersFirst = listProviders(models);
 putSettings(await settings());
 settingsSeeded = true;
+/** When a model list that could not be read is asked for again (`refreshCatalogue`); set here, before its first use. */
+const AGAIN = [60_000, 300_000, 900_000];
+let again: NodeJS.Timeout | undefined;
 void refreshCatalogue();
 setInterval(() => void refreshCatalogue(), 6 * 3_600_000).unref();
 harness.resume();
@@ -517,10 +520,21 @@ handle("notifications.openSettings", () => {
 // 2026-11) is listed only once pi's catalogue online is read, and pi reads it only for a provider signed in to. So it
 // is read after the start, which does not wait for it, every six hours, and after each sign-in; what it finds is kept
 // in pi's models-store.json, so an offline start still has it. Before this a new Mac listed GPT-6.1 as the newest.
-function refreshCatalogue(): Promise<void> {
+// A provider that does not answer is not thrown but told in the result: it is logged, and asked again after a minute,
+// five and fifteen, since the list shown until then is the one kept from before.
+function refreshCatalogue(attempt = 0): Promise<void> {
+	clearTimeout(again);
 	return models
 		.refresh({ allowNetwork: true, signal: AbortSignal.timeout(30_000) })
-		.then(() => settingsChanged())
+		.then(async ({ aborted, errors }) => {
+			await settingsChanged();
+			if (!aborted && errors.size === 0) return;
+			for (const [provider, error] of errors) console.error(`the models of ${provider} could not be refreshed: ${error.message}`);
+			if (aborted && errors.size === 0) console.error("the model catalogue was not refreshed in time");
+			const wait = AGAIN[attempt];
+			clearTimeout(again);
+			if (wait !== undefined) again = setTimeout(() => void refreshCatalogue(attempt + 1), wait).unref();
+		})
 		.catch((error: unknown) => console.error(`the model catalogue could not be refreshed: ${String(error)}`));
 }
 
