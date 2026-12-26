@@ -411,3 +411,45 @@ index 8dd5f88..f693bb2 100644
    }
    return message.content.map((block) =>
      block.type === "text" ? { type: "text", text: sanitizeSurrogates(block.text) } : imageBlock(block),
+diff --git a/node_modules/@earendil-works/pi-claude-code/src/turn-relay.ts b/node_modules/@earendil-works/pi-claude-code/src/turn-relay.ts
+index 17d5e02..1ddf9ee 100644
+--- a/node_modules/@earendil-works/pi-claude-code/src/turn-relay.ts
++++ b/node_modules/@earendil-works/pi-claude-code/src/turn-relay.ts
+@@ -127,6 +127,20 @@ export function describeFailure(error: unknown): string {
+   return text;
+ }
+ 
++/** Ends a request whose connection does not open in time. One on a connection already open is left alone. */
++export function failSlowConnect(request: http.ClientRequest, ms: number): void {
++  request.once("socket", (socket) => {
++    if (!socket.connecting) return;
++    const timer = setTimeout(() => {
++      request.destroy(Object.assign(new Error("connect ETIMEDOUT"), { code: "ETIMEDOUT" }));
++    }, ms);
++    const done = () => clearTimeout(timer);
++    // An encrypted one is open once its handshake is done: a network can take the connection and never answer it.
++    socket.once("encrypted" in socket ? "secureConnect" : "connect", done);
++    socket.once("close", done);
++  });
++}
++
+ export class TurnRelay {
+   capture: AnthropicCapture;
+   used = false;
+@@ -145,6 +159,8 @@ export class TurnRelay {
+   private readonly server: http.Server;
+   private readonly sockets = new Set<Destroyable>();
+   private readonly active = new Set<Promise<void>>();
++  /** How long a connection may take to open. Without it a network that drops packets hung the turn for `timeoutMs`. */
++  connectMs = 20_000;
+   private cancelled = false;
+   private closed = false;
+   private baseUrl?: string;
+@@ -313,6 +329,7 @@ export class TurnRelay {
+         timeout: this.timeoutMs,
+       });
+       this.sockets.add(upstreamRequest);
++      failSlowConnect(upstreamRequest, this.connectMs);
+ 
+       const upstreamResponse = await new Promise<http.IncomingMessage>((resolve, reject) => {
+         upstreamRequest!.once("response", resolve);

@@ -20,6 +20,11 @@ if [ "${1:-}" = "--remove" ]; then
   exit 0
 fi
 
+if ! command -v git >/dev/null 2>&1; then
+  echo "Spaces keeps your app in Git and cannot start without it. Install git with your system's package manager, then run this again." >&2
+  exit 1
+fi
+
 if [ "$FROM" != "$LIB" ]; then
   mkdir -p "$(dirname "$LIB")"
   rm -rf "$LIB.new"

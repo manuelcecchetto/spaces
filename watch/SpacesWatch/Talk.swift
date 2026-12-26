@@ -176,7 +176,7 @@ struct TalkView: View {
             var params: [String: Any] = ["space": space.id, "text": words]
             if fresh && chat == nil { params["fresh"] = true }
             if let chat { params["chat"] = chat }
-            let answer = try await Brain.shared.call("watch.ask", params) as? [String: Any]
+            let answer = try await Brain.shared.call("watch.ask", params, from: space.computer) as? [String: Any]
             chat = answer?["chat"] ?? chat
         } catch {
             problem = error.localizedDescription
@@ -193,7 +193,7 @@ struct TalkView: View {
             if Task.isCancelled { return }
             var params: [String: Any] = ["space": space.id]
             if let chat { params["chat"] = chat }
-            guard let now = try? await Brain.shared.call("watch.reply", params) as? [String: Any] else { continue }
+            guard let now = try? await Brain.shared.call("watch.reply", params, from: space.computer) as? [String: Any] else { continue }
             let said = (now["asked"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard said.hasPrefix(String(words.prefix(40))) else { continue }
             reply = now
@@ -208,7 +208,7 @@ struct TalkView: View {
 
     func stop() async {
         follow?.cancel()
-        if let chat { _ = try? await Brain.shared.call("watch.stop", ["chat": chat]) }
+        if let chat { _ = try? await Brain.shared.call("watch.stop", ["chat": chat], from: space.computer) }
         reply["busy"] = false
         reply["answer"] = reply["answer"] ?? "Stopped."
     }
@@ -243,7 +243,7 @@ struct TalkHome: View {
         }
         .navigationTitle(space.name)
         .task {
-            if let list = try? await Brain.shared.call("watch.chats", ["space": space.id]) as? [[String: Any]] { chats = list }
+            if let list = try? await Brain.shared.call("watch.chats", ["space": space.id], from: space.computer) as? [[String: Any]] { chats = list }
         }
     }
 }

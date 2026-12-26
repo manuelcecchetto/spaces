@@ -407,10 +407,6 @@ mod ios {
         fn dispatch(&self, item: &AnyObject) {
             let tag: isize = unsafe { msg_send![item, tag] };
             if let Some(id) = self.ivars().ids.borrow().get(tag as usize) {
-                if crate::kernel::multiple_hosts() {
-                    crate::sides::ask(crate::sides::Ask::PhoneChats(id == "chats"));
-                    if id == "chats" { return; }
-                }
                 crate::bus::post("tab-bar".into(), serde_json::json!({ "id": id }));
             }
         }

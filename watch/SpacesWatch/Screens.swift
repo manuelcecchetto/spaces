@@ -35,12 +35,12 @@ final class SpaceRun: ObservableObject {
     init(space: WatchSpace) {
         self.space = space
         var state = space.state ?? [:]
-        if let data = UserDefaults.standard.data(forKey: "kept.\(space.id)"),
+        if let data = UserDefaults.standard.data(forKey: "kept.\(space.cacheID)"),
            let kept = try? JSONDecoder().decode([String: JSONValue].self, from: data) {
             for name in Self.keep(space) { if let value = kept[name] { state[name] = value } }
         }
         self.state = state
-        if let data = UserDefaults.standard.data(forKey: "loaded.\(space.id)"),
+        if let data = UserDefaults.standard.data(forKey: "loaded.\(space.cacheID)"),
            let kept = try? JSONDecoder().decode([String: JSONValue].self, from: data) { loaded = kept }
         tick = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.second() }
@@ -130,11 +130,11 @@ final class SpaceRun: ObservableObject {
         loading = true
         defer { loading = false }
         do {
-            let answer = try await Brain.shared.call("watch.load", ["space": space.id])
+            let answer = try await Brain.shared.call("watch.load", ["space": space.id], from: space.computer)
             guard let answer, JSONSerialization.isValidJSONObject(answer) else { return }
             let data = try JSONSerialization.data(withJSONObject: answer)
             loaded = try JSONDecoder().decode([String: JSONValue].self, from: data)
-            UserDefaults.standard.set(try? JSONEncoder().encode(loaded), forKey: "loaded.\(space.id)")
+            UserDefaults.standard.set(try? JSONEncoder().encode(loaded), forKey: "loaded.\(space.cacheID)")
             problem = nil
         } catch {
             if loaded.isEmpty { problem = error.localizedDescription }
@@ -145,7 +145,7 @@ final class SpaceRun: ObservableObject {
         let names = Self.keep(space)
         guard !names.isEmpty else { return }
         let kept = state.filter { names.contains($0.key) }
-        UserDefaults.standard.set(try? JSONEncoder().encode(kept), forKey: "kept.\(space.id)")
+        UserDefaults.standard.set(try? JSONEncoder().encode(kept), forKey: "kept.\(space.cacheID)")
     }
 
     func set(_ name: String, _ value: JSONValue) {
@@ -179,7 +179,7 @@ final class SpaceRun: ObservableObject {
                 if record["date"] == nil { record["date"] = .string(Eval.day(Date())) }
                 record["from"] = .string("watch")
                 let any = record.mapValues(\.any)
-                do { try await Brain.shared.add(text(key, locals), [any]) }
+                do { try await Brain.shared.add(text(key, locals), [any], from: space.computer) }
                 catch { problem = error.localizedDescription }
             }
             if let kind = a["haptic"] { Self.haptic(text(kind, locals)) }
@@ -187,7 +187,7 @@ final class SpaceRun: ObservableObject {
             if let what = a["workout"] { await workout(text(what, locals)) }
             if let words = a["ask"] {
                 let said = text(words, locals)
-                if !said.isEmpty { _ = try? await Brain.shared.call("watch.ask", ["space": space.id, "text": said]) }
+                if !said.isEmpty { _ = try? await Brain.shared.call("watch.ask", ["space": space.id, "text": said], from: space.computer) }
             }
             if a["load"] != nil { await load() }
             if let name = a["run"], let named = space.actions?[text(name, locals)] { await perform(named, locals) }

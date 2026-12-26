@@ -18,6 +18,7 @@
 // are the topic `remote/devices`; forgetting one closes its connections at once.
 import { execFileSync } from "node:child_process";
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { chmodSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { hostname, networkInterfaces } from "node:os";
@@ -25,7 +26,7 @@ import { join, matchesGlob, relative, resolve, sep } from "node:path";
 
 import { HOME, LIVE } from "./home.ts";
 import { qr } from "./qr.ts";
-import { answer, caller, handle, type Json } from "./rpc.ts";
+import { answer, caller, handle, type Json, readable } from "./rpc.ts";
 import { publish, seed } from "./topics.ts";
 import { windowGone } from "./ui.ts";
 
@@ -170,13 +171,53 @@ export function watchful(connection: Socket): Socket {
 	return connection.setKeepAlive(true, 20_000, 10_000, 4);
 }
 
+/** Keep a split frame in chunks until it is complete. A picture may span thousands
+ * of reads; copying its whole prefix on every read would be quadratic. */
+export class Frames {
+	private header = Buffer.alloc(4);
+	private used = 0;
+	private parts: Buffer[] = [];
+	private remaining = 0;
+
+	*read(chunk: Buffer): Generator<Buffer> {
+		while (chunk.length) {
+			if (this.used < 4) {
+				const n = chunk.copy(this.header, this.used);
+				this.used += n;
+				chunk = chunk.subarray(n);
+				if (this.used < 4) return;
+				this.remaining = this.header.readUInt32BE();
+				if (this.remaining < 16 || this.remaining > MAX_FRAME) throw Error("Invalid frame size");
+			}
+			const n = Math.min(this.remaining, chunk.length);
+			this.parts.push(chunk.subarray(0, n));
+			chunk = chunk.subarray(n);
+			this.remaining -= n;
+			if (this.remaining) return;
+			const body = this.parts.length === 1 ? this.parts[0] : Buffer.concat(this.parts);
+			this.parts = [];
+			this.used = 0;
+			yield body;
+		}
+	}
+}
+
+/** Don't fetch a second large reply while the first is still queued on this link. */
+const sockets = new WeakMap<AbortSignal, Socket>();
+export async function drained(closed: AbortSignal): Promise<void> {
+	const socket = sockets.get(closed);
+	if (socket?.writableNeedDrain) await once(socket, "drain", { signal: closed });
+}
+
 /** Serves one connection: the hello in the clear, then sealed frames each holding one request or answer. */
 function serveConnection(connection: Socket): void {
 	connection.on("error", () => connection.destroy());
 	connection.setNoDelay(true);
 	watchful(connection);
 	const closed = new AbortController();
+	sockets.set(closed.signal, connection);
 	connection.once("close", () => closed.abort());
+	const frames = new Frames();
 	let buffered = Buffer.alloc(0);
 	let keys: { up: Buffer; down: Buffer } | undefined;
 	let device: Device | undefined;
@@ -184,19 +225,20 @@ function serveConnection(connection: Socket): void {
 	let sent = 0n;
 	const send = (message: object) => {
 		if (keys === undefined || connection.destroyed || connection.writableEnded) return;
-		connection.write(seal(keys.down, sent++, Buffer.from(JSON.stringify(message))));
+		connection.write(seal(keys.down, sent++, Buffer.from(readable(JSON.stringify(message)))));
 	};
 	connection.on("data", (chunk: Buffer) => {
 		if (connection.writableEnded || connection.destroyed) return;
-		buffered = Buffer.concat([buffered, chunk]);
 		if (keys === undefined) {
+			buffered = Buffer.concat([buffered, chunk]);
 			const end = buffered.indexOf(0x0a);
 			if (end < 0) {
 				if (buffered.length > HELLO_LIMIT) connection.destroy();
 				return;
 			}
 			const hello = parseHello(buffered.subarray(0, end));
-			buffered = buffered.subarray(end + 1);
+			chunk = buffered.subarray(end + 1);
+			buffered = Buffer.alloc(0);
 			if (hello === undefined) {
 				connection.destroy();
 				return;
@@ -232,25 +274,15 @@ function serveConnection(connection: Socket): void {
 			// reads past it.
 			send({ hosts: hosts(), port: PORT });
 		}
-		while (buffered.length >= 4) {
-			const length = buffered.readUInt32BE(0);
-			if (length > MAX_FRAME) {
-				connection.destroy();
-				return;
+		try {
+			for (const body of frames.read(chunk)) {
+				const plain = open(keys.up, received++, body);
+				touched(device!.id);
+				void answer(plain.toString("utf8"), send, device!.id, closed.signal);
 			}
-			if (buffered.length < 4 + length) return;
-			const body = buffered.subarray(4, 4 + length);
-			buffered = buffered.subarray(4 + length);
-			let plain: Buffer;
-			try {
-				plain = open(keys.up, received++, body);
-			} catch {
-				// Not sealed with this device's key, or out of order: nothing more is read from it.
-				connection.destroy();
-				return;
-			}
-			touched(device!.id);
-			void answer(plain.toString("utf8"), send, device!.id, closed.signal);
+		} catch {
+			// Invalid length, wrong key or out of order: nothing more is read from it.
+			connection.destroy();
 		}
 	});
 }

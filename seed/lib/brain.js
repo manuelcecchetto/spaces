@@ -148,6 +148,14 @@ export const multiplayer = {
   configure: (key, options) => call("multiplayer.configure", { ...options, key }),
   read: (key) => call("multiplayer.read", { key }),
   id: () => randomUUID(),
+  // Use the device map from lib/players.js when names are available.
+  author({ by, via }, devices) {
+    const name = devices?.get(via ?? by)?.name ?? via ?? by;
+    if (by.startsWith("agent:")) return via ? `${name}’s agent` : "Agent";
+    if (by.includes(":visitor:")) return "Link visitor";
+    if (by.startsWith("addition:")) return `Addition: ${by.slice(9)}`;
+    return name;
+  },
   open(cx, key, receive) {
     const view = randomUUID();
     let stopped = false, snapshot = null, cursor = null;
@@ -190,6 +198,8 @@ export const multiplayer = {
       view,
       edit: (from, id, changes) => call("multiplayer.edit", { ...moves(from, id), changes }),
       undo: (from, id, undo) => call("multiplayer.edit", { ...moves(from, id), undo }),
+      agentGestures: (from) => call("multiplayer.agentGestures", session(from)),
+      undoAgent: (from, id, { by, id: target, rev }) => call("multiplayer.edit", { ...moves(from, id), undo: { by, id: target, rev } }),
       say: (from, id, text) => call("multiplayer.message", { ...session(from), base: from.seq, id, text }),
       ask: (from, id, text) => call("multiplayer.message", { ...session(from), base: from.seq, id, text, ask: true, model: from.model }),
       presence(from, state) {
@@ -206,6 +216,9 @@ export const multiplayer = {
     };
   },
 };
+
+// JSON leaves out a field that is undefined, and with it what was expected of it: that it is not set.
+const expected = (request) => ({ ...request, expect: JSON.parse(JSON.stringify(request.expect ?? [], (_, value) => (value === undefined ? null : value))) });
 
 /** The app's data: JSON values under keys such as `groceries/items`, kept in the brain's durable store. */
 export const data = {
@@ -232,6 +245,15 @@ export const data = {
    * @returns {Promise<number>} How many records changed.
    */
   edit: (key, edits) => call("data.edit", { key, edits }),
+  /**
+   * Several writes as one, made only if what you read is still so: all of them, or none. `expect` names a whole value
+   * (`{ key, value }`) or a record that must be there with these fields (`{ key, id, fields? }`; null means the field is
+   * not set). A write is `{ key }` with one of `set`, `add` (records), `edit` (as in `edit`) or `insert` (a record whose
+   * id must not be there). When something changed meanwhile nothing is written, and `conflicts` says what is there now.
+   * @param {{ expect?: ({ key: string, value: any } | { key: string, id: string, fields?: Record<string, any> })[], writes: { key: string, set?: any, add?: any[], edit?: any, insert?: { id: string } }[] }} request
+   * @returns {Promise<{ ok: true, changed: string[] } | { ok: false, conflicts: { key: string, id?: string, now: any }[] }>}
+   */
+  commit: (request) => call("data.commit", expected(request)),
   /**
    * Every key that holds a value, with the bytes of its value as JSON and who changed it last, sorted by key. It reads
    * every value it lists. @param {string} [prefix] only the keys that start with it, such as "analytics/"
@@ -348,7 +370,7 @@ let pageOpened = "";
 /** Where a phone's attachment can come from, each the system's own picker (`host.photos`): as (id, words, SF Symbol). */
 export const SOURCES = [
   { id: "library", title: "Photo library", symbol: "photo.on.rectangle" },
-  { id: "camera", title: "Take a photo", symbol: "camera" },
+  { id: "camera", title: "Camera", symbol: "camera" },
   { id: "files", title: "Files", symbol: "folder" },
 ];
 
@@ -372,6 +394,9 @@ async function phoneSource() {
     return "library";
   }
 }
+
+/** How much base64 goes in one message of a large file: whole groups of four. */
+const PIECE = 1024 * 1024;
 
 /** Files from the person. Never ask them to type a path: open the dialog, or take what they drop on the window. */
 export const files = {
@@ -404,14 +429,26 @@ export const files = {
     const upload = await files.photoUpload(source);
     return upload ? upload() : [];
   },
-  /** Pick once; the field can keep this upload until acknowledged, including camera bytes not saved in Photos.
-   * @param {"library" | "camera" | "files"} source @returns {Promise<null | (() => Promise<Upload[]>)>}
+  /** Pick once; the field can keep this upload until acknowledged, including camera bytes not saved in Photos. A large
+   * one goes in pieces, so what the person does meanwhile does not wait behind a video; once `wanted` says no, the
+   * rest stays here. Called again it goes on from what the computer has.
+   * @param {"library" | "camera" | "files"} source @returns {Promise<null | ((wanted?: () => boolean) => Promise<Upload[]>)>}
    */
   photoUpload: async (source) => {
     const sent = await photos(source);
     if (!sent.length) return null;
     const op = randomUUID();
-    return () => call("files.receive", { files: sent, op });
+    if (sent.reduce((sum, file) => sum + file.data.length, 0) <= PIECE) return () => call("files.receive", { files: sent, op });
+    return async (wanted = () => true) => {
+      for (const [file, { data }] of sent.entries()) {
+        let at = await call("files.piece", { op, file, at: 0, data: "" });
+        while (at < data.length) {
+          if (!wanted()) return [];
+          at = await call("files.piece", { op, file, at, data: data.slice(at, at + PIECE) });
+        }
+      }
+      return wanted() ? call("files.receive", { files: sent.map(({ name, data }) => ({ name, length: data.length })), op }) : [];
+    };
   },
   /** Opens a kept file (`uploads/<file>`) in its app on the device the person is at: a picture in Preview. @param {string} src */
   show: (src) => (away() ? openFile(src) : call("files.show", { src })),
@@ -443,6 +480,12 @@ function sentHere(sent) {
   });
 }
 
+export const drafts = {
+  read: () => call("drafts.read", {}),
+  save: change => call("drafts.save", change),
+  allow: (device, on) => call("drafts.allow", { device, on }),
+};
+
 /**
  * The conversations with the agent. Each is the topic `chat/<id>`: `{ busy, turns, context, question }`. A turn is
  * `{ id, text, files, at, endedAt, steps, answer, error, live, usage, model, stopReason }`, where `usage` is what its
@@ -459,12 +502,12 @@ export const chats = {
    * Sends a message to a conversation, or starts a new one when `chat` is undefined. While the agent is working the
    * message steers the work instead of waiting for it.
    * @param {number | undefined} chat @param {string} text
-   * @param {{ files?: Upload[], model?: string, thinkingLevel?: string, space?: string, shown?: string, returnTo?: string, whenBusy?: "steer" | "followUp" | "reject", whenIdle?: "reject", onAbort?: "keep" }} [more] Files to attach, from `files.pick` or a
+   * @param {{ files?: Upload[], model?: string, thinkingLevel?: string, space?: string, shown?: string, held?: boolean, op?: string, returnTo?: string, whenBusy?: "steer" | "followUp" | "reject", whenIdle?: "reject", onAbort?: "keep" }} [more] Files to attach, from `files.pick` or a
    * drop; for a new conversation, the model and level of thinking picked for it. `whenBusy` is how it meets work under
    * way: `steer` (the default) is read by that work, `followUp` waits for it to end and starts the next run as a turn of
    * its own, `reject` refuses it; `whenIdle: "reject"` refuses it while nothing works; `onAbort: "keep"` keeps it queued
    * when Stop is pressed.
-   * @returns {Promise<number> & { chat: number }} The confirmed id; `chat` is available immediately (local until confirmed).
+   * @returns {Promise<number> & { chat: number, op: string }} The confirmed id; `chat` is available immediately (local until confirmed).
    */
   send: (chat, text, more) => {
     const sent = actions.send(chat, text, more);
@@ -579,7 +622,10 @@ export const chats = {
   /** @param {number} chat @param {string} title */
   rename: (chat, title) => actions.ready(chat).then((id) => call("chat.rename", { chat: id, title })),
   /** Takes a conversation off the list. @param {number} chat */
-  remove: (chat) => actions.ready(chat).then((id) => call("chat.remove", { chat: id })),
+  remove: (chat) => actions.ready(chat).then(async (id) => {
+    await call("chat.remove", { chat: id });
+    emit("chat-removed", id);
+  }),
   /**
    * Answers the question a conversation is waiting on. The topic `questions` lists the ones waiting.
    * @param {number} chat @param {string} question The question's id. @param {string} text
@@ -752,6 +798,8 @@ export const app = {
   installSpace: (space, files) => call("space.install", { space, files }),
   /** Moves a space into another, or to the top with `null`: its SPACE.md's `within`, published. @param {string} space @param {string | null} within */
   moveSpace: (space, within) => call("space.move", { space, within }),
+  /** Also show what other paired computers share here. Host only. @param {string} device @param {boolean} on */
+  passOn: (device, on) => call("spaces.passOn", { device, on }),
   /** Suggest a parent on a paired desktop. @param {{device:string, space:string, within?:string|null, reset?:boolean}} placement */
   placeOn: (placement) => call("spaces.placeOn", placement),
   /**
@@ -883,9 +931,8 @@ export const agent = {
    */
   here: async (space, prompt, more) => {
     const here = windowHere;
-    if (more?.fresh) await call("chat.use", { space });
     const mode = Object.fromEntries(["whenBusy", "whenIdle", "onAbort"].flatMap((name) => (more?.[name] ? [[name, more[name]]] : [])));
-    return sentHere(actions.operation("chat.send", { text: prompt, space, here, files: srcs(more?.files), ...(more?.shown ? { shown: more.shown } : {}), ...mode }));
+    return sentHere(actions.operation("chat.send", { text: prompt, space, here, files: srcs(more?.files), ...(more?.shown ? { shown: more.shown } : {}), ...(more?.fresh ? { fresh: true } : {}), ...mode }));
   },
   /**
    * Says it in a new conversation of the sidebar instead. Follow it with `emit("select", id)` from `lib/bus.js`

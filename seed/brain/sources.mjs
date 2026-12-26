@@ -238,7 +238,7 @@ export default function (brain) {
     description:
       tool.description +
       " Includes live spaces, notes, shared documents and tools across brains. Copy the full @origin/key for a specific original.",
-    execute: async (args, call, base) => [await base(args), ...(await index(brain)).map(describe)].join("\n"),
+    execute: async (args, call, base) => args.computer !== undefined ? base(args) : [await base(args), ...(await index(brain)).map(describe)].join("\n"),
   }));
   brain.wrapTool("data_get", (tool) => ({
     description:
@@ -246,6 +246,11 @@ export default function (brain) {
       " For connected records use the full key from data_keys. Unqualified reads distinguish local and connected matches.",
     execute: async (args, call, base) => {
       const ref = split(args.key);
+      // A computer named is the one asked, and no other.
+      if (args.computer !== undefined) {
+        if (ref) throw Error("Name a computer or an @origin key, not both");
+        return base(args);
+      }
       if (ref) {
         for (const shared of [false, true]) {
           const o = (await directory(brain, shared)).find((o) => o.anchor === ref[1]);

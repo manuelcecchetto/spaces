@@ -141,6 +141,10 @@ export const Sidebar = (Base) =>
               .flex_none()
               .px(GUTTER)
               .pb(GUTTER)
+              // Settings › General says what is new and has the button: a restart stops the work under way.
+              .when(this.updateReady !== null, (el) =>
+                el.child(navRow({ id: "update-ready", glyph: "circle-arrow-up", label: `Update to ${this.updateReady || "the new version"}`, rail, trailing: this.waiting(cx), onClick: () => emit("settings", "app") }, cx)),
+              )
               .child(
                 navRow(
                   {

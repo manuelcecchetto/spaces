@@ -114,6 +114,10 @@ try {
 				set: (key: string, value: unknown) => brain("data.set", { key, value: value ?? null }),
 				add: (key: string, ...records: unknown[]) => brain("data.add", { key, records: records.map((record) => record ?? null) }),
 				edit: (key: string, edits: unknown) => brain("data.edit", { key, edits }),
+				insert: (key: string, record: unknown) => brain("data.insert", { key, record: record ?? null }),
+				// An undefined field is expected not to be set: the message to the brain would leave it out.
+				commit: (request: { expect?: unknown; writes: unknown }) =>
+					brain("data.commit", { ...request, expect: JSON.parse(JSON.stringify(request.expect ?? [], (_, value) => (value === undefined ? null : value))) }),
 			},
 			// A request that gets no answer fails after half a minute instead of holding the run.
 			fetch: (input: string | URL | Request, init?: RequestInit) =>

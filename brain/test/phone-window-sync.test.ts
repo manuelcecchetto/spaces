@@ -6,7 +6,7 @@ import { test } from "node:test";
 const seed = (file: string) => readFileSync(new URL(`../../seed/${file}.js`, import.meta.url), "utf8");
 const same = (v: any) => v;
 function view(file: string, imports: Record<string, unknown>, named?: string) {
-	const body = seed(file).replace(/^import .*;$/gm, "").replace("export default class", named ? "class" : "return class").replace(/^export const /gm, "const ");
+	const body = seed(file).replace(/^import .*;$/gm, "").replace("export default class", named ? "class" : "return class").replace(/^export const /gm, "const ").replace(/^export function /gm, "function ");
 	return Function(...Object.keys(imports), named ? `${body}\nreturn ${named};` : body)(...Object.values(imports));
 }
 function windowEvents(remote: boolean) {
@@ -73,21 +73,28 @@ test("the brain’s own window skips its starting snapshot and swaps without a m
 	assert.deepEqual(w.swaps, [[["two"], "b"]]);
 });
 
-test("Devices shows each computer’s connection, and never offers to switch the window to another computer", () => {
+test("Devices offers a phone one explicit choice, keeping the other computer disconnected", () => {
 	const current = { id: "a", kind: "there", paired: true, connected: false };
-	const other = { ...current, id: "b", connected: true };
+	const other = { ...current, id: "b" };
+	const chosen: string[] = [];
+	let choose: (() => void) | undefined;
 	const labels: string[] = [];
 	const row = { gap: () => row, child: () => row, when: (show: boolean, add: (r: unknown) => unknown) => show ? add(row) : row };
-	const Devices = view("settings/phone", { View: class {}, computers: () => ({ showing: "a", list: [current, other] }),
+	const Devices = view("settings/phone", { View: class {}, computers: () => ({ showing: "a", list: [current, other], show: (id: string) => chosen.push(id) }),
 		away: () => true, phone: () => ({}), host: {}, h_flex: () => row, space: {}, setting: same, settingsGroup: (_: string, rows: unknown[]) => rows,
-		button: ({ label }: { label: string }) => labels.push(label) });
+		button: ({ label, onClick }: { label: string; onClick: () => void }) => {
+			labels.push(label);
+			if (label === "Use this computer") choose = onClick;
+		} });
 	const rows = () => new Devices().computers({});
 	assert.equal(rows()[0].words, "Reconnecting…");
-	// A client stays a client: the window is never handed to another computer, whose shared spaces come in as rows.
-	assert.ok(!labels.includes("Show"));
-	assert.match(rows()[1].words, /shared spaces are in your sidebar/);
+	assert.deepEqual(chosen, []);
+	assert.equal(labels.filter(label => label === "Use this computer").length, 1);
+	choose!();
+	assert.deepEqual(chosen, ["b"]);
+	assert.equal(rows()[1].words, "Not in use");
 	current.connected = true;
-	assert.match(rows()[0].words, /This window's spaces/);
+	assert.equal(rows()[0].words, "In use on this phone");
 	current.paired = false;
 	assert.match(rows()[0].words, /Pair it again/);
 });
@@ -96,16 +103,20 @@ test("a personal desktop manages pairings without offering to replace the home",
 	for (const personal of [true, undefined]) {
 		const labels: string[] = [];
 		const row = { gap: () => row, child: () => row, when: (show: boolean, add: (r: unknown) => unknown) => show ? add(row) : row };
+		const paired = { id: "paired", kind: "there", paired: true, connected: false };
 		const computers = () => ({ personal, showing: "here", list: [
-			{ id: "here", kind: "here" }, { id: "paired", kind: "there", paired: true, connected: false },
+			{ id: "here", kind: "here" }, paired,
 		] });
 		const Devices = view("settings/phone", { View: class {}, computers, away: () => false, phone: () => null,
 			host: { spaces: computers }, h_flex: () => row, space: {}, setting: same, settingsGroup: (_: string, rows: unknown[]) => rows,
 			button: ({ label }: { label: string }) => labels.push(label) });
 		const rows = new Devices().computers({});
 		assert.equal(rows.length, personal ? 2 : 1, "old hosts must not offer to paste a link that replaces the desktop");
+		assert.match(rows[0].words, /Not reachable/);
+		paired.connected = true;
+		assert.match(new Devices().computers({})[0].words, /shared spaces are in your sidebar/);
 		assert.ok(labels.includes("Forget"));
-		assert.ok(!labels.includes("Show"));
+		assert.ok(!labels.includes("Show") && !labels.includes("Use this computer"));
 	}
 });
 
@@ -139,14 +150,29 @@ function phoneSheet(host = {}, shape = {}) {
 	} };
 }
 
-test("the mounted phone sheet stays in place and says Reconnecting only while its link is down", () => {
-	const { labels, draw } = phoneSheet();
+test("the mounted phone sheet stays in place and names its computer only while its link is down", () => {
+	const { labels, draw } = phoneSheet({ spaces: () => ({ showing: "desk", list: [{ id: "other", name: "Other" }, { id: "desk", name: "Studio" }] }) });
 	for (const connected of [true, false, true]) {
 		draw(connected);
-		// The bar of tabs adds its own labels; what matters is the sheet's title and Reconnecting only while down.
+		// The bar of tabs adds its own labels; what matters is the sheet's title and the chosen computer only while down.
 		assert.ok(labels.includes("conversation"));
-		assert.equal(labels.includes("Reconnecting…"), !connected);
+		assert.equal(labels.includes("Studio is asleep or out of reach."), !connected);
 	}
+});
+
+test("a phone keeps the words and attachments in either field when its computer is away", () => {
+	const errors: string[] = [];
+	const imports = { phone: () => ({}), linked: () => false, View: class {}, NOTCH: {}, LOCAL_MODEL: "local", photosComing: () => 0,
+		emit: (name: string) => errors.push(name) };
+	for (const file of ["composer", "notch"]) {
+		const Field = view(file, imports);
+		const field = new Field();
+		const input = { value: () => "still writing", set_value: () => assert.fail("draft was cleared") };
+		Object.assign(field, { draft: input, words: input, inForce: () => "provider", space: "note", coming: {}, files: ["note.txt"], linked: false });
+		field.send({});
+		assert.deepEqual(field.files, ["note.txt"]);
+	}
+	assert.deepEqual(errors, ["action-error", "action-error"]);
 });
 
 test("the native tabs leave the composer clear until the space chat closes", () => {
@@ -240,5 +266,21 @@ test("drawn navigation keeps a single New chat action outside the destinations",
 		assert.deepEqual(ids.filter(id => id.startsWith("dock-")), ["dock-chats", "dock-more", "dock-new-chat"]);
 		draw(true, 320);
 		assert.ok(!ids.includes("dock-new-chat"));
+	}
+});
+
+test("a passed page fills its phone sheet and keeps parking after a sharing update", () => {
+	const row = { side: "other", space: "map", name: "Map", fill: true };
+	const Window = view("main", { View: class {}, Phone: same, RowMenus: same, Sidebar: same, frame: {}, WINDOWS: false,
+		phone: () => ({}), shownList: () => [row], shownNames: () => ({}), shownId: () => "~other~map", ShownSpace: class {} });
+	const win = new Window();
+	win.spaces = [];
+	win.spaces = win.shownEntries();
+	assert.equal(win.spaces[0].fill, true);
+	win.trail = [{ space: win.spaces[0].id, fill: true }];
+	for (const fill of [false, true]) {
+		row.fill = fill;
+		win.shownEntries();
+		assert.equal(win.trail[0].fill, fill);
 	}
 });

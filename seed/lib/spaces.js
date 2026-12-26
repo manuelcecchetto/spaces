@@ -87,6 +87,9 @@
     }
   }
 
+  // JSON leaves out a field that is undefined, and with it what was expected of it: that it is not set.
+  const expected = (request) => ({ ...request, expect: JSON.parse(JSON.stringify(request.expect ?? [], (_, value) => (value === undefined ? null : value))) });
+
   const url = (src) => `${root}/${src}`;
   const kebab = (name) => name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
   const handlers = [];
@@ -202,6 +205,8 @@
       set: (key, value) => call("data.set", { key, value: value ?? null }, true),
       add,
       edit: (key, edits) => call("data.edit", { key, edits }, true),
+      insert: (key, record) => call("data.insert", { key, record }, true),
+      commit: (request) => call("data.commit", expected(request), true),
       about: (key) => call("data.about", { key }),
       follow: (key, onValue) => watch(`data/${key}`, onValue),
     },

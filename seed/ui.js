@@ -8,7 +8,7 @@ import { h_flex, v_flex, Button, Popover } from "gpui-base";
 import { ShimmerText, Spinner } from "gpui-component";
 import { arrived, enter, motion } from "./motion.js";
 import { depth, dim, frame, radius, sans, shade, shape, space, tone, type } from "./theme.js";
-import { back, emit } from "./lib/bus.js";
+import { back, emit, on } from "./lib/bus.js";
 import { SOURCES, agent, files, updates } from "./lib/brain.js";
 import { ago } from "./lib/format.js";
 import { phone } from "host";
@@ -387,52 +387,87 @@ export const menuItem = ({ id, glyph, label, chosen = false, danger = false, onC
 };
 
 /**
+ * What a field keeps of its phone attachments: a pick for each time the "+" was used and what it chose is not in yet.
+ * `count` is how many files it chose, 0 while they are only being chosen; `failed` waits for Retry with the same bytes.
+ * @typedef {{ count: number, failed?: boolean, upload?: (wanted: () => boolean) => Promise<import("./lib/brain.js").Upload[]> }} PhotoPick
+ * @typedef {{ open: boolean, picks: PhotoPick[] }} PhotoState
+ */
+
+/** The phone says how many were chosen before it has read them: a video in iCloud is fetched first. The last pick is the
+ * one whose picker was open. Call it from `init`. @param {Context} cx @param {PhotoState} state */
+export const followPhotos = (cx, state) => on(cx, "photos-chosen", (message) => {
+  const last = state.picks.at(-1);
+  if (last?.count === 0) last.count = message?.count ?? 1;
+});
+/** How many files are on their way. @param {PhotoState} state */
+export const photosComing = (state) => state.picks.reduce((sum, pick) => sum + (pick.failed ? 0 : pick.count), 0);
+/** Gives up the pick the tile at `index` belongs to. @param {PhotoState} state @param {number} index @param {Context} cx */
+export const stopPhotos = (state, index, cx) => {
+  const gone = state.picks.filter((pick) => !pick.failed).find((pick) => (index -= pick.count) < 0);
+  state.picks = state.picks.filter((pick) => pick !== gone);
+  cx.notify();
+};
+
+/**
  * What a field's "+" does on a phone: the system's own menu (as the "+" of the Claude and ChatGPT apps) of where an
  * attachment comes from, the photo library (several at once), the camera or Files, each the system's own picker,
  * which keeps the picked bytes in the field until upload succeeds or the person discards them. Where the phone has no such menu (before iOS 17.4, or an
  * older phone app) it is drawn here instead. `state` is the view's own `{ open: false }`; `button` is the "+" itself,
  * which needs no click of its own. On a Mac the "+" opens the Mac's dialog (`files.pick`) instead: use this only where
- * `phone()` is not null.
- * @param {string} id @param {{ open: boolean, busy?: boolean, upload?: () => Promise<import("./lib/brain.js").Upload[]> }} state @param {Element} button
+ * `phone()` is not null. The "+" never waits for a picker or an upload: iOS says nothing of a picker that was swiped
+ * away, so what is only being chosen shows nothing, and pressing "+" again starts over. What was chosen shows as tiles
+ * in the field (`photosComing`) until it is in, and can be stopped there (`stopPhotos`).
+ * @param {string} id @param {PhotoState} state @param {Element} button
  * @param {(files: import("./lib/brain.js").Upload[], cx: Context) => void} onPicked @param {Context} cx
  */
 export const photoMenu = (id, state, button, onPicked, cx) => {
-  /** No source on Retry: use the same bytes and receipt id, not a second camera session.
-   * @param {Context} cx @param {"library" | "camera" | "files"} [source] */
-  const pick = (cx, source) => {
-    if (state.busy) return;
+  const failed = state.picks.find((one) => one.failed);
+  /** @param {PhotoPick} mine @param {Context} cx @param {"library" | "camera" | "files"} [source] none on Retry: the same bytes and receipt id, not a second camera session */
+  const run = (mine, cx, source) => {
+    const wanted = () => state.picks.includes(mine);
     state.open = false;
-    state.busy = true;
     cx.notify();
     cx.spawn(async (cx) => {
       /** @type {import("./lib/brain.js").Upload[] | undefined} */
       let picked = undefined;
       try {
-        if (source) state.upload = (await files.photoUpload(source)) ?? undefined;
-        if (!state.upload) return; // the picker was cancelled
-        picked = await state.upload();
-        state.upload = undefined;
+        if (source) mine.upload = (await files.photoUpload(source)) ?? undefined;
+        if (!mine.upload || !wanted()) return; // the picker was closed, or this pick was given up
+        mine.count ||= 1;
+        cx.notify();
+        const kept = await mine.upload(wanted);
+        if (wanted()) picked = kept;
       } catch (error) {
-        if (state.upload) state.open = true; // show Retry beside this field; closing it keeps the selection
+        if (!wanted()) return;
+        if (mine.upload) mine.failed = state.open = true; // Retry beside this field; closing it keeps the selection
         else emit("action-error", { text: `Could not pick an attachment: ${error instanceof Error ? error.message : String(error)}. Tap + to try again.` });
       } finally {
-        state.busy = false;
+        if (!mine.failed) state.picks = state.picks.filter((one) => one !== mine);
         cx.notify();
       }
       if (picked?.length) onPicked(picked, cx);
       else if (picked) emit("action-error", { text: "No file was accepted. Tap + and choose a different file." });
     });
   };
-  if (state.busy) return div().size(36).flex().items_center().justify_center().child(Spinner.new().size("xsmall").color(tone(cx).muted));
-  if (state.upload) {
+  /** @param {Context} cx @param {"library" | "camera" | "files"} source */
+  const pick = (cx, source) => {
+    // One still choosing is over: a phone has one picker at a time, and an older one never says it was swiped away.
+    state.picks = [...state.picks.filter((one) => one.count > 0), { count: 0 }];
+    run(/** @type {PhotoPick} */ (state.picks.at(-1)), cx, source);
+  };
+  if (failed) {
     return Popover.new(`${id}-failed`).open(state.open).anchor("bottom_left")
       .on_open_change((open, cx) => { state.open = open; cx.notify(); })
       .trigger(div().size(36).flex().items_center().justify_center().text_color(tone(cx).warn).child(icon("circle-alert", 19)))
       .content(menu(cx).w(200)
         .child(menuLabel("Attachment not added", cx))
-        .child(menuItem({ id: `${id}-retry`, label: "Retry upload", onClick: (_e, cx) => pick(cx) }, cx))
+        .child(menuItem({ id: `${id}-retry`, label: "Retry upload", onClick: (_e, cx) => {
+          if (!failed.failed) return; // a second tap sends it once
+          failed.failed = false;
+          run(failed, cx);
+        } }, cx))
         .child(menuItem({ id: `${id}-discard`, label: "Discard selection", onClick: (_e, cx) => {
-          state.upload = undefined; state.open = false; cx.notify();
+          state.picks = state.picks.filter((one) => one !== failed); state.open = false; cx.notify();
         } }, cx)));
   }
   const take = (/** @type {"library" | "camera" | "files"} */ source) => (/** @type {unknown} */ _event, /** @type {Context} */ cx) => pick(cx, source);
@@ -466,7 +501,7 @@ export const photoMenu = (id, state, button, onPicked, cx) => {
       menu(cx, { id, open: state.open, above: true })
         .w(200)
         .child(menuItem({ id: `${id}-library`, glyph: "image", label: "Photo library", onClick: take("library") }, cx))
-        .child(menuItem({ id: `${id}-camera`, glyph: "camera", label: "Take a photo", onClick: take("camera") }, cx))
+        .child(menuItem({ id: `${id}-camera`, glyph: "camera", label: "Camera", onClick: take("camera") }, cx))
         .child(menuItem({ id: `${id}-files`, glyph: "folder", label: "Files", onClick: take("files") }, cx)),
     );
 };
@@ -892,9 +927,10 @@ const fileGlyph = (name) => {
  * and each tile lands as it is added.
  * @param {{ src: string, name: string, image: boolean, tile?: string }[]} files
  * @param {ReturnType<typeof tone>} colors
- * @param {{ size?: number, onRemove?: (index: number, cx: Context) => void, cx?: Context, waiting?: number }} [options]
+ * @param {{ size?: number, onRemove?: (index: number, cx: Context) => void, cx?: Context, waiting?: number, sending?: number, onStop?: (index: number, cx: Context) => void }} [options]
  * `size` is a tile's side, 56 as it comes; `waiting` is how many files are still being kept, each an empty tile with
- * a spinner after the others, so a paste or a drop shows at once. `row: true` keeps them on one row (the caller scrolls it).
+ * a spinner after the others, so a paste or a drop shows at once. `sending` is how many of a phone's own are on their
+ * way after those, each with a cross that gives them up (`onStop`): a long video may take minutes. `row: true` keeps them on one row (the caller scrolls it).
  */
 export const attachments = (files, colors, options) => {
   const side = options?.size ?? 56;
@@ -958,8 +994,9 @@ export const attachments = (files, colors, options) => {
       ),
     )
     .children(
-      Array.from({ length: options?.waiting ?? 0 }, () =>
+      Array.from({ length: (options?.waiting ?? 0) + (options?.sending ?? 0) }, (_, index) =>
         div()
+          .relative()
           .flex_none()
           .flex()
           .items_center()
@@ -969,7 +1006,16 @@ export const attachments = (files, colors, options) => {
           .border(1)
           .border_color(colors.line)
           .bg(colors.sunken)
-          .child(Spinner.new().size("xsmall").color(colors.muted)),
+          .child(Spinner.new().size("xsmall").color(colors.muted))
+          .when(index >= (options?.waiting ?? 0) && options?.onStop !== undefined, (el) =>
+            el.child(
+              Button.new(`stop-file-${index}`)
+                .absolute().top(0).right(0).size(28).flex().items_center().justify_center()
+                .text_color(colors.muted).cursor_pointer()
+                .on_click((_event, cx) => options?.onStop?.(index - (options?.waiting ?? 0), cx))
+                .child(icon("x", 12)),
+            ),
+          ),
       ),
     );
 };

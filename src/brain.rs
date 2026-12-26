@@ -70,7 +70,10 @@ struct Request {
 }
 
 impl Request {
-    fn watch(&self) -> bool { self.method == "watch" || self.method.ends_with(".watch") }
+    fn watch(&self) -> bool {
+        self.method == "watch" || self.method.ends_with(".watch")
+            || (self.method == "through.call" && self.params["method"] == "watch")
+    }
 
     fn place_or_active(&self) -> Option<usize> {
         match self.method.as_str() {
@@ -96,7 +99,10 @@ struct Queued { request: Request, reply: Waiter, deadline: Option<Instant> }
 #[derive(Default)]
 struct Outbox {
     generation: u64,
+    // Dropping this wakes the single follower waiting for a host upgrade.
+    through_wait: Option<async_channel::Sender<()>>,
     retired: bool,
+    paused: bool,
     socket: Option<Arc<std::net::TcpStream>>,
     writer: Option<Box<dyn Write + Send>>,
     queue: VecDeque<Queued>,
@@ -111,8 +117,12 @@ impl Outbox {
             let _ = reply.try_send(Err("the pairing was forgotten".into()));
             return;
         }
+        if request.method == "through.call" && self.socket.is_none() {
+            let _ = reply.try_send(Err(LOST.into()));
+            return;
+        }
         if let Some(slot) = request.place_or_active() { self.presence[slot] = Some(request.params.clone()); }
-        let deadline = (self.socket.is_none() && !request.watch()).then(|| now + OFFLINE_WAIT);
+        let deadline = (!self.paused && self.socket.is_none() && !request.watch()).then(|| now + OFFLINE_WAIT);
         self.queue.push_back(Queued { request, reply, deadline });
     }
 
@@ -150,11 +160,17 @@ impl Outbox {
 
     fn disconnect(&mut self) {
         self.generation += 1;
+        self.through_wait = None;
         self.socket = None;
         self.writer = None;
         self.replay.clear();
         for (_, reply) in self.attempted.drain() { let _ = reply.try_send(Err(LOST.into())); }
         let deadline = Instant::now() + OFFLINE_WAIT;
+        self.queue.retain(|q| {
+            if q.request.method != "through.call" { return true; }
+            let _ = q.reply.try_send(Err(LOST.into()));
+            false
+        });
         for q in &mut self.queue { if !q.request.watch() { q.deadline.get_or_insert(deadline); } }
     }
 
@@ -194,6 +210,10 @@ impl Paired {
         let mut s = self.state.lock().unwrap();
         loop {
             if s.retired { return; }
+            if s.paused {
+                s = self.wake.wait(s).unwrap();
+                continue;
+            }
             if s.writer.is_some() && let Some(request) = s.next() {
                 let generation = s.generation;
                 let mut writer = s.writer.take().unwrap();
@@ -236,6 +256,9 @@ pub struct Brain {
     /// The brain of another computer, reached over a pairing (`paired`), not this computer's own.
     away: bool,
     paired: Arc<Paired>,
+    // A passed-on space has no credential or socket here. Its route never follows a later selection.
+    through: Option<(Arc<Brain>, String)>,
+    online: std::sync::atomic::AtomicBool,
     /// Its pairing was forgotten (`close`): the connection ends and is not made again.
     closed: std::sync::atomic::AtomicBool,
     /// The port of this computer's server for that computer's pages, once one was asked for (`pages_proxy.rs`).
@@ -302,6 +325,8 @@ impl Brain {
             kept: Mutex::default(),
             away,
             paired: Arc::default(),
+            through: None,
+            online: false.into(),
             closed: false.into(),
             proxy: std::sync::OnceLock::new(),
             fetched: 0.into(),
@@ -471,17 +496,54 @@ impl Brain {
     }
 
     /// Reach the paired computer in the background. Only a verified session can take requests.
-    pub fn paired(pairing: PathBuf) -> Arc<Self> {
-        let brain = Arc::new(Self::new(Link::Down, None, true));
-        let link = brain.paired.clone();
+    pub fn paired() -> Arc<Self> {
+        Arc::new(Self::new(Link::Down, None, true))
+    }
+
+    pub fn through(owner: Arc<Brain>, computer: String) -> Arc<Self> {
+        let mut brain = Self::new(Link::Down, None, true);
+        brain.through = Some((owner, computer));
+        Arc::new(brain)
+    }
+
+    pub fn passed(&self) -> bool { self.through.is_some() }
+
+    pub fn set_online(&self, online: bool) {
+        if self.online.swap(online, Ordering::Relaxed) != online { self.paired.notify(online); }
+    }
+
+    /// Only the selected phone pairing dials. Keep the others' buses, storage and unsent work intact.
+    pub fn pause(&self) {
+        let mut state = self.paired.state.lock().unwrap();
+        state.paused = true;
+        let socket = state.socket.take();
+        state.disconnect();
+        for q in &mut state.queue { q.deadline = None; }
+        drop(state);
+        if let Some(socket) = socket { crate::remote::hang_up(&socket); }
+    }
+
+    /// Returns true once, when the kernel should start this pairing's followers.
+    pub fn connect(self: &Arc<Self>, pairing: PathBuf) -> bool {
+        let link = self.paired.clone();
+        if self.awake.swap(true, Ordering::Relaxed) {
+            let mut state = link.state.lock().unwrap();
+            state.paused = false;
+            for q in &mut state.queue {
+                if !q.request.watch() { q.deadline = Some(Instant::now() + OFFLINE_WAIT); }
+            }
+            link.wake.notify_all();
+            return false;
+        }
         let writer = link.clone();
         std::thread::spawn(move || writer.write_loop());
-        let weak = Arc::downgrade(&brain);
+        let weak = Arc::downgrade(self);
         std::thread::spawn(move || {
             let mut failures = 0u32;
             loop {
                 let generation = {
-                    let state = link.state.lock().unwrap();
+                    let mut state = link.state.lock().unwrap();
+                    while state.paused && !state.retired { state = link.wake.wait(state).unwrap(); }
                     if state.retired { return; }
                     state.generation
                 };
@@ -489,12 +551,16 @@ impl Brain {
                     std::thread::sleep(std::time::Duration::from_millis(500));
                     continue;
                 };
-                match crate::remote::connect(&paired) {
+                let dial = link.clone();
+                match crate::remote::connect(&paired, move || {
+                    let state = dial.state.lock().unwrap();
+                    !state.paused && !state.retired && state.generation == generation
+                }) {
                     Ok((sealed, opened, socket)) => {
                         let socket = Arc::new(socket);
                         {
                             let mut state = link.state.lock().unwrap();
-                            if state.generation != generation { continue; }
+                            if state.paused || state.generation != generation { continue; }
                             state.attach(socket.clone(), Box::new(sealed));
                             link.wake.notify_one();
                         }
@@ -530,7 +596,7 @@ impl Brain {
                 std::thread::sleep(std::time::Duration::from_secs(failures.clamp(1, 2) as u64));
             }
         });
-        brain
+        true
     }
 
     /// No brain will answer again (`Link::Down`): the window says so instead of waiting.
@@ -564,6 +630,9 @@ impl Brain {
 
     /// Whether requests reach a brain now: a paired computer's that is connected, or this computer's while it runs.
     pub fn connected(&self) -> bool {
+        if let Some((owner, _)) = &self.through {
+            return !self.closed() && self.online.load(Ordering::Relaxed) && owner.connected();
+        }
         if self.away { self.paired.state.lock().unwrap().socket.is_some() } else { matches!(*self.stdin.lock().unwrap(), Link::Up(_)) }
     }
 
@@ -575,6 +644,44 @@ impl Brain {
             drop(state);
             crate::remote::hang_up(&socket);
         } else { state.generation += 1; } // do not install an in-progress dial for an old pairing
+    }
+
+    /// Older hosts answer an unknown topic with null. Do not poll them, or retire the follower:
+    /// the next connection (including a fast restart) may have the new topic.
+    pub async fn through_snapshot(&self, topic: &str, rev: u64) -> Reply {
+        loop {
+            let generation = self.paired.state.lock().unwrap().generation;
+            let next = self.call("watch", json!({"topic": topic, "rev": rev})).await?;
+            if !next["value"].is_null() { return Ok(next); }
+            if rev != 0 { return Ok(json!({"value":[], "rev":0})); }
+            let (wake, disconnected) = async_channel::bounded(1);
+            {
+                let mut state = self.paired.state.lock().unwrap();
+                if state.generation != generation || state.retired { continue; }
+                state.through_wait = Some(wake);
+            }
+            let _ = disconnected.recv().await;
+        }
+    }
+
+    /// The disk outbox owns retries. A timed-out call must not also survive in the link queue.
+    pub fn delivery(&self, method: &str, params: Value, limit: std::time::Duration) -> Reply {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (reply, answer) = async_channel::bounded(1);
+        let mut state = self.paired.state.lock().unwrap();
+        if state.paused || state.socket.is_none() { return Err(LOST.into()); }
+        state.enqueue(Request { id, method: method.into(), params }, reply, Instant::now());
+        drop(state);
+        self.paired.wake.notify_one();
+        pollster::block_on(futures_lite::future::or(async {
+            answer.recv().await.unwrap_or_else(|_| Err(LOST.into()))
+        }, async {
+            async_io::Timer::after(limit).await;
+            let mut state = self.paired.state.lock().unwrap();
+            state.queue.retain(|q| q.request.id != id);
+            state.attempted.remove(&id);
+            Err("the computer did not answer in time".into())
+        }))
     }
 
     pub fn on_link(&self, callback: Box<LinkNotice>) {
@@ -593,10 +700,9 @@ impl Brain {
         self.pending.lock().unwrap().clear();
     }
 
-    /// Whether a brain is there to ask: this computer's own once it was started (`wake`), a paired one always (what
-    /// is asked while it is out of reach waits for it).
+    /// A started brain or a pairing currently in use, including a temporary loss of the link.
     pub fn awake(&self) -> bool {
-        self.home.is_none() || self.awake.load(Ordering::Relaxed)
+        self.awake.load(Ordering::Relaxed) && !self.paired.state.lock().unwrap().paused
     }
 
     pub fn closed(&self) -> bool {
@@ -610,9 +716,27 @@ impl Brain {
 
     /// Sends one request. The future resolves with the brain's answer, on any thread.
     pub fn call(&self, method: &str, params: Value) -> impl Future<Output = Reply> + Send + 'static + use<> {
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (reply, answer) = async_channel::bounded(1);
-        let sent = if self.away {
+        let sent = if let Some((owner, computer)) = &self.through {
+            // Never spool an embedded view's requests across withdrawal or a change of computer.
+            if self.closed() || !self.online.load(Ordering::Relaxed) {
+                let _ = reply.try_send(Err("The shared computer is unavailable.".into()));
+                Ok(())
+            } else {
+                owner.send("through.call", json!({"computer": computer, "method": method, "params": params}), reply)
+            }
+        } else {
+            self.send(method, params, reply)
+        };
+        async move {
+            sent.map_err(|error| format!("the brain is not running: {error}"))?;
+            answer.recv().await.unwrap_or_else(|_| Err("the brain stopped".into()))
+        }
+    }
+
+    fn send(&self, method: &str, params: Value, reply: Waiter) -> std::io::Result<()> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        if self.away {
             let request = Request { id, method: method.into(), params };
             self.paired.state.lock().unwrap().enqueue(request, reply, Instant::now());
             self.paired.wake.notify_one();
@@ -627,10 +751,6 @@ impl Brain {
             let result = writeln!(stdin, "{line}").and_then(|()| stdin.flush());
             if result.is_err() { self.pending.lock().unwrap().remove(&id); }
             result
-        };
-        async move {
-            sent.map_err(|error| format!("the brain is not running: {error}"))?;
-            answer.recv().await.unwrap_or_else(|_| Err("the brain stopped".into()))
         }
     }
 }
@@ -787,6 +907,134 @@ mod paired_tests {
     fn socket() -> Arc<TcpStream> {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         Arc::new(TcpStream::connect(listener.local_addr().unwrap()).unwrap())
+    }
+
+    #[test]
+    fn phone_delivery_deadline_does_not_leave_a_late_write() {
+        let brain = Brain::paired();
+        brain.paired.state.lock().unwrap().attach(socket(), Box::new(std::io::sink()));
+        let result = brain.delivery("data.add", json!({}), Duration::from_millis(10));
+        assert!(result.unwrap_err().contains("in time"));
+        assert!(brain.paired.state.lock().unwrap().next().is_none());
+    }
+
+    #[test]
+    fn phone_through_resumes_after_an_old_session() {
+        let brain = Brain::paired();
+        brain.paired.state.lock().unwrap().attach(socket(), Box::new(std::io::sink()));
+        let mut watch = std::pin::pin!(brain.through_snapshot("through/phone", 0));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(watch.as_mut().poll(&mut cx).is_pending());
+        let answer = |rows| {
+            let mut state = brain.paired.state.lock().unwrap();
+            let request = state.next().unwrap();
+            assert_eq!(request.params["rev"], 0);
+            deliver(state.attempted.remove(&request.id).unwrap(), &json!({"result":{"rev":0,"value":rows}}));
+        };
+        answer(Value::Null);
+        assert!(watch.as_mut().poll(&mut cx).is_pending());
+        {
+            let mut state = brain.paired.state.lock().unwrap();
+            assert!(state.next().is_none());
+            state.disconnect();
+            state.attach(socket(), Box::new(std::io::sink()));
+        }
+        assert!(watch.as_mut().poll(&mut cx).is_pending());
+        answer(json!([]));
+        assert_eq!(pollster::block_on(watch).unwrap()["value"], json!([]));
+    }
+
+    #[test]
+    fn a_paused_pairing_keeps_unsent_requests_on_its_own_queue() {
+        let first = Brain::paired();
+        let other = Brain::paired();
+        first.paired.state.lock().unwrap().attach(socket(), Box::new(std::io::sink()));
+        let queued = first.call("data.add", json!({"key":"desk/list"}));
+        first.pause();
+        assert!(!first.connected());
+        let mut s = first.paired.state.lock().unwrap();
+        s.expire(Instant::now() + OFFLINE_WAIT);
+        let paused = s.paused;
+        let remaining = s.queue.len();
+        s.paused = false;
+        s.attach(socket(), Box::new(std::io::sink()));
+        let request = s.next();
+        if let Some(request) = &request {
+            deliver(s.attempted.remove(&request.id).unwrap(), &json!({"result":true}));
+        }
+        drop(s);
+        assert!(paused && remaining == 1);
+        assert!(other.paired.state.lock().unwrap().queue.is_empty());
+        assert_eq!(request.unwrap().params["key"], "desk/list");
+        assert_eq!(pollster::block_on(queued), Ok(json!(true)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_passed_space_uses_only_its_route_for_the_mirror_and_data_until_withdrawn() {
+        use base64::Engine;
+        use crate::sides::{Side, pass_on};
+        let root = std::env::temp_dir().join(format!("spaces-passed-{}", std::process::id()));
+        let (client, mut server) = std::os::unix::net::UnixStream::pair().unwrap();
+        let owner = Side::test_owner(&root);
+        owner.brain.attach(Box::new(client.try_clone().unwrap()));
+        owner.brain.over(Box::new(client)).unwrap();
+        let stand_in = std::thread::spawn(move || {
+            server.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let files = [("main.js", "window"), ("spaces/list/main.js", "list")];
+            let list: Vec<_> = files.iter().map(|(name, body)| {
+                let hash = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, body.as_bytes());
+                let stamp = hash.as_ref()[..6].iter().fold(0u64, |v, b| (v << 8) | u64::from(*b));
+                json!([name, body.len(), stamp])
+            }).collect();
+            for line in BufReader::new(server.try_clone().unwrap()).lines() {
+                let call: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                let mut reply = json!({"id":call["id"]});
+                if call["method"] == "watch" && call["params"]["topic"] == "through/phone" {
+                    reply["result"] = json!({"rev":1,"value":[{"computer":"a/b","name":"Desk","online":true,"spaces":[{"space":"list"}]}]});
+                } else {
+                    assert_eq!(call["method"], "through.call");
+                    let route = &call["params"];
+                    assert_eq!(route["computer"], "a/b");
+                    let args = &route["params"];
+                    match route["method"].as_str().unwrap() {
+                        "watch" if args["topic"] == "app" => reply["result"] = json!({"rev":1,"value":{"commit":"first"}}),
+                        "remote.files" if args["root"] == "live" => reply["result"] = json!({"files":list}),
+                        "remote.file" => {
+                            let (_, body) = files.iter().find(|(name, _)| args["path"] == *name).unwrap();
+                            reply["result"] = json!(base64::engine::general_purpose::STANDARD.encode(body));
+                        }
+                        "data.get" if args["key"] == "list/items" => reply["result"] = json!([42]),
+                        "data.commit" => reply["error"] = json!("stale revision"),
+                        method => panic!("unexpected method {method}"),
+                    }
+                }
+                writeln!(server, "{reply}").unwrap();
+                if reply["error"].is_string() { break; }
+            }
+        });
+        pollster::block_on(async {
+            let snapshot = owner.brain.call("watch", json!({"topic":"through/phone","rev":0})).await.unwrap();
+            let side = pass_on(&owner, &snapshot["value"]).pop().unwrap();
+            assert!(side.home.starts_with(owner.data.join("through")) && !side.id.contains('/'));
+            assert_eq!(side.name(), "Desk");
+            let brain = &side.brain;
+            let app = brain.call("watch", json!({"topic":"app","rev":0})).await.unwrap();
+            assert!(crate::mirror::app(brain.clone(), side.home.clone(), app).await.unwrap());
+            assert_eq!(std::fs::read_to_string(side.live().unwrap().join("spaces/list/main.js")).unwrap(), "list");
+            assert_eq!(brain.call("data.get", json!({"key":"list/items"})).await, Ok(json!([42])));
+            let mut rows = snapshot["value"].clone();
+            rows[0]["online"] = json!(false);
+            assert!(pass_on(&owner, &rows).is_empty());
+            assert!(brain.call("data.get", Value::Null).await.is_err());
+            assert!(pass_on(&owner, &snapshot["value"]).is_empty());
+            assert_eq!(brain.call("data.commit", json!({})).await.unwrap_err(), "stale revision");
+            pass_on(&owner, &json!([]));
+            assert!(brain.closed());
+            assert!(brain.call("data.get", Value::Null).await.is_err());
+        });
+        stand_in.join().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -58,17 +58,23 @@ final class NotificationService: UNNotificationServiceExtension {
       return handler(request.content)
     }
     if let s = request.content.userInfo["s"] as? String, let words = opened(s) {
-      let text = { (name: String) -> String in words[name] as? String ?? "" }
-      content.title = text("title").isEmpty ? "Spaces" : text("title")
-      content.subtitle = text("subtitle")
-      content.body = text("body")
-      if !text("thread").isEmpty { content.threadIdentifier = text("thread") }
-      // What a press opens, as the app's own notifications carry it (src/notify.rs).
-      let chat = (words["chat"] as? NSNumber)?.stringValue ?? ""
-      content.userInfo = ["space": text("space"), "chat": chat, "tag": "", "side": "push/" + text("device")]
+      let selected = sealingKey("selected-device").flatMap { String(data: $0, encoding: .utf8) }
+      apply(words, selected: selected, to: content)
     }
     handler(content)
   }
 
   override func serviceExtensionTimeWillExpire() {}
+}
+
+// A tap needs the destination even when the words must stay hidden.
+func apply(_ words: [String: Any], selected: String?, to content: UNMutableNotificationContent) {
+  let text = { (name: String) -> String in words[name] as? String ?? "" }
+  let chat = (words["chat"] as? NSNumber)?.stringValue ?? ""
+  content.userInfo = ["space": text("space"), "chat": chat, "tag": "", "side": "push/" + text("device")]
+  guard selected == text("device") else { return }
+  content.title = text("title").isEmpty ? "Spaces" : text("title")
+  content.subtitle = text("subtitle")
+  content.body = text("body")
+  if !text("thread").isEmpty { content.threadIdentifier = text("thread") }
 }

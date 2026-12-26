@@ -2,8 +2,8 @@
 //
 // The watch never reaches the Mac itself: a watch app may not keep a raw socket, and on its own LTE it has no
 // Tailscale. It sends each request to the iPhone over WatchConnectivity, and the iPhone app passes it on over the
-// connection it keeps with the Mac. A request is a dictionary with one string, `json`: `{ method, params }`, answered
-// with `{ result }` or `{ error }`. What the watch records while the phone is not in reach is queued with
+// connection it keeps with the Mac. A request is a dictionary with one string, `json`: `{ method, params, computer? }`, answered
+// with `{ result, computer }` or `{ error }`. What the watch records while the phone is not in reach is queued with
 // `transferUserInfo`, which the system delivers once they meet again, even with the iPhone app closed.
 import Foundation
 import WatchConnectivity
@@ -47,12 +47,21 @@ final class Brain: NSObject, WCSessionDelegate {
 
     static let reachable = Notification.Name("SpacesPhoneReachable")
 
-    func call(_ method: String, _ params: [String: Any] = [:]) async throws -> Any? {
+    func home() async throws -> Home? {
+        let answer = try await request("watch.home", [:], nil)
+        return Home.decode(answer["result"], from: answer["computer"] as? String)
+    }
+
+    func call(_ method: String, _ params: [String: Any], from origin: String?) async throws -> Any? {
+        try await request(method, params, origin)["result"]
+    }
+
+    private func request(_ method: String, _ params: [String: Any], _ origin: String?) async throws -> [String: Any] {
         let session = await session()
         // Just activated, the link to the phone takes a moment to come up: wait for it a little before giving up.
         for _ in 0..<20 where !session.isReachable { try? await Task.sleep(for: .milliseconds(250)) }
         guard session.isReachable else { throw BrainError.noPhone }
-        let text = String(decoding: try JSONSerialization.data(withJSONObject: ["method": method, "params": params]), as: UTF8.self)
+        let text = try watchMessage(method, params, from: origin)
         // A message sent while the phone app is still coming up can go unanswered: give up after a while and try once
         // more, so the watch never waits on it for good.
         var reply: [String: Any] = [:]
@@ -60,13 +69,14 @@ final class Brain: NSObject, WCSessionDelegate {
             do {
                 reply = try await send(session, text, seconds: attempt == 0 ? 20 : 40)
                 break
-            } catch BrainError.timedOut where attempt == 0 {
+            } catch BrainError.timedOut where attempt == 0 && ["watch.home", "watch.spaces", "data.get"].contains(method) {
                 continue
             }
         }
         let answer = (reply["json"] as? String).flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) } as? [String: Any] ?? [:]
         if let error = answer["error"] as? String { throw BrainError.failed(error) }
-        return answer["result"]
+        if answer["queued"] as? Bool == true { throw BrainError.failed("Kept on your iPhone until its computer is connected.") }
+        return answer
     }
 
     /// One message to the phone and its answer, or `timedOut` when none came in time.
@@ -81,11 +91,12 @@ final class Brain: NSObject, WCSessionDelegate {
 
     /// Adds records to a key of the space's data: at once when the phone answers, else queued by the system and sent
     /// when the watch and the phone meet again (the record is then on its way, not lost).
-    func add(_ key: String, _ records: [[String: Any]]) async throws {
+    func add(_ key: String, _ records: [[String: Any]], from origin: String?) async throws {
+        let params: [String: Any] = ["key": key, "records": records]
         do {
-            _ = try await call("data.add", ["key": key, "records": records])
+            _ = try await call("data.add", params, from: origin)
         } catch BrainError.noPhone {
-            let text = String(decoding: try JSONSerialization.data(withJSONObject: ["method": "data.add", "params": ["key": key, "records": records]]), as: UTF8.self)
+            let text = try watchMessage("data.add", params, from: origin)
             await session().transferUserInfo(["json": text])
             throw BrainError.noPhone
         }

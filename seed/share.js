@@ -1,6 +1,6 @@
 // Share…: a space as a link anyone can open, from its row's menu (`row-menus.js`). The dialog says what the link
 // will carry before it exists (`shares.preview`: the data, what visitors may do with it, what looks private), lets the
-// person pick how people use it, makes it (`shares.create`), and copies it. The links of this space are listed under
+// person pick how people use it, makes it (`shares.create`), and copies it on a press. The links of this space are listed under
 // it, each with who came, and can be paused or taken back. Links go through share.usespaces.app unless Settings names another relay.
 //
 // A dialog is a function over the state it closes over (a view made for it is released before it draws), so this is
@@ -65,10 +65,7 @@ export function openShare(entry, look) {
     state.error = null;
     redraw();
     call("shares.create", { space: entry.space, mode: state.mode })
-      .then((made) => {
-        state.copied = made.id;
-        return links();
-      })
+      .then(links)
       .catch(fail)
       .finally(() => ((state.making = false), redraw()));
   };

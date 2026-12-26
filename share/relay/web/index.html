@@ -91,11 +91,16 @@
   .said span { color: var(--muted); margin-left: auto; }
   .words { margin: 0; white-space: pre-wrap; }
   #toast { position: fixed; left: 50%; top: 16px; transform: translate(-50%, -80px); transition: transform .25s; display: flex; gap: 10px; align-items: center; padding: 8px 8px 8px 14px; border-radius: 999px; background: var(--panel); border: 1px solid var(--edge); box-shadow: 0 6px 24px rgba(0, 0, 0, .25); max-width: calc(100vw - 32px); }
+  #drafts, #waiting { position: fixed; top: 12px; left: 12px; max-width: calc(100vw - 24px); }
+  #waiting { top: auto; bottom: calc(58px + env(safe-area-inset-bottom)); }
+  #drafts { max-height: 36vh; overflow-y: auto; }
+  #drafts > div, #waiting:not(:empty) { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; background: var(--panel); border: 1px solid var(--edge); border-radius: 12px; padding: 8px 8px 8px 12px; }
+  #drafts textarea { min-width: 0; }
   #toast.on { transform: translate(-50%, 0); }
   .gone { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--muted); }
   .gone img { width: 96px; height: 96px; border-radius: 24px; }
 </style>
-<div id="ui"><div id="pins"></div><div id="cursors"></div><div id="bar"></div></div>
+<div id="ui"><div id="pins"></div><div id="cursors"></div><div id="bar"></div><div id="waiting" role="status"></div><div id="drafts" aria-live="polite"></div></div>
 <!--room-->
 <script>
   (() => {

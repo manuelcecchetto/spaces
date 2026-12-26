@@ -270,3 +270,27 @@ The recall index already uses only the model text of a compaction. Test: brain/t
 2026-12-23 · A reply that loses the network waits for it (`brain/src/connection-loss.ts`, `retry.wait` in our pi-durable patch). Three tries in 14 seconds ended every reply on a train. ENOTFOUND, EAI_AGAIN, ENETUNREACH, ENETDOWN and EHOSTUNREACH wait without limit, every 10 seconds, use up no attempt and append no failed entry; a dropped connection (EPIPE, ECONNRESET, ETIMEDOUT, socket hang up) gets seven tries over about two minutes, since a request the provider will never take ends the same way; ECONNREFUSED is a local model that is not running and keeps the ordinary limit. A mistyped provider address waits too, which is why the words name the address. Finished tools are earlier entries and never rerun. `turn.waiting` carries the words, `turn.error` stays for errors. Proven in `connection-loss.test.ts` and seen in a scratch window with `synthetic fail fetch failed: getaddrinfo ENOTFOUND chatgpt.com`; the network itself was not cut.
 
 2026-12-23 · `ask_question` is `executionMode: "parallel"`: in a sequential round it starts at once, beside a command under way, and what follows it in the reply still waits for its answer (`startToolRound`, `beforeNext`). Queued behind a half-hour wait, a question was never seen.
+
+2026-12-25 · A silent Claude. "Claude Code stream timed out" (180 s without a word) names no network failure, so it kept
+the ordinary three tries and the reply ended. `waitOrProbe` (`connection-loss.ts`) now tries api.anthropic.com: not
+reached, it waits as for being offline; reached (a refusal or a reset counts), the ordinary tries go on and the end says
+the request was not finished. Only for Claude, whose relay goes straight to that address; a dropped connection of Claude's
+is checked the same way. `retry.wait` of our pi-durable patch may answer later and give the words to show. The relay had
+no limit for opening a connection, so a network that drops packets took the 180 s each time: `failSlowConnect` (our
+pi-claude-code patch) ends it after 20 s, counted to the end of the TLS handshake. Tested with made-up failures and
+addresses that do not answer (`connection-loss.test.ts`, `claude-connect.test.ts`); no real network was cut.
+
+2026-12-25 · `chat.send` takes `fresh: true`, a new conversation of the space chosen inside the send. Its three callers cleared the space's conversation in a call of its own first, so two at once landed in one. Titles are cut with `cut()`, and `line()` in `rpc.ts` replaces half of a split emoji wherever it comes from: the kernel dropped the whole answer, and whoever waited for it waited for good.
+
+2026-12-25 · The tall notch keeps a draft per conversation (`notch-chat:<id>`), as the full chat does. A message is not sent while its files are still being kept. A starter prompt goes after what is already written, not in its place.
+
+2026-12-26 · `app.said` and the run record keep `via` beside `by`: null for this computer, absent on old records. Use the last placed input of `LiveDoc.run`, not a queued steer or a parent’s later sender. Child runs take their own copy. A continuation without a message looks back once per submission, past page boundaries. An unstamped addition or child cannot prove its device. `parked-calls.test.ts` reopens SQLite mid-turn; `multiplayer.test.ts` checks old records and revoked access.
+
+2026-12-26 · Use `home`, `space:<id>` before a space chat exists, and `chat:<id>` for all three conversation fields. `seed/lib/drafts.js` keeps the local outbox and old inputs through upgrade. Do not send a negative id to the brain: move follow-ups to the confirmed conversation, or recover them at their origin. Flush after a 350 ms pause, on blur, navigation or background. An alternative is a separate copy, never text spliced into a new edit. The explicit side-answer action still appends. See `seed-drafts.test.ts` for delayed acknowledgements, returns, focus and migration.
+
+2026-12-26 · A local bubble is not acceptance. `DraftBook.hold` keeps the exact version, words, destination and files until `chat.send` resolves. On refusal or restart restore the draft, never the request. A lost answer may mean the message already arrived. An accepted send consumes only its own chain: a choice follows `take`, not the displaced `base`. Never deduplicate independent ids by text. `ChatStore.remove` forgets the draft after saving the deletion. Check membership including archives on startup and late saves (`null` for a removed chat); a sidebar omission alone is not deletion. Tested with a real scratch chat store and controlled window receipts.
+
+2026-12-26 · A send while disconnected leaves the text and files in the field. The separate one-drafts
+change keeps drafts and interrupted sends; do not mirror the fields into a second phone-only store.
+
+2026-12-26 · After a phone switch, the old transport can still deliver a Send. Keep its operation with the held draft and reuse it only for an unchanged explicit Send, never by matching text across versions. `ChatOperations` already shares in-flight and recent results per caller and chat, not across brain restarts. `seed-drafts.test.ts` exercises the notch, changed words and changed files against that cache.

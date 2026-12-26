@@ -3,9 +3,12 @@
 // " (fork)". With no title the brain calls it "New chat". Change the rule here (rename later from `brain.afterRun`
 // with `chat.rename`, such as by what the run did), or delete the file and every new conversation is "New chat".
 
+/** At most 80, and never half of an emoji. */
+const cut = (text) => text.slice(0, 80).replace(/[\uD800-\uDBFF]$/, "");
+
 export function title({ text, files, fork }) {
-  if (fork !== null) return (fork.asked ?? "").trim().slice(0, 80) || `${fork.title} (fork)`;
-  return text.trim().split("\n")[0].slice(0, 80) || (files[0] ?? "");
+  if (fork !== null) return cut((fork.asked ?? "").trim()) || `${fork.title} (fork)`;
+  return cut(text.trim().split("\n")[0]) || (files[0] ?? "");
 }
 
 // On this Mac: the first line is usable straight away, even if the answer or the short naming run fails.

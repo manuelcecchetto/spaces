@@ -341,6 +341,8 @@ pub(crate) const METHODS: &[(&str, &str, bool)] = &[
     ("selected_range", "(): InputSelection", true),
     ("set_styles", "(styles: TextStyleRange[]): void", false),
     ("styles", "(): TextStyleRange[]", true),
+    ("submit", "(): void", false),
+    ("focus", "(): void", false),
 ];
 
 macro_rules! state_binding {
@@ -364,6 +366,17 @@ macro_rules! state_binding {
                         value => decode_content(value)?,
                     };
                     entity.update(cx, |state, cx| state.set_value(content, window, cx));
+                    Ok(Data::Null)
+                }
+                // As Enter does, so a button beside the field and the key run the same handler.
+                ("submit", []) => {
+                    entity.update(cx, |_, cx| {
+                        cx.emit(gpui_base::input::InputEvent::PressEnter { secondary: false, shift: false })
+                    });
+                    Ok(Data::Null)
+                }
+                ("focus", []) => {
+                    entity.update(cx, |state, cx| state.focus(window, cx));
                     Ok(Data::Null)
                 }
                 ("replace_with_token", [value]) => {

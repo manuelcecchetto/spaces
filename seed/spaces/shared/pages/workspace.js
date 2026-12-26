@@ -239,7 +239,7 @@ export default class WorkspacePage extends View {
     const member = (id) =>
       r.members.find((m) => m.id === id)?.name ?? r.feeds?.find((f) => f.id === id)?.title ?? "Former member";
     const row = (title, words, control, below) => setting({ title, words, control, below }, cx);
-    const field = (k) => addRow(this.fields[k], cx, { glyph: "pencil" }),
+    const field = (k) => addRow(this.fields[k], cx, { glyph: "pencil", plain: true }),
       value = (k) => this.fields[k].value();
     const act = (id, label, fn, kind = "quiet") =>
       button({ id: `ps-${id}`, label, kind, disabled: this.busy, onClick: (_, cx) => fn(cx) }, cx);

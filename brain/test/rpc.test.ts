@@ -132,3 +132,10 @@ test("bounded lines reject an oversized frame including any valid-looking tail, 
 	await new Promise(resolve => setImmediate(resolve));
 	assert.deepEqual(lines, ["", "[]", "", "true"]);
 });
+
+test("half an emoji in an answer does not make the whole of it unreadable", async () => {
+	const { line } = await import("../src/rpc.ts");
+	const sent = line({ title: "a\ud83d", whole: "\u{1F600}", typed: "\\ud83d" });
+	assert.doesNotMatch(sent.replaceAll("\\\\", ""), /\\ud8/);
+	assert.deepEqual(JSON.parse(sent), { title: "a\ufffd", whole: "\u{1F600}", typed: "\\ud83d" });
+});

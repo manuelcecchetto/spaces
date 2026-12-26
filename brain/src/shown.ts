@@ -15,18 +15,19 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { listPlaced, listSpaces, whenLive } from "./app.ts";
+import { startDrafts } from "./drafts.ts";
 import { HOME, LIVE } from "./home.ts";
 import { where } from "./open.ts";
 import { onDevices } from "./remote.ts";
 import { as, caller, handle, invoke, type Json, setGate } from "./rpc.ts";
 import { asThisComputer, device as asking } from "./device.ts";
-import { current, nudge, publish } from "./topics.ts";
+import { current, nudge, publish, seed } from "./topics.ts";
 
 const STORE = join(HOME, "shown.json");
 const UPLOADS = join(HOME, "uploads");
 
 /** What one device sees: every space less `hidden`, or with `only` just those. */
-type Rule = { hidden?: string[]; only?: string[]; places?: Record<string, string | null> };
+type Rule = { through?: true; drafts?: true; hidden?: string[]; only?: string[]; places?: Record<string, string | null> };
 type Shown = Record<string, Rule>;
 const permitted = (rule: Rule, space: string) => rule.only ? rule.only.includes(space) : !(rule.hidden ?? []).includes(space);
 
@@ -58,6 +59,8 @@ function read(): Shown {
 				const one = (rule ?? {}) as Record<string, unknown>;
 				// An entry that says neither shares nothing.
 				const access: Rule = Array.isArray(one.hidden) && !("only" in one) ? { hidden: strings(one.hidden) } : { only: strings(one.only) };
+				if (one.through === true && access.hidden?.length === 0) access.through = true;
+				if (one.drafts === true && access.hidden?.length === 0) access.drafts = true;
 				if (one.places && typeof one.places === "object")
 					access.places = Object.fromEntries(Object.entries(one.places).filter(([, id]) => id === null || typeof id === "string"));
 				return [device, access];
@@ -119,6 +122,9 @@ export function onSharing(changed: () => void) {
 	return () => listeners.delete(changed);
 }
 
+/** Passing on another computer's spaces is a separate choice, never implied by sharing all of ours. */
+export const passingOn = () => paired().filter(id => load()[id]?.through === true);
+
 /** Check again at commit and delivery, not only when the request arrived. */
 export function sharedWith(device: string, space: string): boolean {
 	if (!listSpaces().includes(space)) return false;
@@ -133,6 +139,7 @@ function tell(shown: Shown): void {
 	if (!devices.size) return;
 	const tree = listPlaced();
 	for (const device of devices) {
+		seed(`through/${device}`, []);
 		publish(`shown/${device}`, listFor(shown, device, tree));
 		const ids = visible(shown[device] ?? { only: [] });
 		if (JSON.stringify(current(`spaces/${device}`).value) !== JSON.stringify(ids)) publish(`spaces/${device}`, ids);
@@ -162,14 +169,25 @@ function store(shown: Shown): void {
 	cached = shown;
 }
 
+function draftsFor(by: string): boolean {
+	const rule = load()[by];
+	return by === "host" || (rule?.drafts === true && rule.hidden?.length === 0 && paired().includes(by));
+}
+
 function save(shown: Shown, device: string): void {
+	if (shown[device]?.hidden?.length !== 0) delete shown[device]?.drafts;
 	store(shown);
+	publish("drafts", null);
 	tell(shown);
 	// What was refused may be allowed now, and what it waits on may not be: it is answered, checked by the new rule
 	// (`gate`), and asks again. Its own topics stay as they are: theirs are acts, which would happen twice.
 	publish(`refused/${device}`, null);
 	const limited = shown[device]?.only !== undefined;
-	nudge(device, (topic) => topic === "spaces" || (limited && topic !== "app" && !/^(ui|look|stage|shown|spaces|refused)\//.test(topic)));
+	nudge(device, (topic) => {
+		if (topic === "spaces") return true;
+		if (/^(data|multiplayer)\//.test(topic) && !permitted(shown[device], topic.split("/")[1])) return true;
+		return limited && topic !== "app" && !/^(ui|look|stage|shown|spaces|refused)\//.test(topic);
+	});
 	// The devices' copies of the app are made again (`remote.files`, now with a space more or less): a space taken
 	// back leaves the device's disk too, not only its sidebar. Quietly: the windows here do not reload for it.
 	const app = current("app").value;
@@ -182,14 +200,28 @@ const named = (params: Record<string, Json>, key: string): string => {
 	return value;
 };
 
-export function startShown(): void {
+export function startShown(hasChat?: (id: number) => boolean): void {
 	// Devices paired before sharing existed keep what they had, everything; one paired from now on starts with nothing.
 	if (!existsSync(STORE)) writeFileSync(STORE, `${JSON.stringify(Object.fromEntries(paired().map((one) => [one, { hidden: [] }])), null, "\t")}\n`, { mode: 0o600 });
 	setGate(gate);
+	const pruneDrafts = startDrafts(draftsFor, paired, hasChat);
+	handle("drafts.allow", (params) => {
+		const device = named(params, "device");
+		const rule = load()[device];
+		if (caller() !== "host" || !paired().includes(device) || rule?.hidden?.length !== 0) throw new Error("Choose your own device with everything shared.");
+		const next = { ...rule };
+		if (params.on === true) next.drafts = true;
+		else delete next.drafts;
+		save({ ...load(), [device]: next }, device);
+		return null;
+	}, "Share unsent prompts with your own fully shared device { device, on }. Off by default.", { hostOnly: true });
 	tell(load());
 	// A new space, a rename or a new icon reaches the devices it is shown on.
 	whenLive(() => tell(load()));
-	onDevices(() => tell(load()));
+	onDevices(() => {
+		tell(load());
+		try { pruneDrafts(); } catch { console.error("Could not clean up draft receipts"); }
+	});
 	handle(
 		"spaces.sharing",
 		() => {
@@ -198,10 +230,28 @@ export function startShown(): void {
 				const rule = shown[device] ?? { only: [] };
 				// Their names as published, so a window can say what is shared in words.
 				const names = Object.fromEntries([...(rule.only ?? []), ...(rule.hidden ?? [])].map((space) => [space, describe(space).name]));
-				return { device, ...rule, names };
+				return { device, ...rule, through: rule.through === true, names };
 			}) as unknown as Json;
 		},
-		"What each paired device sees: [{ device, only }] (just those spaces; nothing until shared) or [{ device, hidden }] (everything shared, less those).",
+		"What each paired device sees: [{ device, only }] (just those spaces; nothing until shared) or [{ device, hidden }] (everything shared, less those). through says whether other computers’ spaces are passed on too.",
+		{ hostOnly: true },
+	);
+	handle(
+		"spaces.passOn",
+		(params) => {
+			const device = named(params, "device");
+			const shown = load();
+			const rule = shown[device];
+			if (!paired().includes(device) || rule?.hidden?.length !== 0) throw Error("Share everything with this device first.");
+			if (typeof params.on !== "boolean") throw Error("Choose whether to pass on spaces.");
+			const next = { ...rule };
+			if (params.on) next.through = true;
+			else delete next.through;
+			store({ ...shown, [device]: next });
+			for (const changed of listeners) changed();
+			return null;
+		},
+		"Also show what other paired computers share here: { device, on }. Off until explicitly granted on this computer.",
 		{ hostOnly: true },
 	);
 	handle(
@@ -209,7 +259,7 @@ export function startShown(): void {
 		(params) => {
 			const device = named(params, "device");
 			const shown = load();
-			shown[device] = params.all === true ? { hidden: [], places: shown[device]?.places ?? {} } : { only: [] };
+			shown[device] = params.all === true ? { hidden: [], places: shown[device]?.places ?? {}, through: shown[device]?.through, drafts: shown[device]?.drafts } : { only: [] };
 			save(shown, device);
 			return null;
 		},
@@ -239,6 +289,7 @@ export function startShown(): void {
 			const shown = load();
 			const rule = shown[device] ?? { only: [] };
 			shown[device] = rule.only !== undefined ? { ...rule, only: rule.only.filter((one) => one !== space) } : { ...rule, hidden: [...new Set([...(rule.hidden ?? []), space])] };
+			delete shown[device].through;
 			save(shown, device);
 			return null;
 		},
@@ -415,12 +466,13 @@ function isOf(files: ReadonlySet<string>, path: string): boolean {
 
 /** What a scoped device may still call: the window's own reports and its identity, which hold nothing of the spaces. */
 const HARMLESS = new Set(["host.active", "host.loaded", "host.errors", "host.looked", "host.window", "remote.me", "remote.profile", "remote.name", "push.register", "ready"]);
-const DATA = new Set(["data.get", "data.set", "data.add", "data.edit", "data.insert", "data.deliver", "data.about", "data.delete"]);
+export const DATA = new Set(["data.get", "data.set", "data.add", "data.edit", "data.insert", "data.deliver", "data.about", "data.delete"]);
 
 /** Refuses or narrows what a paired device asks, by what is shared with it. Nothing for this computer's own callers. */
 function gate(method: string, params: Record<string, Json>): (((result: Json) => Json | Promise<Json>) & { decides?: boolean }) | undefined {
 	const device = asking();
 	if (device === null) return undefined;
+	if (method === "drafts.read") return result => draftsFor(device) ? result : null;
 	const rule = load()[device] ?? { only: [] };
 	const everything = rule.only === undefined;
 	const live = new Set(listSpaces());
@@ -445,7 +497,7 @@ function gate(method: string, params: Record<string, Json>): (((result: Json) =>
 		if (typeof params.space !== "string" || !sees(params.space)) no("That space");
 		return onDelivery(String(params.space));
 	}
-	if (["multiplayer.read", "multiplayer.edit", "multiplayer.presence", "multiplayer.message"].includes(method)) {
+	if (["multiplayer.read", "multiplayer.edit", "multiplayer.presence", "multiplayer.message", "multiplayer.agent", "multiplayer.agentGestures"].includes(method)) {
 		if (typeof params.key !== "string" || !sees(spaceOfKey(params.key))) no("That space");
 		return undefined;
 	}
@@ -454,6 +506,21 @@ function gate(method: string, params: Record<string, Json>): (((result: Json) =>
 	if (everything && rule.hidden?.length && method === "files.read") {
 		const file = opened(params.path);
 		if (file !== null && !space(spaceOfFile(file))) no("That file");
+	}
+	// Every key it names, also one it only compares: a refusal or a conflict would tell what that key holds.
+	if (method === "data.commit") {
+		const named = [params.expect ?? [], params.writes ?? []].flat() as ({ key?: unknown } | null)[];
+		const may = () => {
+			const now = load()[device] ?? { only: [] };
+			const shared = new Set(listSpaces());
+			for (const one of named) {
+				const owner = typeof one?.key === "string" ? spaceOfKey(one.key) : "";
+				if (!permitted(now, owner) || (now.only !== undefined && !shared.has(owner))) no(`"${String(one?.key)}"`);
+			}
+		};
+		may();
+		// Nothing was written when there is a conflict, so what is there now can still be kept back.
+		return (result) => ((result as { ok?: boolean } | null)?.ok === false && may(), result);
 	}
 	if (DATA.has(method)) {
 		const key = typeof params.key === "string" ? params.key : "";
@@ -468,6 +535,11 @@ function gate(method: string, params: Record<string, Json>): (((result: Json) =>
 		// A look this brain asked the device for (`look.ts`): its stage reads `stage` and is given the device's own.
 		if (topic === "stage") params.topic = topic = `stage/${device}`;
 		if ([`ui/${device}`, `look/${device}`, `stage/${device}`].includes(topic)) return undefined;
+		if (topic.startsWith("through/")) {
+			if (topic !== `through/${device}`) return instead(params, `refused/${device}`);
+			return result => load()[device]?.through ? result : { ...(result as object), value: [] };
+		}
+		if (topic === "drafts" && !draftsFor(device)) return instead(params, `refused/${device}`);
 		if (topic.startsWith("shown/") && topic !== `shown/${device}`) return instead(params, `refused/${device}`);
 		// The list names spaces that are not shared: a device that has not everything follows its own.
 		if (topic === "spaces" && (!everything || rule.hidden?.length)) return instead(params, `spaces/${device}`);

@@ -272,6 +272,8 @@ pub(crate) enum Component {
     /// that was already published.
     ChildView(ChildViewSpec),
     Text(String),
+    /// One text of differently styled parts, wrapped as a single paragraph.
+    RichText(std::rc::Rc<crate::rich_text::RichText>),
     #[allow(dead_code)] // Constructed by descriptor-driven QuickJS installation in the next layer.
     Registered(RegisteredComponentSpec),
     Button(String),
@@ -708,6 +710,7 @@ impl Component {
             Component::TextView(_) => "TextView",
             Component::ChildView(_) => "child_view",
             Component::Text(_) => "text",
+            Component::RichText(_) => "rich_text",
             Component::Registered(component) => component.name(),
             Component::Button(_) => "Button",
             Component::Link(_) => "Link",
@@ -1535,6 +1538,7 @@ impl SpecArena {
                 spec.id,
                 spec.text,
             )),
+            Component::RichText(rich) => out.push_str(&format!(" {:?} parts={}", rich.text, rich.highlights.len())),
             Component::Text(value)
             | Component::Button(value)
             | Component::Link(value)

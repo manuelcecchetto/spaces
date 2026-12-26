@@ -99,6 +99,8 @@ let chats!: InstanceType<typeof ChatStore>;
 const { registry: agentRegistry } = createAgentRegistry({
 	harness: () => harness,
 	guide: "",
+	writer: chat => chats.lastWriter(chat),
+	agentDevice: chat => chats.agentDevice(chat),
 	ask: (chat, question, options, secret) => chats.ask(chat, question, options, secret),
 	park: (chat, question) => chats.park(chat, question),
 	unpark: (chat, id) => chats.unpark(chat, id),
@@ -109,13 +111,14 @@ registry.install(defineExtension({ name: "test", tools: [echo] }));
 const model = { provider: "faux", modelId: "one" };
 const choice = { model, thinkingLevel: "off" as const, cwd: home, instructions: null, tools: null };
 /** The child runs the tools started, as the brain is told of them to record them. */
-const started: { chat: number; parent: number; title: string }[] = [];
+const started: { chat: number; parent: number; via?: string | null; title: string }[] = [];
 startAdditions(registry, {
 	spaceOf: () => undefined,
 	windowOf: () => undefined,
 	workOf: () => ({ cwd: home, instructions: null }),
 	move: async () => undefined,
 	goOn: async () => undefined,
+	agentDevice: chat => chats.agentDevice(chat),
 	childAgent: async () => choice as never,
 	childStarted: (run) => void started.push(run),
 });
@@ -340,4 +343,39 @@ test("a question is asked at once beside a command of the same reply; a command 
 	const results = await until("every result", () => toolResults(chat), (list) => list.length === 3);
 	assert.deepEqual(order, ["long", "act"]);
 	assert.deepEqual(results.map(textOf).sort(), ["acted", "long done", "yes"]);
+});
+
+test("a phone's addition message survives restart and its child keeps that grant after a host steer", { timeout: 30_000 }, async () => {
+	const { fromDevice, device } = await import("../src/device.ts");
+	const { as, caller, handle, unhandle } = await import("../src/rpc.ts");
+	const { addition } = await import("../src/additions.ts");
+	const { brain } = addition("board", true);
+	handle("chat.send", () => chats.send(undefined, "Start."));
+	handle("multiplayer.read", () => ({ by: caller(), via: device() }));
+	try {
+		answers.setResponses([call([fauxToolCall("ask_question", { question: "Go?" })])]);
+		const chat = await fromDevice("phone", () => as("phone", () => brain.call("chat.send"))) as number;
+		await until("parked", () => parkedQuestions(harness, context), rows => rows.some(q => q.chat === chat));
+		await harness.close(context);
+		await open();
+		const question = (await parkedQuestions(harness, context)).find(q => q.chat === chat)!;
+		chats.park(chat, question);
+		assert.equal(await chats.lastWriter(chat), "addition:board");
+		answers.setResponses([call([fauxToolCall("multiplayer", { key: "board/page" })]), call([fauxToolCall("tools_ask_child", {})]),
+			fauxAssistantMessage("child"), call([fauxToolCall("ask_question", { question: "Finish?" })]), fauxAssistantMessage("Done.")]);
+		chats.answer(chat, question.id, "yes");
+		const next = await until("second question", () => parkedQuestions(harness, context), rows => rows.some(q => q.chat === chat && q.id !== question.id));
+		const read = (await toolResults(chat)).find(r => r.toolName === "multiplayer")!;
+		assert.deepEqual(JSON.parse(textOf(read)), { by: `agent:${chat}`, via: "phone" });
+		const child = started.find(r => r.parent === chat)!;
+		await chats.send(chat, "Also this.");
+		assert.equal(await chats.agentDevice(chat), "phone", "the steer is still queued");
+		chats.answer(chat, next.find(q => q.chat === chat)!.id, "yes");
+		await (await harness.conversation(chat as never, context))!.waitForIdle(context);
+		assert.equal(await chats.lastWriter(chat), "host");
+		assert.equal(child.via, "phone");
+	} finally {
+		unhandle("chat.send");
+		unhandle("multiplayer.read");
+	}
 });

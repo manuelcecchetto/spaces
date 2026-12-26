@@ -137,7 +137,7 @@ export const as = <T>(by: string, work: () => T): T => callers.run(by, work);
 export const answer = (line: string, reply: (message: object) => void, by = "host", closed?: AbortSignal): Promise<void> =>
 	by === "host" ? callers.run(by, () => dispatch(line, reply)) : fromDevice(by, () => callers.run(by, () => dispatch(line, reply, closed)));
 
-/** Only a remote watch belongs to its socket. Accepted writes and agent work outlive it. */
+/** Remote watches and forwarded waits belong to their socket. Accepted writes and agent work outlive it. */
 const watchConnection = new AsyncLocalStorage<AbortSignal>();
 export const watchSignal = (): AbortSignal | undefined => watchConnection.getStore();
 
@@ -153,7 +153,7 @@ async function dispatch(line: string, reply: (message: object) => void, closed?:
 		const params = request.params ?? {};
 		const trim = gate?.(request.method, params);
 		const started = performance.now();
-		const watch = request.method === "watch" || request.method === "chat.watch";
+		const watch = request.method === "watch" || request.method === "chat.watch" || request.method === "through.call";
 		const run = () => handler(params);
 		const answered = await (watch && closed ? watchConnection.run(closed, run) : run());
 		const result = trim === undefined ? answered : await trim(answered ?? null);
@@ -166,10 +166,17 @@ async function dispatch(line: string, reply: (message: object) => void, closed?:
 	}
 }
 
+/**
+ * JSON the window can read: half of a split emoji, which JavaScript writes as an escape of its own (`\ud83d`), makes
+ * the kernel refuse the whole answer, so whoever waited for it (the list of chats, at start) waited for good.
+ */
+export const readable = (json: string): string =>
+	/\\ud[89a-f]/.test(json) ? json.replace(/\\(?:\\|ud[89a-f][0-9a-f]{2})/g, (one) => (one === "\\\\" ? one : "\\ufffd")) : json;
+
 /** One message per line. JSON leaves U+2028 and U+2029 unescaped, so they are escaped here: a reader that also ends
  * lines at them, as Node's readline does, still reads one message. */
 export const line = (message: object): string =>
-	`${JSON.stringify(message).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029")}\n`;
+	`${readable(JSON.stringify(message)).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029")}\n`;
 
 /** Calls `each` with every line `input` sends, ended by "\n" alone. Node's readline is not used: it also ends a line at
  * U+2028, which a request's JSON may hold unescaped (pasted text does), and it passes the stream's errors on to an

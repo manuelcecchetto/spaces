@@ -20,7 +20,6 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::*;
-use gpui_kit::prelude::FluentBuilder;
 use gpui_shell::{AppAssets, FrozenComponentRegistry, ScriptView, ShellRoot, ShellRuntime, plugin::PluginManifest};
 use serde_json::{Value, json};
 
@@ -214,8 +213,6 @@ pub struct Kernel {
     waiting_poll: Option<Task<()>>,
     /// The ring is in what was just drawn (`ring.rs`): the next frame is asked for, so it goes on turning.
     turning: bool,
-    phone_chats: bool,
-    recent_limit: usize,
     /// On a phone: why the last scan could not open the camera, under the button.
     scan_problem: Option<SharedString>,
     /// The panel under the Spaces icon in the menu bar, while it is open (`tray.rs`).
@@ -290,14 +287,6 @@ fn time_away(since: &mut Option<std::time::Instant>, phase: AppLifecyclePhase, n
 
 #[cfg(test)]
 mod lifecycle_tests {
-    #[test]
-    fn phone_recents_show_only_main_conversations() {
-        let rows = super::recent_chats(&serde_json::json!([
-            {"id":4,"title":"Train","updatedAt":9}, {"id":5,"parent":4}, {"id":6,"archived":18}, {"title":"missing"}
-        ]));
-        assert_eq!(rows.len(), 1);
-        assert_eq!((rows[0].id, rows[0].title.as_str(), rows[0].updated), (4, "Train", 9));
-    }
 
     use super::{time_away, AppLifecyclePhase::*};
     use std::time::{Duration, Instant};
@@ -329,7 +318,7 @@ impl Kernel {
             let mut background = None;
             cx.on_app_lifecycle(move |phase, cx| {
                 if let Some(absence) = time_away(&mut background, phase, std::time::Instant::now()) {
-                    for side in sides::all() {
+                    if let Some(side) = sides::shown().filter(|s| s.paired()) {
                         if absence >= ASLEEP { side.brain.drop_link(); }
                         else { Self::probe(side.brain.clone(), cx); }
                     }
@@ -373,16 +362,16 @@ impl Kernel {
             waiting_since: None,
             waiting_poll: Some(Self::watch_phone(cx)),
             turning: false,
-            phone_chats: false,
-            recent_limit: 100,
             scan_problem: None,
             #[cfg(target_os = "macos")]
             tray: None,
             #[cfg(target_os = "macos")]
             tray_closed: None,
         };
-        for side in sides::all() {
-            this.start_side(side, window, cx);
+        if crate::DESKTOP {
+            for side in sides::all() { this.start_side(side, window, cx); }
+        } else {
+            this.start_side(this.side.clone(), window, cx);
         }
         this.tell_active(window.is_window_active(), cx);
         this
@@ -429,20 +418,9 @@ impl Kernel {
     /// publishes it, a paired computer's mirrored into its home), mounted when that side is the one shown.
     fn start_side(&self, side: Arc<Side>, window: &mut Window, cx: &mut Context<Self>) {
         if !side.paired() { return; }
+        if !side.here && !side.brain.connect(side.pairing()) { return; }
         // On a client-only device there is no personal side to wake.
         wake_own(&side);
-        if !crate::DESKTOP {
-            let owner = side.clone();
-            cx.spawn_in(window, async move |this, cx| {
-                let mut rev = 0;
-                while let Some(next) = owner.brain.watch("chats", rev).await {
-                    rev = next.rev;
-                    if owner.brain.closed() { break; }
-                    *owner.recent.lock().unwrap() = recent_chats(&next.value);
-                    if this.update(cx, |this, cx| { if this.phone_chats { cx.notify(); } }).is_err() { break; }
-                }
-            }).detach();
-        }
         // That computer's agent showing one of its spaces to this device's window (`ui/<device>`, a brain with no
         // window of its own): told to the views of the window's own side as `shown-open`, { side, space, page?, id?,
         // title?, chat }, for the app to open the shown space however it likes. The window never switches to it.
@@ -472,9 +450,33 @@ impl Kernel {
             }).detach();
             Self::follow_device_looks(cx.entity().downgrade(), side.clone(), device.clone(), window, cx);
         }
-        // What that computer shows on this device: kept on its side, and each change told to the views of every
-        // side's window as `shown`, for the app to list however it likes (`host.shown()`).
-        if let Some(device) = side.device.clone().filter(|_| !side.here) {
+        // A phone's other rows come only through its chosen computer. A change to this
+        // snapshot withdraws old routes before announcing their replacements.
+        if !crate::DESKTOP && let Some(device) = side.device.clone() {
+            let owner = side.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let topic = format!("through/{device}");
+                let mut rev = 0;
+                loop {
+                    match owner.brain.through_snapshot(&topic, rev).await {
+                        Ok(next) if !owner.brain.closed() => {
+                            rev = next["rev"].as_u64().unwrap_or(0);
+                            if owner.shown() && !owner.brain.forgotten() {
+                                let added = sides::pass_on(&owner, &next["value"]);
+                                if this.update_in(cx, |_, window, cx| {
+                                    for side in added { Self::follow_app(side, window, cx); }
+                                }).is_err() { return; }
+                            } else { rev = 0; }
+                            if rev != 0 { continue; }
+                        }
+                        _ if owner.brain.closed() => return,
+                        Err(error) => { eprintln!("{topic}: {error}"); rev = 0; }
+                        _ => return,
+                    }
+                    cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+                }
+            }).detach();
+        } else if let Some(device) = side.device.clone().filter(|_| !side.here) {
             let owner = side.clone();
             cx.spawn_in(window, async move |_, cx| {
                 let topic = format!("shown/{device}");
@@ -511,6 +513,12 @@ impl Kernel {
             dev::follow_input(side.brain.clone(), window, cx);
         }
 
+        Self::follow_app(side, window, cx);
+    }
+
+    /// Embedded sides need only the app watch and the same verified file transfer. No ready,
+    /// host events, phone notifications, appearance, agent requests or device setup on that route.
+    fn follow_app(side: Arc<Side>, window: &mut Window, cx: &mut Context<Self>) {
         let link = side.brain.clone();
         cx.spawn_in(window, async move |this, cx| {
             let failed = |problem: String, cx: &mut AsyncWindowContext| {
@@ -521,6 +529,7 @@ impl Kernel {
             // connection made again: it is asked again, and the window says what happened meanwhile. Giving up at the
             // first failure left the window on "could not start" for good, with nobody following the brain that did.
             let ready = loop {
+                if link.passed() { break Value::Null; }
                 match link.call("ready", Value::Null).await {
                     Ok(ready) => {
                         if side.here { crate::log::mark("brain ready"); }
@@ -538,7 +547,7 @@ impl Kernel {
                     }
                 }
             };
-            if !side.here {
+            if !side.here && !link.passed() {
                 // Adopt a verified legacy copy before the first refresh. Hash off the UI thread.
                 let (home, brain) = (side.home.clone(), link.clone());
                 if let Err(e) = cx.background_executor().spawn(async move { crate::mirror::migrate(&brain, &home) }).await {
@@ -664,7 +673,7 @@ impl Kernel {
                 return;
             }
             self.mount(side.clone(), commit, window, cx);
-        } else if !side.here {
+        } else if !side.here && (crate::DESKTOP || side.brain.passed()) {
             // Its spaces shown inside this window start again from the new copy (`embed.rs`).
             crate::embed::arrived(side, window, cx);
         } else if let Some(commit) = commit
@@ -678,7 +687,6 @@ impl Kernel {
     /// once it has drawn (`mount`, `take_over`), where the person left it, since its `sessionStorage` is kept for as
     /// long as the program runs. A side with no copy of its app yet shows its wait at once.
     fn show_side(&mut self, side: Arc<Side>, window: &mut Window, cx: &mut Context<Self>) {
-        self.phone_chats = false;
         cx.notify();
         // Also covers older editable interfaces calling host.show or host.switchTo directly.
         if !self.side.can_open(&side) { return; }
@@ -689,6 +697,23 @@ impl Kernel {
                 self.incoming_runtime = None;
                 crate::ready::forget("window", cx);
             }
+            return;
+        }
+        if !crate::DESKTOP {
+            // End the old route before starting this one. Never mount a phone app behind
+            // another computer's window: its early requests must already use its own link.
+            self.side.brain.pause();
+            sides::pass_on(&self.side, &Value::Null);
+            self.incoming = None;
+            self.incoming_runtime = None;
+            crate::ready::forget("window", cx);
+            self.content = None;
+            self.problem = None;
+            self.side = side.clone();
+            self.shown(window, cx);
+            self.start_side(side.clone(), window, cx);
+            self.tell_active(window.is_window_active(), cx);
+            if side.brain.awake() && side.live().is_some() { self.mount(side, None, window, cx); }
             return;
         }
         if side.here
@@ -731,11 +756,6 @@ impl Kernel {
     /// What scripts, the menu and links ask about the window's sides (`sides::ask`), answered after their turn.
     fn asked(&mut self, ask: sides::Ask, window: &mut Window, cx: &mut Context<Self>) {
         match ask {
-            sides::Ask::PhoneChats(open) => {
-                self.recent_limit = 100;
-                self.phone_chats = open && !self.phone_chats && multiple_hosts();
-                cx.notify();
-            }
             sides::Ask::Show(id) => {
                 if let Some(side) = sides::get(&id) {
                     self.show_side(side, window, cx);
@@ -746,8 +766,23 @@ impl Kernel {
                     self.forget_side(side, window, cx);
                 }
             }
-            sides::Ask::Connect(pairing, false) => self.keep_pairing(pairing, window, cx),
-            sides::Ask::Connect(pairing, true) => self.connect(pairing, window, cx),
+            sides::Ask::Connect(pairing, false) if crate::DESKTOP => { self.keep_pairing(pairing, None, window, cx); }
+            sides::Ask::Connect(pairing, _) => self.connect(pairing, None, window, cx),
+            sides::Ask::Installer(pairing, path) => self.connect(pairing, Some(path), window, cx),
+            sides::Ask::Notification(side, name, value) => {
+                let title = format!("Use {} instead?", side.name());
+                let answer = window.prompt(PromptLevel::Info, &title, Some("This notification came from that computer."),
+                    &[PromptButton::ok("Use this computer"), PromptButton::cancel("Cancel")], cx);
+                cx.spawn_in(window, async move |this, cx| {
+                    if answer.await != Ok(0) { return; }
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if sides::get(&side.id).is_some_and(|s| Arc::ptr_eq(&s, &side)) && side.paired() && !side.brain.closed() {
+                            this.show_side(side.clone(), window, cx);
+                            if !name.is_empty() { side.navigate(&name, value); }
+                        }
+                    });
+                }).detach();
+            }
             sides::Ask::Clipboard => self.connect_from_clipboard(window, cx),
             sides::Ask::Scan => self.start_scan(cx),
         }
@@ -761,15 +796,21 @@ impl Kernel {
     }
 
     /// Device pairing trusts a whole computer. It is not a shared-space invitation.
-    fn connect(&mut self, pairing: crate::remote::Pairing, window: &mut Window, cx: &mut Context<Self>) {
+    fn connect(&mut self, pairing: crate::remote::Pairing, installer: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let whom = pairing.name.clone().unwrap_or_else(|| "another computer".to_owned());
-        let title = format!("Connect to Spaces on {whom}?");
-        let detail = format!("Only pair a computer you trust. This device will connect to {whom} and keep a local copy of its interface. Pairing does not add shared spaces to your home.");
-        let answer = window.prompt(PromptLevel::Info, &title, Some(&detail), &[PromptButton::ok("Connect"), PromptButton::cancel("Cancel")], cx);
+        let (title, detail, action) = if !crate::DESKTOP {
+            let title = if self.side.paired() { format!("Use {whom} instead of {}?", self.side.name()) } else { format!("Use Spaces on {whom}?") };
+            (title, "Only pair a computer you trust. Your other pairings stay in Settings › Devices.".to_owned(), "Use this computer")
+        } else {
+            (format!("Connect to Spaces on {whom}?"), format!("Only pair a computer you trust. This device will connect to {whom} and keep a local copy of its interface. Pairing does not add shared spaces to your home."), "Connect")
+        };
+        let answer = window.prompt(PromptLevel::Info, &title, Some(&detail), &[PromptButton::ok(action), PromptButton::cancel("Cancel")], cx);
         cx.spawn_in(window, async move |this, cx| {
             if answer.await == Ok(0) {
                 let _ = this.update_in(cx, |this, window, cx| {
-                    this.keep_pairing(pairing, window, cx);
+                    if this.keep_pairing(pairing, installer.as_deref(), window, cx) && let Some(path) = installer {
+                        let _ = std::fs::remove_file(path);
+                    }
                     // The original request finished before this native prompt was answered.
                     Self::computers_changed();
                 });
@@ -780,29 +821,29 @@ impl Kernel {
 
     /// Keeps a pairing without replacing a personal home: a side of its own for a computer not known yet, the side it
     /// has for one that is (a new code of the same computer).
-    fn keep_pairing(&mut self, pairing: crate::remote::Pairing, window: &mut Window, cx: &mut Context<Self>) {
-        match sides::add(&pairing) {
+    fn keep_pairing(&mut self, pairing: crate::remote::Pairing, installer: Option<&std::path::Path>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match sides::add(&pairing, installer) {
             Ok((side, new)) => {
                 log::step("paired with a computer");
-                if new {
+                if crate::DESKTOP && new {
                     self.start_side(side.clone(), window, cx);
                 }
                 self.waiting_since = None;
                 self.scan_problem = None;
-                // A client stays a client: a new computer's spaces come in as rows (`host.shown`), and the window
-                // moves to it only when it had nothing to show yet (a phone's first pairing).
-                if !self.side.here && self.content.is_none() { self.show_side(side, window, cx); }
+                if !crate::DESKTOP || (!self.side.here && self.content.is_none()) { self.show_side(side, window, cx); }
                 cx.notify();
+                true
             }
             Err(error) => {
                 eprintln!("could not keep the pairing: {error:#}");
                 self.pairing_problem("Could not save this pairing. Check the device's storage and try again.".into());
                 cx.notify();
+                false
             }
         }
     }
 
-    /// A client whose host is forgotten falls back to another pairing or its own setup screen.
+    /// A phone never chooses a replacement, even if only one other computer remains.
     fn forget_side(&mut self, side: Arc<Side>, window: &mut Window, cx: &mut Context<Self>) {
         if side.here {
             return;
@@ -824,7 +865,9 @@ impl Kernel {
             self.incoming_runtime = None;
             self.problem = None;
             self.waiting_since = None;
-            if let Some(next) = sides::all().first().cloned() {
+            if !crate::DESKTOP {
+                self.show_side(sides::setup(), window, cx);
+            } else if let Some(next) = sides::all().first().cloned() {
                 self.show_side(next, window, cx);
             }
         }
@@ -837,7 +880,7 @@ impl Kernel {
     fn connect_from_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let copied = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
         if let Some(pairing) = crate::remote::Pairing::from_link(copied.trim()) {
-            return self.connect(pairing, window, cx);
+            return self.connect(pairing, None, window, cx);
         }
         drop(window.prompt(
             PromptLevel::Info,
@@ -1547,15 +1590,10 @@ impl Kernel {
     fn watch_phone(cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             let mut forgotten: Option<Arc<Side>> = None;
-            let mut links = Vec::new();
             loop {
                 // A quarter of a second, for the progress of a first copy.
                 cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
                 let Ok(()) = this.update(cx, |this, cx| {
-                    if this.phone_chats {
-                        let current: Vec<_> = sides::all().iter().map(|s| (s.device.clone(), s.brain.connected(), s.brain.forgotten())).collect();
-                        if links != current { links = current; cx.notify(); }
-                    }
                     let now = this.side.brain.forgotten();
                     if now && forgotten.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &this.side)) {
                         theme::retire(&this.side);
@@ -1588,6 +1626,7 @@ impl Kernel {
         if (!paired || forgotten) && !desk {
             return self.welcome(forgotten, cx).into_any_element();
         }
+        let away = format!("{} is asleep or out of reach.", self.side.name());
         let (title, words) = if !paired {
             if desk {
                 (
@@ -1610,7 +1649,7 @@ impl Kernel {
             if desk {
                 ("Reaching your Spaces", "Spaces needs to be open on the other computer, and both on the same network, or both on Tailscale.")
             } else {
-                ("Reconnecting", "Keep Spaces open on your computer. Use the same Wi-Fi on both devices, or connect both to Tailscale.")
+                ("Reconnecting", away.as_str())
             }
         } else {
             ("", "")
@@ -1639,7 +1678,7 @@ impl Kernel {
             )
             .children((!title.is_empty()).then(|| div().text_size(px(22.)).font_weight(FontWeight::MEDIUM).text_color(fg).child(title)))
             .children((!title.is_empty()).then(|| {
-                div().pt(px(10.)).max_w(px(340.)).text_size(px(15.)).line_height(relative(1.45)).text_center().text_color(muted).child(words)
+                div().pt(px(10.)).max_w(px(340.)).text_size(px(15.)).line_height(relative(1.45)).text_center().text_color(muted).child(words.to_owned())
             }))
             .children(copying.then(|| {
                 let done = fetched as f32 / wanted as f32;
@@ -1657,8 +1696,6 @@ impl Kernel {
                     )
                     .child(div().text_size(px(13.)).text_color(muted).child(format!("{fetched} of {wanted}")))
             }))
-            // Keep Chats above the scanner. The scanner appears after four seconds and must not take its tap.
-            .children(multiple_hosts().then(|| self.others(dark, cx)).flatten())
             // Paired, the computer out of reach for a while: the code may be an old one, so the scanner is a way on too.
             .children((!desk && paired && !busy_only(copying, &title)).then(|| {
                 div().pt(px(28.)).child(self.scan_button("scan-again", "Scan a new code", false, dark, cx))
@@ -1666,7 +1703,7 @@ impl Kernel {
             .children(self.scan_problem.clone().map(|problem| {
                 div().pt(px(12.)).max_w(px(320.)).text_size(px(13.)).text_center().text_color(muted).child(problem)
             }))
-            .children((!multiple_hosts()).then(|| self.others(dark, cx)).flatten())
+            .children(self.others(dark, cx))
             .into_any_element()
     }
 
@@ -1695,12 +1732,10 @@ impl Kernel {
         Some(
             v_flex()
                 .pt(px(28.))
-                .when(multiple_hosts(), |el| el.child(div().id("paired-chats").p_3().text_color(fg).font_semibold().child("Chats")
-                    .on_click(cx.listener(|this, _, _, cx| { this.phone_chats = true; cx.notify(); }))))
                 .gap(px(8.))
                 .items_center()
                 .children(others.into_iter().enumerate().map(|(index, side)| {
-                    let label = if side.here { "Show this computer's Spaces".to_owned() } else { format!("Show {}", side.name()) };
+                    let label = if !crate::DESKTOP { format!("Use {}", side.name()) } else if side.here { "Show this computer's Spaces".to_owned() } else { format!("Show {}", side.name()) };
                     div()
                         .id(("other-side", index))
                         .px(px(16.))
@@ -1778,16 +1813,16 @@ impl Kernel {
                     )
                     .child(
                         div().pt(px(10.)).text_size(px(17.)).line_height(relative(1.4)).text_color(muted).child(if forgotten {
-                            "Check the pairing on your Mac. If this iPhone is no longer listed, show a new code and scan it."
+                            "Check the pairing on your computer. If this iPhone is no longer listed, show a new code and scan it."
                         } else {
-                            "Your spaces live on your Mac, with its AI. This app is a window onto them: the same spaces and conversations, in your pocket."
+                            "Choose one computer to see its spaces and chats here. Moving around on your phone won’t move its window."
                         }),
                     )
                     .child(
                         v_flex()
                             .pt(px(36.))
                             .gap(px(20.))
-                            .child(step("1", "Open Spaces on your Mac", "Get it free at usespaces.app if you don't have it yet."))
+                            .child(step("1", "Open Spaces on your computer", "Get it free at usespaces.app if you don't have it yet."))
                             .child(step("2", "Show the code", "Settings › Devices › Pair iPhone."))
                             .child(step("3", "Scan it", "Point this iPhone at the code. Both need the same Wi-Fi, or Tailscale.")),
                     ),
@@ -1809,7 +1844,7 @@ impl Kernel {
                             .id("get-mac")
                             .text_size(px(14.))
                             .text_color(faint)
-                            .child("No Mac app yet? usespaces.app")
+                            .child("Need the desktop app? usespaces.app")
                             .on_click(|_, _, cx| cx.open_url("https://usespaces.app/download/")),
                     ),
             )
@@ -1865,7 +1900,7 @@ impl Kernel {
             let Some(handle) = handle else { return };
             let _ = handle.update(cx, |_, window, cx| {
                 this.update(cx, |this, cx| match found {
-                    Ok(pairing) => this.keep_pairing(pairing, window, cx),
+                    Ok(pairing) => this.connect(pairing, None, window, cx),
                     Err(problem) => {
                         this.pairing_problem(problem);
                         cx.notify();
@@ -1954,73 +1989,6 @@ impl Kernel {
     }
 }
 
-// Only the phone sees the combined list. A paired app cannot read another pairing's titles or choose its chat.
-pub(crate) struct RecentChat { id: u64, title: String, updated: u64 }
-
-pub(crate) fn multiple_hosts() -> bool {
-    !crate::DESKTOP && sides::all().len() > 1
-}
-
-fn recent_chats(value: &Value) -> Vec<RecentChat> {
-    value.as_array().into_iter().flatten().filter_map(|row| {
-        if !row["parent"].is_null() || !row["archived"].is_null() { return None; }
-        Some(RecentChat {
-            id: row["id"].as_u64()?,
-            title: row["title"].as_str().unwrap_or("New chat").chars().take(180).collect(),
-            updated: row["updatedAt"].as_u64().unwrap_or_default(),
-        })
-    }).collect()
-}
-
-impl Kernel {
-    fn conversation_picker(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let Paper { fg, muted, line, paper, .. } = Paper::of(matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark));
-        let safe = window.insets().safe_area;
-        let mut rows = Vec::new();
-        let mut offline = Vec::new();
-        for side in sides::all() {
-            if !side.paired() || side.brain.forgotten() { continue; }
-            let name = side.name();
-            let online = side.brain.connected();
-            if !online { offline.push(name.clone()); }
-            for chat in side.recent.lock().unwrap().iter() {
-                rows.push((chat.updated, side.clone(), chat.id, chat.title.clone(), name.clone(), online));
-            }
-        }
-        rows.sort_by_key(|row| std::cmp::Reverse(row.0));
-        let mut list = v_flex().id("phone-conversations").flex_1().min_h_0().overflow_y_scroll();
-        for name in offline { list = list.child(div().py_2().text_sm().text_color(muted).child(format!("{name} is offline"))); }
-        if rows.is_empty() { list = list.child(div().py_3().text_color(muted).child("No recent chats")); }
-        let older = rows.len() > self.recent_limit;
-        for (_, owner, id, title, name, online) in rows.into_iter().take(self.recent_limit) {
-            list = list.child(v_flex().id(SharedString::from(format!("recent-{}-{id}",owner.id))).flex_none().py_3().gap_1()
-                .border_b_1().border_color(line).text_color(if online { fg } else { muted })
-                .child(div().truncate().child(title)).child(div().truncate().text_sm().text_color(muted).child(name))
-                .when(online, |el| el.on_click(cx.listener(move |this, _, window, cx| {
-                    if !this.phone_chats || !sides::get(&owner.id).is_some_and(|s| Arc::ptr_eq(&s, &owner))
-                        || !owner.brain.connected() || owner.brain.forgotten() || !owner.paired()
-                        || !owner.recent.lock().unwrap().iter().any(|chat| chat.id == id) { cx.notify(); return; }
-                    owner.navigate("select", json!(id));
-                    this.show_side(owner.clone(), window, cx);
-                    cx.notify();
-                }))));
-        }
-        if older {
-            list = list.child(div().id("earlier-chats").py_3().child("Show older chats")
-                .on_click(cx.listener(|this, _, _, cx| { this.recent_limit += 100; cx.notify(); })));
-        }
-        v_flex().absolute().inset_0().occlude().bg(paper).text_color(fg).text_size(px(16.))
-            .pt(safe.top + px(8.)).pb(safe.bottom + px(76.)).pl(safe.left + px(20.)).pr(safe.right + px(20.))
-            .child(h_flex().flex_none().items_center().justify_between().h(px(48.))
-                .child(div().text_xl().font_semibold().child("Chats"))
-                .when(self.content.is_some() && self.side.brain.connected(), |el| el.child(div().id("local-chats").py_3().text_sm().child("Manage").on_click(cx.listener(|this, _, _, cx| {
-                    this.phone_chats = false;
-                    this.side.bus.post("tab-bar".into(), json!({"id":"chats"})); cx.notify();
-                }))))
-                .child(div().id("close-chats").py_3().child("Done").on_click(cx.listener(|this, _, _, cx| { this.phone_chats = false; cx.notify(); }))))
-            .child(list).into_any_element()
-    }
-}
 
 impl Render for Kernel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2058,7 +2026,7 @@ impl Render for Kernel {
         // Files dropped anywhere on the window are the app's to take.
         let dropped = cx.listener(|this, dropped: &ExternalPaths, _, cx| {
             let (side, paths) = (this.side.clone(), dropped.paths().to_vec());
-            cx.spawn(async move |_, _| files::hand_over(&side, &paths).await).detach();
+            cx.spawn(async move |_, _| { files::hand_over(&side, &paths).await; }).detach();
         });
         // A picture or files pasted into a field go where dropped ones go. Caught before the field, which would
         // insert nothing: it takes only text.
@@ -2085,7 +2053,6 @@ impl Render for Kernel {
             .capture_any_mouse_down(down)
             .capture_any_mouse_up(up)
             .child(body)
-            .when(self.phone_chats, |el| el.relative().child(self.conversation_picker(window, cx)))
     }
 }
 
@@ -2318,9 +2285,6 @@ pub fn run(components: FrozenComponentRegistry) {
     });
     application.run(move |cx| {
         crate::log::step("the application runs");
-        // The Apple Watch reaches the Mac through this phone (`watch.rs`).
-        #[cfg(target_os = "ios")]
-        crate::watch::start();
         gpui_shell::init_with_components(cx, &components);
         crate::embed::set_catalog(&components);
         crate::log::step("components ready");
@@ -2349,9 +2313,14 @@ pub fn run(components: FrozenComponentRegistry) {
         if let Some(here) = sides::here() {
             wake_own(&here);
         }
-        // Pushes while the app is closed: a token from Apple, given to each paired Mac (`push.rs`).
+        // Pushes while the app is closed: a token from Apple, given only to the chosen computer (`push.rs`).
         #[cfg(target_os = "ios")]
         crate::push::start();
+        #[cfg(target_os = "ios")]
+        {
+            crate::watch::remember_legacy();
+            crate::watch::start();
+        }
         crate::local::follow(cx);
         crate::pages_proxy::serve_scheme();
 

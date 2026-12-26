@@ -9495,14 +9495,16 @@ dependencies = [
 
 [[package]]
 name = "spaces"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "alhazen-core",
  "anyhow",
  "async-channel",
+ "async-io",
  "base64 0.22.1",
  "block",
  "block2 0.6.2",
+ "futures-lite",
  "gpui-fast-ios",
  "gpui-fast-platform",
  "gpui-kit",

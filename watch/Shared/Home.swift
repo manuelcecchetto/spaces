@@ -46,6 +46,7 @@ struct Glance: Codable, Hashable {
 }
 
 struct HomeSpace: Codable, Identifiable, Hashable {
+    var computer: String?
     var id: String
     var name: String
     var within: String?
@@ -63,6 +64,7 @@ struct HomeSpace: Codable, Identifiable, Hashable {
 }
 
 struct Home: Codable {
+    var computer: String?
     var at: Double
     var spaces: [HomeSpace]
 
@@ -83,13 +85,17 @@ struct Home: Codable {
     }
 
     /// From what `watch.home` answered; a space this version cannot read is left out, not the whole list.
-    static func decode(_ value: Any?) -> Home? {
+    static func decode(_ value: Any?, from computer: String? = nil) -> Home? {
         guard let object = value as? [String: Any] else { return nil }
         let spaces = (object["spaces"] as? [Any] ?? []).compactMap { one -> HomeSpace? in
             guard JSONSerialization.isValidJSONObject(one), let data = try? JSONSerialization.data(withJSONObject: one) else { return nil }
-            return try? JSONDecoder().decode(HomeSpace.self, from: data)
+            // The phone identifies the source, never the space declaration itself.
+            var space = try? JSONDecoder().decode(HomeSpace.self, from: data)
+            space?.computer = computer
+            space?.run?.computer = computer
+            return space
         }
-        return Home(at: object["at"] as? Double ?? Date().timeIntervalSince1970 * 1000, spaces: spaces)
+        return Home(computer: computer, at: object["at"] as? Double ?? Date().timeIntervalSince1970 * 1000, spaces: spaces)
     }
 
     static var cached: Home? {

@@ -1,8 +1,24 @@
 diff --git a/node_modules/@earendil-works/pi-durable/dist/harness/compaction.js b/node_modules/@earendil-works/pi-durable/dist/harness/compaction.js
-index c403297..fc2c4d0 100644
+index c403297..d984890 100644
 --- a/node_modules/@earendil-works/pi-durable/dist/harness/compaction.js
 +++ b/node_modules/@earendil-works/pi-durable/dist/harness/compaction.js
-@@ -74,6 +74,7 @@ export const CompactionTask = defineTask({
+@@ -1,4 +1,5 @@
+-import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
++import { clampThinkingLevel } from "@earendil-works/pi-ai/models";
++import { calculateContextTokens, estimateContextTokens, estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
+ import { isRetryableAssistantError, retryDelayMs } from "@earendil-works/pi-ai/utils/retry";
+ import { CompactionEntry } from "../entries.js";
+ import { defineTask } from "../tasks.js";
+@@ -9,6 +10,8 @@ import { admitSubmission } from "./submissions.js";
+ import { recordUsage } from "./usage.js";
+ /** Longest tool result text a serialized summary source keeps. */
+ const TOOL_RESULT_MAX_CHARS = 2000;
++/** Room a summary gets on a model with the window for it. Some providers count thinking in it. */
++const SUMMARY_TOKENS = 32000;
+ const SUMMARY_PREFIX = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n";
+ const SUMMARY_SUFFIX = "\n</summary>";
+ const SUMMARIZATION_SYSTEM_PROMPT = `You are a context summarization assistant. Your task is to read a conversation between a user and an AI assistant, then produce a structured summary following the exact format specified.
+@@ -74,6 +77,7 @@ export const CompactionTask = defineTask({
              const firstKept = view.entries[cut].id;
              const { reason, instructions } = task.input;
              const compaction = {
@@ -10,7 +26,7 @@ index c403297..fc2c4d0 100644
                  reason,
                  entries: view.entries.slice(0, cut),
                  messages: summarizedMessages(view, cut),
-@@ -88,7 +89,7 @@ export const CompactionTask = defineTask({
+@@ -88,13 +92,13 @@ export const CompactionTask = defineTask({
              if (decision?.kind === "decline")
                  return complete(runtime, context);
              if (decision?.kind === "summary")
@@ -19,11 +35,44 @@ index c403297..fc2c4d0 100644
              const request = {
                  attempt: 1,
                  model: ref,
-@@ -135,11 +136,11 @@ export const CompactionTask = defineTask({
+                 thinkingLevel: agent.thinkingLevel,
+                 streamOptions: settings.stream,
+-                maxTokens: Math.min(Math.floor(0.8 * policy.reserveTokens), model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY),
++                maxTokens: summaryRoom(model, policy.reserveTokens, summaryMessages(view, cut, instructions, runtime.now())),
+                 tail: view.entries.reduce((tail, entry) => (entry.id > tail ? entry.id : tail), firstKept),
+                 firstKept,
+             };
+@@ -104,22 +108,15 @@ export const CompactionTask = defineTask({
+             if (cutOffTooOften(task, runtime))
+                 return failCutOff(runtime, task, context);
+             const { phase: _, ...request } = task.state.checkpoint;
+-            const { model: ref, thinkingLevel, streamOptions, maxTokens, tail, firstKept, attempt } = request;
++            const { model: ref, streamOptions, maxTokens, tail, firstKept, attempt, shorter } = request;
+             const model = runtime.models.getModel(ref.provider, ref.modelId);
+             if (model === undefined)
+                 return failNoModel(runtime, ref, context);
++            const thinkingLevel = summaryThinking(model, request.thinkingLevel);
+             // The context at `tail` is immutable, so this is the range `select` chose.
+             const view = await runtime.context(runtime.conversationId, context, { at: tail });
+             const cut = view.entries.findIndex((entry) => entry.id === firstKept);
+-            const now = runtime.now();
+-            const messages = [
+-                { role: "system", content: SUMMARIZATION_SYSTEM_PROMPT, timestamp: now },
+-                {
+-                    role: "user",
+-                    content: [{ type: "text", text: summaryPrompt(summarizedMessages(view, cut), task.input.instructions) }],
+-                    timestamp: now,
+-                },
+-            ];
++            const messages = summaryMessages(view, cut, task.input.instructions, runtime.now(), shorter);
+             const { deferred: _deferred, ...forwarded } = streamOptions;
+             const options = {
+                 ...forwarded,
+@@ -135,11 +132,11 @@ export const CompactionTask = defineTask({
              runtime.signal.throwIfAborted();
              const summary = summaryText(message);
              const policy = runtime.settings.retry;
-+            const lost = policy.wait?.(message, attempt);
++            const lost = await policy.wait?.(message, attempt);
              const retry = message.stopReason === "error" &&
 -                isRetryableAssistantError(message) &&
                  policy.enabled &&
@@ -34,7 +83,7 @@ index c403297..fc2c4d0 100644
              await runtime.commit(async (tx, current) => {
                  await recordUsage(tx, runtime.conversationId, "models", `${message.provider}/${message.model}`, message.usage);
                  const live = await tx.doc(LiveDoc, runtime.conversationId);
-@@ -149,7 +150,7 @@ export const CompactionTask = defineTask({
+@@ -149,9 +146,15 @@ export const CompactionTask = defineTask({
                      const status = compactionStatus(live, runtime.taskId);
                      if (status !== undefined)
                          status.retry = { at: until, error: message.errorMessage ?? "" };
@@ -42,8 +91,61 @@ index c403297..fc2c4d0 100644
 +                    const checkpoint = { phase: "retry", ...request, attempt: lost?.free === true ? attempt - 1 : attempt, until };
                      return { status: "sleeping", checkpoint, until };
                  }
++                // Cut off by the token limit: once more, with more room where the model has it, asking for a shorter one.
++                if (message.stopReason === "length" && shorter === undefined) {
++                    const room = Math.max(maxTokens, Math.min(2 * maxTokens, roomBeside(model, messages)));
++                    const checkpoint = { phase: "summarize", ...request, maxTokens: room, shorter: Math.max(1, Math.floor(maxTokens / 4)) };
++                    return { status: "running", checkpoint };
++                }
                  const text = summaryFailure(message);
-@@ -377,8 +378,13 @@ function truncate(text, maxChars) {
+                 failCompactionStatus(live, runtime.taskId, text);
+                 return {
+@@ -323,10 +326,41 @@ function summaryFailure(message) {
+         return "Summarization attempted to call a tool";
+     return "Summarization produced no text";
+ }
+-/** The summarizer's user message: the serialized conversation, the prompt, and any instructions. */
+-function summaryPrompt(messages, instructions) {
++/** The most a model may write in one reply. */
++function outputLimit(model) {
++    return model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY;
++}
++/** The most it may write after `messages`, leaving 15% for a provider that counts them higher than the estimate. */
++function roomBeside(model, messages) {
++    const input = estimateContextTokens({ messages }).tokens;
++    const room = model.contextWindow > 0 ? model.contextWindow - input - Math.max(4096, Math.ceil(0.15 * input)) : Number.POSITIVE_INFINITY;
++    return Math.min(room, outputLimit(model));
++}
++/**
++ * The summary's token limit: `SUMMARY_TOKENS`, at most an eighth of the window so that the summary leaves room to work
++ * in, and what fits beside the text it summarizes. Never under what the reserve gives: the limit before, which a larger
++ * `reserveTokens` still raises.
++ */
++function summaryRoom(model, reserveTokens, messages) {
++    const most = model.contextWindow > 0 ? Math.min(SUMMARY_TOKENS, Math.floor(model.contextWindow / 8)) : SUMMARY_TOKENS;
++    return Math.max(Math.min(Math.floor(0.8 * reserveTokens), outputLimit(model)), Math.min(most, roomBeside(model, messages)));
++}
++/** Little thinking for a summary: it shares the token limit with the text. Never more than the conversation's own. */
++function summaryThinking(model, level) {
++    return level === "off" || level === "minimal" ? level : clampThinkingLevel(model, "low");
++}
++/** The summarization request over the entries before `cut`; `words` is the size asked for after a cut-off. */
++function summaryMessages(view, cut, instructions, timestamp, words) {
++    return [
++        { role: "system", content: SUMMARIZATION_SYSTEM_PROMPT, timestamp },
++        { role: "user", content: [{ type: "text", text: summaryPrompt(summarizedMessages(view, cut), instructions, words) }], timestamp },
++    ];
++}
++/** The summarizer's user message: the serialized conversation, the prompt, any instructions and any size. */
++function summaryPrompt(messages, instructions, words) {
+     const focus = instructions === undefined ? "" : `\n\nAdditional focus: ${instructions}`;
+-    return `<conversation>\n${serializeConversation(messages)}\n</conversation>\n\n${SUMMARIZATION_PROMPT}${focus}`;
++    const size = words === undefined ? "" : `\n\nAn earlier attempt was cut off by its length limit. Write a complete summary of at most ${words} words, keeping what the next steps need.`;
++    return `<conversation>\n${serializeConversation(messages)}\n</conversation>\n\n${SUMMARIZATION_PROMPT}${focus}${size}`;
+ }
+ /**
+  * Messages as plain text, so the summarizer reads a transcript instead of continuing it. System messages are omitted.
+@@ -377,8 +411,13 @@ function truncate(text, maxChars) {
      return `${text.slice(0, maxChars)}\n\n[... ${text.length - maxChars} more characters truncated]`;
  }
  /** Place a summary supplied by a hook in its own commit. */
@@ -59,7 +161,7 @@ index c403297..fc2c4d0 100644
  }
  /**
   * Place the summary entry and complete (spec §8.7). A blocking compaction, owned by its generation, appends it: the
-@@ -386,7 +392,7 @@ async function place(runtime, firstKept, summary, context) {
+@@ -386,7 +425,7 @@ async function place(runtime, firstKept, summary, context) {
   * idle, otherwise at the next boundary, or settled `stale`.
   * REMINDER: nothing else may append to a busy conversation, so every non-blocking summary goes through admission.
   */
@@ -68,7 +170,7 @@ index c403297..fc2c4d0 100644
      removeCompactionStatus(live, runtime.taskId);
      delete live.compactionFailure;
      const text = `${SUMMARY_PREFIX}${summary}${SUMMARY_SUFFIX}`;
-@@ -394,7 +400,7 @@ async function placeSummary(tx, runtime, current, live, firstKept, summary) {
+@@ -394,7 +433,7 @@ async function placeSummary(tx, runtime, current, live, firstKept, summary) {
          kind: CompactionEntry.kind,
          head: firstKept,
          model: [{ role: "user", content: [{ type: "text", text }], timestamp: runtime.now() }],
@@ -78,7 +180,7 @@ index c403297..fc2c4d0 100644
      const result = current.owner === undefined
          ? {
 diff --git a/node_modules/@earendil-works/pi-durable/dist/harness/generation.js b/node_modules/@earendil-works/pi-durable/dist/harness/generation.js
-index cb9461c..57eeca2 100644
+index cb9461c..7aa4758 100644
 --- a/node_modules/@earendil-works/pi-durable/dist/harness/generation.js
 +++ b/node_modules/@earendil-works/pi-durable/dist/harness/generation.js
 @@ -153,6 +153,11 @@ export const GenerationTask = defineTask({
@@ -116,7 +218,7 @@ index cb9461c..57eeca2 100644
      }
      const policy = settings.retry;
 +    // The host's word on a failure of the network (`retry.wait`): how long to wait, and whether it is free.
-+    const lost = overflow ? undefined : policy.wait?.(message, attempt);
++    const lost = overflow ? undefined : await policy.wait?.(message, attempt);
      // An overflow is never retried: only a compaction can make the next request fit.
      const retry = message.stopReason === "error" &&
          !overflow &&
@@ -135,7 +237,8 @@ index cb9461c..57eeca2 100644
 +        if (!(retry && lost?.free === true && message.content.length === 0))
 +            await appendAssistant(tx, conversationId, message);
          if (failure === undefined) {
-             live.generation = { attempt, retry: { at: until, error: message.errorMessage ?? "" } };
+-            live.generation = { attempt, retry: { at: until, error: message.errorMessage ?? "" } };
++            live.generation = { attempt, retry: { at: until, error: lost?.error ?? message.errorMessage ?? "" } };
              const checkpoint = {
                  phase: "retry",
 -                attempt,
@@ -187,19 +290,23 @@ index cb9461c..57eeca2 100644
   * The round's tools are terminal: ask the `afterTools` hooks, and wait for the tasks they ask for in `afterTools`, or
   * end the round now.
 diff --git a/node_modules/@earendil-works/pi-durable/dist/harness/types.d.ts b/node_modules/@earendil-works/pi-durable/dist/harness/types.d.ts
-index b122613..ed0257c 100644
+index b122613..eec1f5e 100644
 --- a/node_modules/@earendil-works/pi-durable/dist/harness/types.d.ts
 +++ b/node_modules/@earendil-works/pi-durable/dist/harness/types.d.ts
-@@ -598,6 +598,8 @@ export type ConversationStreamOptions = {
+@@ -596,8 +596,12 @@ export type ConversationStreamOptions = {
+         window?: "15m" | "1h" | "24h";
+     };
  };
++/** What the host says about a failed attempt (`ConversationRetryPolicy.wait`). */
++export type RetryWait = { readonly ms: number; readonly free: boolean; readonly error?: string };
  /** Durable generation attempt retries; the JSON shape of pi-ai `RetryPolicy`. */
  export type ConversationRetryPolicy = {
-+    /** Asked first about each failed attempt: a wait of `ms`, `free` when it uses up no attempt; undefined for the policy below. */
-+    readonly wait?: (message: AssistantMessage, attempt: number) => { readonly ms: number; readonly free: boolean } | undefined;
++    /** Asked first about each failed attempt: a wait of `ms`, `free` when it uses up no attempt, `error` what to show meanwhile; undefined for the policy below. */
++    readonly wait?: (message: AssistantMessage, attempt: number) => RetryWait | undefined | Promise<RetryWait | undefined>;
      enabled: boolean;
      maxRetries: number;
      baseDelayMs: number;
-@@ -1130,6 +1132,8 @@ export interface CompactionHooks {
+@@ -1130,6 +1134,8 @@ export interface CompactionHooks {
       * first entry kept verbatim.
       */
      beforeCompact(compaction: {
@@ -208,7 +315,7 @@ index b122613..ed0257c 100644
          readonly reason: CompactionReason;
          readonly entries: readonly EntryRecord[];
          readonly messages: readonly Message[];
-@@ -1140,6 +1144,8 @@ export interface CompactionHooks {
+@@ -1140,6 +1146,8 @@ export interface CompactionHooks {
      } | {
          readonly kind: "summary";
          readonly summary: string;

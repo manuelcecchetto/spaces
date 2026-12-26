@@ -157,3 +157,22 @@ test("layout revisions cannot overwrite concurrent edits and roll back failed vi
 	await assert.rejects(replaceView("revision", original, view("// stale")), /changed/);
 	assert.equal(readFileSync(file, "utf8"), view("// new"));
 });
+
+test("a view is checked however its export is written, and a folder already gone holds up nothing else", async () => {
+	const main = join(app, "spaces", "list", "main.js");
+	writeFileSync(join(app, "checks.json"), "{}");
+	for (const source of ['  export default class List extends View { /* BROKEN */ }', "export default listSpace({ /* BROKEN */ });"]) {
+		writeFileSync(main, `export const name = "List";\nexport const icon = "list";\n${source}\n`);
+		await assert.rejects(publish("A view that throws", ["spaces/list"]), /it threw/);
+	}
+	writeFileSync(main, view(""));
+	const work = join(home, "work");
+	mkdirSync(work);
+	writeFileSync(join(app, "spaces", "list", "SPACE.md"), `---\ndescription: x\nfolder: ${work}\n---\n`);
+	assert.ok(await publish("A folder", ["spaces/list", "checks.json"]));
+	rmSync(work, { recursive: true });
+	writeFileSync(join(app, "theme.js"), "export const accent = '#123456';\n");
+	assert.ok(await publish("Something else", ["theme.js"]));
+	writeFileSync(join(app, "spaces", "list", "SPACE.md"), `---\ndescription: x\nfolder: ${work}-2\n---\n`);
+	await assert.rejects(publish("Another that is not there", ["spaces/list"]), /does not exist/);
+});

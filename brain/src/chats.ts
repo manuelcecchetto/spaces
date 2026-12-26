@@ -33,12 +33,14 @@ import {
 	type TranscriptView,
 	UsageDoc,
 } from "@earendil-works/pi-durable";
-import { type Turn, runName, inputOf, outputOf, placed, reduce, SAID, type Said, type WindowOf } from "./chat.ts";
+import { cut, type Turn, runName, inputOf, outputOf, placed, reduce, SAID, type Said, type WindowOf } from "./chat.ts";
 import { type Asked, type Choice, deliverAnswer } from "./calls.ts";
 import { forModel, pictureAt, type Upload, upload } from "./files.ts";
 import { CHATS_KEPT, type Config } from "./home.ts";
+import { forgetDraft } from "./drafts.ts";
 import { REPLAY_LIMIT } from "./data.ts";
 import { LOCAL_MODEL } from "./on-device.ts";
+import { device, writerDevice } from "./device.ts";
 import { caller, type Json } from "./rpc.ts";
 import { Ledger, type Patch, type Viewed } from "./patches.ts";
 import { current, has, publish, seed } from "./topics.ts";
@@ -79,7 +81,7 @@ type Meta = {
  * joins work already under way. `onAbort: "keep"` keeps it queued when the person presses Stop (the next run answers
  * it), for a message its sender cannot take back, such as another agent's.
  */
-export type SendMode = { readonly whenBusy?: "steer" | "followUp" | "reject"; readonly whenIdle?: "reject"; readonly onAbort?: "keep" };
+export type SendMode = { readonly whenBusy?: "steer" | "followUp" | "reject"; readonly whenIdle?: "reject"; readonly onAbort?: "keep"; /** A new conversation of the space, whichever it uses. */ readonly fresh?: true };
 
 /** What the person picked for one conversation in its prompt field. */
 export type Picked = { model?: string; thinkingLevel?: NonNullable<Config["thinkingLevel"]> };
@@ -276,10 +278,14 @@ export class ChatStore {
 			const first = (await conversation?.entries({ order: "ascending" }, 20, undefined, this.context))?.items.find(
 				(entry) => entry.kind === SAID,
 			);
-			const text = (first?.data as Said | undefined)?.text.trim().split("\n")[0].slice(0, 80);
-			if (text) ((meta.title = text), (changed = true));
+			const text = (first?.data as Said | undefined)?.text.trim().split("\n")[0];
+			if (text) ((meta.title = cut(text, 80)), (changed = true));
 		}
 		if (changed) await this.save();
+	}
+
+	hasChat(id: number): boolean {
+		return this.metas.some(meta => meta.id === id);
 	}
 
 	/** Whether there is any conversation yet. */
@@ -362,7 +368,7 @@ export class ChatStore {
 	}
 	private async conversation(id: number): Promise<Conversation> {
 		const conversation = await this.harness.conversation(id as ConversationId, this.context);
-		if (conversation === undefined || !(this.metas.some((meta) => meta.id === id) || this.isRun(id))) throw new Error(`there is no chat ${id}`);
+		if (conversation === undefined || !(this.hasChat(id) || this.isRun(id))) throw new Error(`there is no chat ${id}`);
 		return conversation;
 	}
 
@@ -576,6 +582,7 @@ export class ChatStore {
 		connected?: { check: () => void; model: string; updatedAt: number },
 	): Promise<number> {
 		const by = caller();
+		const via = device();
 		const place = here ?? whereIs(by);
 		// Refused before anything is made: a new conversation is idle.
 		if (id === undefined && space === undefined && mode.whenIdle === "reject") throw new Error("A message that only joins work under way needs a conversation that works.");
@@ -609,8 +616,9 @@ export class ChatStore {
 		try {
 		try {
 		if (id === undefined && space !== undefined) {
-			id = this.using(space);
-			const choice = await chooseConversation({
+			// Asked for within this turn, not by emptying `inUse` before it: two at once each get their own.
+			id = mode.fresh ? undefined : this.using(space);
+			const choice = mode.fresh ? "new" : await chooseConversation({
 				space,
 				using: id ?? null,
 				chats: this.metas
@@ -707,7 +715,7 @@ export class ChatStore {
 		const said: Said = {
 			text: shown ?? text,
 			ref: reference ?? randomBytes(6).toString("hex"),
-			by,
+			by, via,
 			...(steer ? { steer } : {}),
 			...(followUp ? { followUp } : {}),
 			...(attached.length > 0 ? { files: attached.map((file) => file.src) } : {}),
@@ -866,10 +874,41 @@ export class ChatStore {
 
 	/** Who wrote last in a conversation ("host", a device's id), from its messages; undefined for none. */
 	async lastWriter(id: number): Promise<string | undefined> {
+		return (await this.lastSaid(id))?.by;
+	}
+
+	// Only placed inputs count: a queued follow-up can still be withdrawn. Key by submission
+	// so a steer replaces the grant but a long tool round never re-reads the message or its images.
+	private readonly grants = new Map<number, { input: number; via: Promise<string | null | undefined> }>();
+	async agentDevice(id: number): Promise<string | null | undefined> {
+		const current = await this.harness.commit(async tx => {
+			const run = (await tx.doc(LiveDoc, id as ConversationId)).run;
+			const input = run?.inputs.at(-1);
+			if (input === undefined) return;
+			const known = this.grants.get(id);
+			if (known?.input === input) return known;
+			const submission = await tx.submission(input);
+			const entry = submission && "entry" in submission && submission.entry !== undefined ? await tx.entry(submission.entry) : undefined;
+			return { input: Number(input), via: entry?.kind === SAID ? Promise.resolve(writerDevice(entry.data as unknown as Said)) : undefined };
+		}, this.context);
+		if (!current) return undefined;
+		// A continue or an app nudge has no message of its own. Look back once, never at a parent.
+		const via = current.via ?? this.lastSaid(id).then(writerDevice);
+		this.grants.set(id, { input: current.input, via });
+		return via;
+	}
+
+	private async lastSaid(id: number): Promise<Said | undefined> {
 		const conversation = await this.harness.conversation(id as ConversationId, this.context);
-		const page = await conversation?.entries({ order: "descending" }, 200, undefined, this.context);
-		const said = page?.items.find((entry) => entry.kind === SAID && typeof (entry.data as Said | undefined)?.by === "string");
-		return (said?.data as Said | undefined)?.by;
+		if (!conversation) return undefined;
+		let cursor;
+		do {
+			const page = await conversation.entries({ order: "descending" }, 200, cursor, this.context);
+			const said = page.items.find((entry) => entry.kind === SAID);
+			if (said) return said.data as Said | undefined;
+			cursor = page.next;
+		} while (cursor != null);
+		return undefined;
 	}
 
 	/** The person's answer to the question a conversation is waiting on. */
@@ -928,7 +967,7 @@ export class ChatStore {
 	async rename(id: number, title: string): Promise<void> {
 		const meta = this.metas.find((meta) => meta.id === id);
 		if (meta === undefined) throw new Error(`there is no chat ${id}`);
-		meta.title = title.trim().slice(0, 80) || meta.title;
+		meta.title = cut(title.trim(), 80) || meta.title;
 		await this.save();
 	}
 
@@ -1230,6 +1269,7 @@ export class ChatStore {
 		// The space goes back to its latest conversation.
 		if (space !== undefined && this.inUse[space] === id) delete this.inUse[space];
 		await this.save();
+		forgetDraft(id);
 	}
 }
 

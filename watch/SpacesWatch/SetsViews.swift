@@ -86,13 +86,13 @@ struct SetsStart: View {
 
     func load() async {
         do {
-            let value = try await Brain.shared.call("watch.plan", ["space": space.id])
+            let value = try await Brain.shared.call("watch.plan", ["space": space.id], from: space.computer)
             guard let value, JSONSerialization.isValidJSONObject(value) else { throw BrainError.failed("The Mac sent no plan.") }
             plan = try JSONDecoder().decode(Plan.self, from: JSONSerialization.data(withJSONObject: value))
-            if let data = try? JSONEncoder().encode(plan) { UserDefaults.standard.set(data, forKey: "plan.\(space.id)") }
+            if let data = try? JSONEncoder().encode(plan) { UserDefaults.standard.set(data, forKey: "plan.\(space.cacheID)") }
         } catch {
             // Out of reach of the phone (a gym in a basement): the plan the watch had last time.
-            if let data = UserDefaults.standard.data(forKey: "plan.\(space.id)"), let kept = try? JSONDecoder().decode(Plan.self, from: data) {
+            if let data = UserDefaults.standard.data(forKey: "plan.\(space.cacheID)"), let kept = try? JSONDecoder().decode(Plan.self, from: data) {
                 plan = kept
             } else {
                 problem = error.localizedDescription
@@ -149,7 +149,7 @@ final class SetsRun: ObservableObject {
         ]
         done.append(record)
         WKInterfaceDevice.current().play(.success)
-        Task { do { try await Brain.shared.add(space.saveKey, [record]) } catch { problem = error.localizedDescription } }
+        Task { do { try await Brain.shared.add(space.saveKey, [record], from: space.computer) } catch { problem = error.localizedDescription } }
         if set < current.sets {
             set += 1
         } else if exercise + 1 < split.exercises.count {
@@ -192,7 +192,7 @@ final class SetsRun: ObservableObject {
             "from": "watch",
         ]
         guard !done.isEmpty, let key = space.sessions else { return }
-        do { try await Brain.shared.add(key, [session]) } catch { problem = error.localizedDescription }
+        do { try await Brain.shared.add(key, [session], from: space.computer) } catch { problem = error.localizedDescription }
     }
 }
 

@@ -10,7 +10,7 @@ import { type CompactionSettings, Harness } from "@earendil-works/pi-durable";
 import { requireLocal, borrowedGate, borrowedModels, borrowedSpace, stopBorrowed } from "./borrowed-agent.ts";
 import { borrowAgent, borrowChat, type BorrowHost } from "./borrow-chat.ts";
 import { engineSettings } from "./engine.ts";
-import { waitForConnection } from "./connection-loss.ts";
+import { waitOrProbe } from "./connection-loss.ts";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { countSkills, createAgentRegistry } from "./agent.ts";
@@ -28,8 +28,8 @@ import { runCommand, settleCommands, stopAll, stopCommand, type CommandsHost } f
 import { cut } from "./chat.ts";
 import { type AgentChoice, asChange, attachedNote, ChatOperations, ChatStore, type Picked, type SendMode } from "./chats.ts";
 import { webReferences } from "./web-references.ts";
-import { recover, listKeys, aboutData, addData, insertData, deliverData, dataKey, deleteData, describeKeys, editData, edits, getData, loadData, setData } from "./data.ts";
-import { choose, keep, pick, picked, receive, UPLOADS, upload } from "./files.ts";
+import { recover, listKeys, aboutData, addData, commitData, insertData, deliverData, dataKey, deleteData, describeKeys, editData, edits, getData, loadData, setData } from "./data.ts";
+import { choose, keep, pick, picked, receive, receivePiece, receivePieces, UPLOADS, upload } from "./files.ts";
 import { APP, CONFIG, type Config, HOME, LIVE, readConfig, SETTINGS_KEPT, SOCKET, STORAGE, writeConfig } from "./home.ts";
 import { modelName } from "./model-name.ts";
 import { addAccount, answerLogin, cancelLogin, check, listProviders, loadProviders, type LoginHost, logout, providerName, removeAccount, renameAccount, seedLogin, startLogin, syncAccounts } from "./providers.ts";
@@ -41,6 +41,7 @@ import { startRemote } from "./remote.ts";
 import { startMultiplayer } from "./multiplayer.ts";
 import { connectionInference } from "./connections/provider.ts";
 import { startDesktop } from "./desktop.ts";
+import { startThrough } from "./through.ts";
 import { startShown } from "./shown.ts";
 import { repairLiveDocuments } from "./recover.ts";
 import { LOCAL, LOCAL_MODEL, localChoice } from "./on-device.ts";
@@ -286,6 +287,7 @@ async function settings(): Promise<Json> {
 let harness: Harness;
 let chats: ChatStore;
 let runStore: RunStore;
+const agentDevice = async (chat: number) => runStore.has(chat) ? runStore.deviceOf(chat) : chats.agentDevice(chat);
 /** The home held conversations or spaces when the brain started: its person needs no introduction. */
 let used = false;
 const { registry, refresh: refreshApp } = createAgentRegistry({
@@ -312,6 +314,7 @@ const { registry, refresh: refreshApp } = createAgentRegistry({
 	park: (chat, question) => chats.park(chat, question),
 	unpark: (chat, id) => chats.unpark(chat, id),
 	writer: (chat) => chats.lastWriter(chat),
+	agentDevice,
 });
 /** Settings shows the brain's state once it is seeded; a change before that is in the first value. */
 let settingsSeeded = false;
@@ -338,6 +341,7 @@ applyCodeMode(registry);
 // The additions' hooks are in the registry before the Harness opens: the engine runs a held call's gates again when it
 // opens, and they wait there for the files to load (`ready` in additions.ts) instead of letting the call through.
 startAdditions(registry, {
+	agentDevice,
 	// A run of `agent.run` works for its space too, as its hooks and tools are told.
 	spaceOf: (chat) => chats?.spaceOf(chat) ?? borrowedSpace(chat) ?? runStore?.spaceOf(chat),
 	windowOf: (model) => windows.get(model),
@@ -396,7 +400,7 @@ harness = await Harness.open(
 		settings: () => {
 			const policy = engineSettings(readConfig().engine);
 			// The local provider fits recent turns itself. A coding-agent summary alone can exceed its window.
-			return { ...policy, retry: { ...policy.retry, wait: waitForConnection }, compaction: { ...policy.compaction, modelOverrides: { [LOCAL_MODEL]: { enabled: false }, ...policy.compaction?.modelOverrides } } };
+			return { ...policy, retry: { ...policy.retry, wait: waitOrProbe }, compaction: { ...policy.compaction, modelOverrides: { [LOCAL_MODEL]: { enabled: false }, ...policy.compaction?.modelOverrides } } };
 		},
 		env: ({ cwd }) => new NodeExecutionEnv({ cwd: cwd ?? APP }),
 		onReport: (report) => console.error("report", JSON.stringify(report)),
@@ -730,7 +734,7 @@ handle(
 			placeOf(params.here),
 		));
 	},
-	"Sends a message: { text, chat? | space?, files?, shown?, model?, thinkingLevel?, reference?, op?, here?, whenBusy?: \"steer\" (default) | \"followUp\" | \"reject\", whenIdle?: \"reject\", onAbort?: \"keep\" } gives the chat's id.",
+	"Sends a message: { text, chat? | space?, files?, shown?, model?, thinkingLevel?, reference?, op?, here?, whenBusy?: \"steer\" (default) | \"followUp\" | \"reject\", whenIdle?: \"reject\", onAbort?: \"keep\", fresh?: true (a new conversation of the space) } gives the chat's id.",
 );
 /** Snapshot taken when Send was pressed. Only the location fields of a window, never its claimed identity. */
 function placeOf(raw: Json | undefined) {
@@ -755,7 +759,7 @@ function sendMode(params: Record<string, Json>): SendMode {
 	const whenBusy = pickOne("whenBusy", ["steer", "followUp", "reject"] as const);
 	const whenIdle = pickOne("whenIdle", ["reject"] as const);
 	const onAbort = pickOne("onAbort", ["keep", "withdraw"] as const);
-	return { ...(whenBusy ? { whenBusy } : {}), ...(whenIdle ? { whenIdle } : {}), ...(onAbort === "keep" ? { onAbort } : {}) };
+	return { ...(whenBusy ? { whenBusy } : {}), ...(whenIdle ? { whenIdle } : {}), ...(onAbort === "keep" ? { onAbort } : {}), ...(params.fresh === true ? { fresh: true } : {}) };
 }
 // Files the person hands over: chosen in the system's dialog, or by their paths (what was dropped on the window).
 handle("files.pick", async (params) =>
@@ -768,13 +772,19 @@ handle("files.keep", async (params) => (await keep(paths(params))) as unknown as
 // Files a phone sent with their bytes, its photos: it has no path the Mac can read.
 handle("files.receive", (params) => chatOps.run(undefined, "files.receive", params.op, async () => {
 	const files = Array.isArray(params.files) ? params.files : [];
+	const whole = files.flatMap((file) =>
+		file !== null && typeof file === "object" && !Array.isArray(file) && typeof file.name === "string" && typeof file.length === "number" ? [{ name: file.name, length: file.length }] : [],
+	);
+	if (whole.length > 0) return (await receivePieces(`${caller()}/${string(params, "op")}`, whole)) as unknown as Json;
 	const sent = files.flatMap((file) =>
 		file !== null && typeof file === "object" && !Array.isArray(file) && typeof file.name === "string" && typeof file.data === "string"
 			? [{ name: file.name, data: file.data }]
 			: [],
 	);
 	return (await receive(sent)) as unknown as Json;
-}, { retryFailure: true }), "Keeps files sent with their bytes, as a phone's photos are: { op?, files: [{ name, data (base64) }] } gives the uploads.");
+}, { retryFailure: true }), "Keeps files sent with their bytes, as a phone's photos are: { op?, files: [{ name, data (base64) }] } gives the uploads; large ones come before it by files.piece.");
+handle("files.piece", (params) => receivePiece(`${caller()}/${string(params, "op")}`, Number(params.file), Number(params.at), typeof params.data === "string" ? params.data : ""),
+	"The next piece of a large file's base64, before files.receive { op, files: [{ name, length }] }: { op, file (its place), at, data } gives how much is here, which is where to go on from.");
 // A kept file opened in the Mac's app for it, as a picture in the chat is when clicked. Only the uploads.
 handle("files.show", (params) => {
 	const file = upload(string(params, "src"));
@@ -1067,13 +1077,18 @@ handle("web.references", async params => webReferences(join(LIVE,"spaces"), stri
 	"This computer only: local clips and opted-in references to { url }. No browsing history.", HOST_ONLY);
 handle("data.get", (params) => getData(harness, string(params, "key"), context), "A data value: { key } gives it, or null when never written.");
 handle("data.set", (params) => setData(harness, string(params, "key"), params.value ?? null, context).then(() => null), "Replaces a data value: { key, value }; every view following it gets the new one, and data.about says who wrote it.");
-handle("data.deliver", (params) => deliverData(harness, string(params, "key"), records(params), string(params, "stream"), params.seq ?? null, context), "Append a delivery once per stream and sequence: { key, records, stream, seq }. Host only.", HOST_ONLY);
+handle("data.deliver", (params) => deliverData(harness, string(params, "key"), records(params), string(params, "stream"), params.seq ?? null, context, typeof params.digest === "string" ? params.digest : undefined), "Append a delivery once per stream, sequence and optional request digest: { key, records, stream, seq, digest? }. Host only.", HOST_ONLY);
 handle("data.insert", (params) => insertData(harness, string(params, "key"), params.record ?? null, context), "Insert one record unless its id already exists: { key, record }. Gives whether inserted.");
 handle("data.add", (params) => addData(harness, string(params, "key"), records(params), context), "Adds records to the end of the list a key holds (starting it when empty): { key, records: [...] }, keeping records others add at the same time.");
 handle(
 	"data.edit",
 	(params) => editData(harness, string(params, "key"), edits(params.edits), context),
 	"Changes records of the list a key holds by their id, in one commit: { key, edits: [{ id, set?: { field: value }, remove?: true }] }; a field set to null is taken off. Gives how many records changed. Two writers editing at once both keep their change, which data.get then data.set cannot promise.",
+);
+handle(
+	"data.commit",
+	(params) => commitData(harness, params, context) as Promise<Json>,
+	"Several data writes as one, made only if what was read is still so: { expect?: [{ key, value } | { key, id, fields? }], writes: [{ key, set } | { key, add: [record] } | { key, edit: [{ id, set?, remove? }] } | { key, insert: record }] }. Gives { ok: true, changed: [key] }, or { ok: false, conflicts: [{ key, id?, now }] } with nothing written. A final separate object set with withResult:true stores the preceding writes’ success as result.",
 );
 handle(
 	"data.keys",
@@ -1094,6 +1109,8 @@ handle(
 // kept out of the list of chats, but recorded on the `runs` topic and readable as a chat is (`runs.ts`).
 // `model` (`provider/model`) runs it on that model; `id`, a name the caller picks, lets `agent.stop` end it; the rest
 // shapes its agent as a space's `SPACE.md` would. It answers with the text, or `{ text, chat, usage }` with `details`.
+/** The names of runs being started, before the record holds them. */
+const startingRuns = new Set<string>();
 const thinkingOfParams = (params: Record<string, Json>) => THINKING.find((level) => level === params.thinkingLevel);
 handle(
 	"agent.run",
@@ -1104,7 +1121,14 @@ handle(
 		const parent = typeof params.parent === "number" && Number.isSafeInteger(params.parent) ? params.parent : asker === undefined ? null : Number(asker);
 		const space = typeof params.space === "string" ? params.space : undefined;
 		const id = typeof params.id === "string" && params.id !== "" ? params.id : undefined;
-		if (id !== undefined && runStore.chatOf(id) !== undefined) throw new Error(`a session named "${id}" is already running`);
+		if (id !== undefined && (startingRuns.has(id) || runStore.chatOf(id) !== undefined)) throw new Error(`a session named "${id}" is already running`);
+		// Kept from here until the record holds it: a second press while this one starts is refused, not run beside it.
+		if (id !== undefined) startingRuns.add(id);
+		let chat: number;
+		try {
+		// A paired caller cannot borrow another conversation's rights by naming it as parent.
+		const via = device() ?? (asker !== undefined ? await agentDevice(Number(asker))
+			: by === "host" && parent !== null ? await agentDevice(parent) : null);
 		const ask: RunAsk = {};
 		if (typeof params.model === "string" && params.model !== "") ask.model = params.model;
 		const thinking = thinkingOfParams(params);
@@ -1131,7 +1155,7 @@ handle(
 		const choice = await agent(space, undefined, ask);
 		if (files.length && choice.model?.provider === LOCAL) throw new Error("On this Mac only reads text. Paste the words or choose another model.");
 		const session = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: asChange(choice) }, context);
-		const chat = session.id as number;
+		chat = session.id as number;
 		let words = string(params, "prompt");
 		if (files.length > 0) words += `\n\n${attachedNote(files)}`;
 		const pictures = await Promise.all(files.filter((file) => file.image).map(forModel));
@@ -1142,11 +1166,15 @@ handle(
 			space: space ?? null,
 			parent,
 			by,
+			...(via === undefined ? {} : { via }),
 			title: cut(string(params, "prompt").trim().split("\n")[0] ?? "", 80),
 			model: choice.model === undefined ? null : `${choice.model.provider}/${choice.model.modelId}`,
 			startedAt: Date.now(),
 			submission: submission.id as unknown as number,
 		});
+		} finally {
+			if (id !== undefined) startingRuns.delete(id);
+		}
 		const { text, usage } = await runStore.settle(chat);
 		return params.details === true ? { text, chat, usage } : text;
 	},
@@ -1197,7 +1225,10 @@ void pagesRoot().catch((error: unknown) => console.error(`the spaces' pages cann
 const commandsHost: CommandsHost = {
 	harness: () => harness,
 	context,
-	folder: (space) => workOf(space, LIVE, listSpaces(), APP).folder,
+	folder: (space) => {
+		const work = workOf(space, LIVE, listSpaces(), APP);
+		return work.folder ?? work.gone;
+	},
 	exists: (space) => listSpaces().includes(space),
 };
 handle("commands.run", (params) =>
@@ -1218,7 +1249,8 @@ await loadAdditions(await head());
 whenLive((commit) => void loadAdditions(commit));
 
 startRemote();
-startShown();
+startShown(id => chats.hasChat(id));
+const stopThrough = startThrough();
 startDesktop();
 startMultiplayer(harness, context, connectionInference(models));
 // The crash logs of earlier runs: reported, or waiting for the person's answer (`crash-reports.ts`).
@@ -1317,6 +1349,7 @@ mark("settled");
 /** Ends the brain in order, once the host closed stdin (`main.ts`). */
 export async function stop(): Promise<void> {
  workspace?.stop();
+	stopThrough();
 	stopListening();
 	await harness.close(context);
 }

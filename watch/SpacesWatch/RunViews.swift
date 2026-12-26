@@ -173,7 +173,7 @@ struct TrackerView: View {
         record["label"] = button.label
         record["from"] = "watch"
         Task {
-            do { try await Brain.shared.add(space.saveKey, [record]); said = "Added \(button.label)" }
+            do { try await Brain.shared.add(space.saveKey, [record], from: space.computer); said = "Added \(button.label)" }
             catch { said = error.localizedDescription }
         }
     }

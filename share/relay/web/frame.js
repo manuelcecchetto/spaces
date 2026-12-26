@@ -12,9 +12,15 @@
 function bridge(space, theme) {
   return `(() => {
   let n = 0; const waiting = new Map(); const follows = new Map(); const themeHandlers = [];
-  const ask = (method, params) => new Promise((resolve, reject) => { const id = ++n; waiting.set(id, { resolve, reject }); parent.postMessage({ spacesFrame: "call", id, method, params }, "*"); });
+  const seen = new Map();
+  const ask = (method, params) => new Promise((resolve, reject) => {
+    const id = ++n;
+    waiting.set(id, { resolve, reject });
+    parent.postMessage({ spacesFrame: "call", id, method, params, seen: Object.fromEntries(seen) }, "*");
+  });
   addEventListener("message", (event) => {
     const m = event.data; if (!m || event.source !== parent) return;
+    if (m.n !== undefined) seen.set(m.key, m.n);
     if (m.spacesFrame === "answer") { const w = waiting.get(m.id); if (!w) return; waiting.delete(m.id); m.error ? w.reject(new Error(m.error)) : w.resolve(m.value); }
     if (m.spacesFrame === "value") for (const [id, one] of follows) if (one.key === m.key) one.onValue(m.value);
   });
@@ -34,8 +40,18 @@ function bridge(space, theme) {
       set: (key, value) => ask("data.set", { key, value: value === undefined ? null : value }),
       add: (key, ...records) => ask("data.add", { key, records }),
       edit: (key, edits) => ask("data.edit", { key, edits }),
+      insert: (key, record) => ask("data.insert", { key, record }),
+      commit: (request) => ask("data.commit", { ...request, expect: JSON.parse(JSON.stringify(request.expect ?? [], (_, v) => v === undefined ? null : v)) }),
       about: () => Promise.resolve(null),
-      follow: (key, onValue) => { const id = ++f; follows.set(id, { key, onValue }); ask("data.get", { key }).then((v) => follows.has(id) && onValue(v)); return () => follows.delete(id); },
+      follow: (key, onValue) => {
+        const id = ++f;
+        follows.set(id, { key, onValue });
+        ask("data.follow", { key }).then((v) => follows.has(id) && onValue(v));
+        return () => {
+          follows.delete(id);
+          if (![...follows.values()].some(one => one.key === key)) ask("data.unfollow", { key });
+        };
+      },
     },
     changes: () => () => {},
     me: () => ask("remote.me", {}),
@@ -62,7 +78,7 @@ const TYPES = { js: "text/javascript", css: "text/css", html: "text/html", png: 
 const typeOf = (rel) => TYPES[rel.split(".").pop().toLowerCase()] ?? "application/octet-stream";
 
 /**
- * Shows the page in a frame. `files`: { rel → bytes } of spaces/<id>/web/; `host`: { call(method, params) → value,
+ * Shows the page in a frame. `files`: { rel → bytes } of spaces/<id>/web/; `host`: { call(method, params, seen) → value, get(key) → { n, value },
  * follow(key, onValue) } from client.js. Gives the frame element.
  *
  * Everything goes into one document (`srcdoc`): an opaque frame may load nothing of this page's origin, blob: URLs
@@ -106,7 +122,6 @@ export function showPage(space, files, host) {
   document.body.append(frame);
   document.body.classList.add("framed");
 
-  const watching = new Set();
   addEventListener("message", async (event) => {
     const m = event.data;
     if (event.source !== frame.contentWindow || !m || m.spacesFrame !== "call") return;
@@ -114,11 +129,12 @@ export function showPage(space, files, host) {
     let error = null;
     try {
       const key = typeof m.params?.key === "string" ? m.params.key : null;
-      if (key && !watching.has(key)) {
-        watching.add(key);
-        host.follow(key, (now) => frame.contentWindow?.postMessage({ spacesFrame: "value", key, value: now }, "*"));
+      if (key && (m.method === "data.get" || m.method === "data.follow")) {
+        if (m.method === "data.follow") host.follow(key, item => frame.contentWindow?.postMessage({ spacesFrame: "value", key, ...item }, "*"));
+        return frame.contentWindow?.postMessage({ spacesFrame: "answer", id: m.id, key, ...host.get(key) }, "*");
       }
-      value = await host.call(m.method, m.params ?? {});
+      if (m.method === "data.unfollow") host.follow(key, null);
+      else value = await host.call(m.method, m.params ?? {}, m.seen);
     } catch (cause) {
       error = String(cause?.message ?? cause);
     }

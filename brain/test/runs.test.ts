@@ -18,7 +18,7 @@ const { openNodeSqliteStorage } = await import("@earendil-works/pi-durable/stora
 const { obj } = await import("@earendil-works/pi-schema");
 const { hintProblems, parseHint, thinkingOf, toolFilter, toolsOf } = await import("../src/hints.ts");
 const { engineSettings } = await import("../src/engine.ts");
-const { RunStore } = await import("../src/runs.ts");
+const { KEPT, RunStore } = await import("../src/runs.ts");
 const { asChange } = await import("../src/chats.ts");
 const { current } = await import("../src/topics.ts");
 
@@ -165,4 +165,22 @@ test("the brain ships no tool that starts another agent", async () => {
 	// And no tool calls agent.run for the model: only a method the app's views and additions call.
 	for (const file of readdirSync(src).filter((one) => one.endsWith(".ts") && one !== "brain.ts"))
 		assert.ok(!readFileSync(join(src, file), "utf8").includes('"agent.run"'), `${file} reaches agent.run`);
+});
+
+test("a run still at work stays in the record however many start after it", async () => {
+	const harness = await open(join(home, "kept.sqlite"), fauxProvider({ provider: "faux", models: [{ id: "one" }] }));
+	try {
+		const store = new RunStore(harness, context);
+		const start = (chat: number) => store.start({ name: `run-${chat}`, chat, space: null, model: null, startedAt: chat, submission: chat });
+		await start(1);
+		for (let chat = 2; chat <= KEPT + 5; chat++) {
+			await start(chat);
+			await store.fail(chat, "over");
+		}
+		assert.equal(store.chatOf("run-1"), 1);
+		assert.equal(store.has(2), false, "one that ended makes room");
+		assert.equal((current("runs").value as unknown[]).length, KEPT);
+	} finally {
+		await harness.close(context);
+	}
 });

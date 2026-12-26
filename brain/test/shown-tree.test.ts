@@ -79,6 +79,7 @@ test("shown spaces are optional on clients without the desktop constructors", as
 			"gpui-component": present.map(name => `export function ${name}() { return 'ready'; }`).join("\n"),
 			host: "export const shown = () => [{ space: 'chart', fill: true }];",
 			"./lib/brain.js": "export const local = null;",
+			"./lib/bus.js": "export const on = () => {};",
 			"./theme.js": "export const space = null, tone = null, type = null;",
 		};
 		const script = source.replace(/from "([^"]+)";/g, (_, key: string) => `from "${url(modules[key])}";`);

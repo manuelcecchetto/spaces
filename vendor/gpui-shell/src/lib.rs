@@ -97,6 +97,7 @@ pub(crate) mod path;
 pub mod plugin;
 pub mod policy;
 pub(crate) mod render_log;
+mod rich_text;
 pub(crate) mod process;
 pub mod root;
 pub(crate) mod runtime;

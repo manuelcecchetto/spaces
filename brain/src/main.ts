@@ -18,6 +18,7 @@ import { caller, handle, type Json, serve } from "./rpc.ts";
 import { seedSecrets } from "./secrets.ts";
 import { loginEnv } from "./shell.ts";
 import { current, follow, has, seed } from "./topics.ts";
+import { installAtStart } from "./update.ts";
 
 // One brain per home: a second one would write the same storage as the first (`recover.ts`). The window that started
 // this one exits on its own when it cannot hold the home (`src/home_lock.rs`); this covers a brain started another way.
@@ -25,6 +26,13 @@ mark("node runs");
 if (await anotherBrain(SOCKET)) {
 	console.error(`another brain already serves ${HOME}; this one does not start`);
 	process.exit(3);
+}
+
+// A new version downloaded in an earlier run takes this one's place before the window shows anything (`update.ts`).
+if (await installAtStart()) {
+	// The installer ends the window in a moment, and waits for this process too.
+	await new Promise((resolve) => setTimeout(resolve, 1000));
+	process.exit(0);
 }
 
 // A git that works, before the first `git init` (`git.ts`).
@@ -75,7 +83,7 @@ handle("watch", async (params) => {
 	if (typeof params.topic !== "string") throw new Error('"topic" must be a string');
 	// What one device is shown is for that device and this computer only (`shown.ts`).
 	const by = caller();
-	for (const own of ["shown/", "spaces/", "refused/", "ui/", "look/", "stage/"])
+	for (const own of ["shown/", "through/", "spaces/", "refused/", "ui/", "look/", "stage/"])
 		if (params.topic.startsWith(own) && by !== "host" && params.topic !== `${own}${by}`) throw new Error("another device's topic");
 	const rev = typeof params.rev === "number" ? params.rev : 0;
 	return follow(params.topic, rev, typeof params.epoch === "string" ? params.epoch : undefined);

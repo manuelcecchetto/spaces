@@ -8,7 +8,7 @@
 // `host.picked`. What is dropped on the window arrives as `host.dropped`.
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, extname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -224,6 +224,43 @@ export async function receive(files: readonly { name: string; data: string }[]):
 			file.data.length > (LIMIT / 3) * 4 + 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(file.data) ? [] : [{ name: file.name, bytes: Buffer.from(file.data, "base64") }],
 		),
 	);
+}
+
+/** Files coming in pieces (`files.piece`), by who sends them and the operation: each one's base64 length so far. */
+const pieces = new Map<string, { folder: string; lengths: Map<number, number>; at: number }>();
+const forget = (key: string): void => {
+	const one = pieces.get(key);
+	if (one !== undefined) rmSync(one.folder, { recursive: true, force: true });
+	pieces.delete(key);
+};
+
+/**
+ * Takes the next piece of a file's base64 and answers how much of it is here. A piece that does not follow what is here
+ * is not written: the answer says where to go on from, after a lost reply or a restart.
+ */
+export function receivePiece(key: string, file: number, at: number, data: string): number {
+	// What was given up is not told: an hour with nothing new is over.
+	for (const [other, one] of pieces) if (Date.now() - one.at > 3_600_000) forget(other);
+	if (!Number.isInteger(file) || file < 0 || file > 99) throw new Error("Which file?");
+	let mine = pieces.get(key);
+	const had = mine?.lengths.get(file) ?? 0;
+	if (data === "" || at !== had) return had;
+	if (data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw new Error("That is not a piece of a file.");
+	if (had + data.length > (LIMIT / 3) * 4 + 4) throw new Error("That file is too large.");
+	if (mine === undefined) pieces.set(key, (mine = { folder: mkdtempSync(join(tmpdir(), "spaces-pieces-")), lengths: new Map(), at: 0 }));
+	appendFileSync(join(mine.folder, String(file)), Buffer.from(data, "base64"));
+	mine.at = Date.now();
+	mine.lengths.set(file, had + data.length);
+	return had + data.length;
+}
+
+/** Keeps the files whose pieces are all here, each given with the length of its base64. */
+export async function receivePieces(key: string, files: readonly { name: string; length: number }[]): Promise<Upload[]> {
+	const mine = pieces.get(key);
+	if (mine === undefined || files.some((file, at) => mine.lengths.get(at) !== file.length)) throw new Error("Not all of the files arrived.");
+	const kept = await receiveBytes(files.map((file, at) => ({ name: file.name, bytes: readFileSync(join(mine.folder, String(at))) })));
+	forget(key);
+	return kept;
 }
 
 /** Keeps files given as their bytes (what a phone sent, what a space's page made), as `keep` keeps a file. */

@@ -85,7 +85,7 @@ export class ChatActions {
     const fresh = chat === undefined || (chat < 0 && !this.aliases.has(chat) && !this.created.get(chat)?.sent);
     chat ??= this.next--;
     if (fresh && this.created.has(chat)) more = { ...this.created.get(chat).retry, ...more };
-    const ref = `ui:${randomUUID()}`;
+    const ref = more.op ?? `ui:${randomUUID()}`;
     const here = this.place();
     const view = this.view(chat);
     // How it meets work under way (`whenBusy`, `whenIdle`, `onAbort` of chat.send): by default it steers that work.
@@ -93,6 +93,7 @@ export class ChatActions {
     const busyWay = more.whenBusy ?? "steer";
     const entry = { chat, ref, text: more.shown ?? text, files: more.files ?? [], at: Date.now(), steer: view.busy && busyWay === "steer", followUp: view.busy && busyWay === "followUp", keep: more.onAbort === "keep", returnTo: more.returnTo };
     this.pending.set(ref, entry);
+    if (more.op && this.views.has(chat)) this.receive(chat, this.views.get(chat));
     if (fresh) this.created.set(chat, { id: chat, retry: { space: more.space, model: more.model, thinkingLevel: more.thinkingLevel }, title: entry.text.split("\n")[0].slice(0, 80) || "New chat", updatedAt: entry.at, busy: true, ...(more.space ? { space: more.space } : {}) });
     const stopping = this.stops.get(this.resolve(chat));
     // New-chat followups wait for its id; a send after Stop waits for cancellation, so Stop cannot abort the new run.
@@ -128,7 +129,8 @@ export class ChatActions {
     }, (error) => {
       this.pending.delete(ref);
       if (fresh && this.created.has(chat)) this.created.get(chat).sent = undefined;
-      this.event("unsent", { chat: this.resolve(chat), text: entry.text, files: entry.files, ...(entry.returnTo ? { place: entry.returnTo } : {}) });
+      // A field holding its own copy restores that exact version on rejection.
+      if (!more.held) this.event("unsent", { chat: this.resolve(chat), text: entry.text, files: entry.files, ...(entry.returnTo ? { place: entry.returnTo } : {}) });
       this.event("action-error", { text: `The message was not sent; it is back in the field. ${said(error)}` });
       this.changed();
       throw error;
@@ -138,7 +140,7 @@ export class ChatActions {
     // UI callers may fire-and-forget. The failure is already shown and the draft restored.
     void sent.catch(() => {});
     this.changed();
-    return Object.assign(sent, { chat });
+    return Object.assign(sent, { chat, op: ref });
   }
 
   receive(chat, view, revision) {

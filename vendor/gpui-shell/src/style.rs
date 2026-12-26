@@ -173,6 +173,39 @@ const PARAM_STYLES: &[(&str, &str)] = &[
         "Sets the opacity of the element and everything in it, from 0 to 1.",
     ),
     // Spaces: tracking and OpenType features (PATCH.md, "Letter spacing and font features").
+    // Spaces: grid placement (PATCH.md, "Grids and mixed text").
+    (
+        "grid_cols",
+        "Lays the children of a `.grid()` out in this many columns of one width. For uneven columns use 12 and give each child a `col_span`.",
+    ),
+    (
+        "grid_rows",
+        "Gives a `.grid()` this many rows of one height, which needs a height to share; without it each row is as tall as its content.",
+    ),
+    (
+        "col_span",
+        "Makes a child of a `.grid()` take this many columns.",
+    ),
+    (
+        "row_span",
+        "Makes a child of a `.grid()` take this many rows.",
+    ),
+    (
+        "col_start",
+        "Starts a child of a `.grid()` at this column line, counted from 1; a negative number counts from the end.",
+    ),
+    (
+        "col_end",
+        "Ends a child of a `.grid()` at this column line, counted from 1; a negative number counts from the end.",
+    ),
+    (
+        "row_start",
+        "Starts a child of a `.grid()` at this row line, counted from 1; a negative number counts from the end.",
+    ),
+    (
+        "row_end",
+        "Ends a child of a `.grid()` at this row line, counted from 1; a negative number counts from the end.",
+    ),
     (
         "letter_spacing",
         "Sets the room added after every letter, in ems: 0.05 is 5 % of the font size, a negative number tightens. Children inherit it.",
@@ -528,6 +561,14 @@ pub fn apply_param(
         // (`"18px"`, `"120%"`) still goes through the ordinary grammar.
         "line_height" => refinement.line_height(line_height(&arg(args, 0, name)?, name)?),
         "opacity" => refinement.opacity(number!()),
+        "grid_cols" => refinement.grid_cols(tracks(number!(), name)?),
+        "grid_rows" => refinement.grid_rows(tracks(number!(), name)?),
+        "col_span" => refinement.col_span(tracks(number!(), name)?),
+        "row_span" => refinement.row_span(tracks(number!(), name)?),
+        "col_start" => refinement.col_start(grid_line(number!(), name)?),
+        "col_end" => refinement.col_end(grid_line(number!(), name)?),
+        "row_start" => refinement.row_start(grid_line(number!(), name)?),
+        "row_end" => refinement.row_end(grid_line(number!(), name)?),
         "letter_spacing" => {
             let em = number!();
             if !em.is_finite() {
@@ -729,6 +770,24 @@ fn line_height(value: &Bridged, method: &str) -> ShellResult<DefiniteLength> {
         Bridged::Number(multiplier) => Ok(relative(*multiplier as f32)),
         other => definite_length(other, method),
     }
+}
+
+/// How many columns or rows, whole and few: a grid of thousands of tracks is a mistake that would only be slow.
+fn tracks(count: f32, method: &str) -> ShellResult<u16> {
+    if count.fract() != 0. || !(1. ..=100.).contains(&count) {
+        return Err(ShellError::runtime(format!("`{method}` expects a whole number from 1 to 100, got {count}")));
+    }
+    Ok(count as u16)
+}
+
+/// A grid line as CSS counts it: from 1, or from the end when negative. There is no line 0.
+fn grid_line(line: f32, method: &str) -> ShellResult<i16> {
+    if line.fract() != 0. || line == 0. || !(-100. ..=100.).contains(&line) {
+        return Err(ShellError::runtime(format!(
+            "`{method}` expects a grid line: a whole number from 1, or from -1 counting back, got {line}"
+        )));
+    }
+    Ok(line as i16)
 }
 
 fn font_weight(value: f32, method: &str) -> ShellResult<FontWeight> {
@@ -967,6 +1026,18 @@ mod tests {
             .unwrap_err()
             .to_string();
             assert!(error.contains("between 100 and 900"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_grid_takes_whole_counts_and_lines_and_refuses_the_rest() {
+        let set = |name: &str, value: f64| apply_param(name, &[Bridged::Number(value)], StyleRefinement::default());
+        assert_eq!(set("grid_cols", 12.).unwrap(), StyleRefinement::default().grid_cols(12));
+        assert_eq!(set("col_span", 7.).unwrap(), StyleRefinement::default().col_span(7));
+        assert_eq!(set("row_end", -1.).unwrap(), StyleRefinement::default().row_end(-1));
+        for (name, value) in [("grid_cols", 0.), ("grid_cols", 2.5), ("col_span", 1000.), ("col_start", 0.)] {
+            let error = set(name, value).unwrap_err().to_string();
+            assert!(error.contains(name) && error.contains("whole number"), "{error}");
         }
     }
 

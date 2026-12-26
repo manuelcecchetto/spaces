@@ -100,7 +100,7 @@ export class EditRequests {
       }
       if (!link.host && !allowed && !entries.some(a => a.status === "pending" && !a.stale)) {
         rows.push(row(page.document.title + " · up to 10 uses", scope + " · Your reason goes only to the owner.", null,
-          addRow(this.reason, cx, { glyph: "pencil" })));
+          addRow(this.reason, cx, { glyph: "pencil", plain: true })));
         rows.push(row("Duration", null, null, line(
           segmented("edit-duration", ["10","30","60"].map(id => ({ id, label: id + " min" })), this.minutes,
             (id, cx) => { this.minutes = id; cx.notify(); }, cx),

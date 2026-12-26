@@ -28,16 +28,16 @@ final class Spaces: ObservableObject {
     @Published var path: [String] = []
     private var runs: [String: SpaceRun] = [:]
     /// Talk from the top of the list: a conversation of its own, in no space.
-    static let everywhere = HomeSpace(id: "", name: "Spaces", tint: "#4b82f7")
+    var everywhere: HomeSpace { HomeSpace(computer: home?.computer, id: "", name: "Spaces", tint: "#4b82f7") }
 
     /// The run of a space made of screens: one per space while the app is open, so its state and workout outlive
     /// its screens (a rest timer goes on while the person looks at another).
     func run(_ space: WatchSpace) -> SpaceRun {
-        if let known = runs[space.id], known.space == space { return known }
-        runs[space.id]?.stop()
+        if let known = runs[space.cacheID], known.space == space { return known }
+        runs[space.cacheID]?.stop()
         let made = SpaceRun(space: space)
-        made.navigate = { [weak self] move in self?.move(space.id, move) }
-        runs[space.id] = made
+        made.navigate = { [weak self] move in if self?.home?.computer == space.computer { self?.move(space.id, move) } }
+        runs[space.cacheID] = made
         return made
     }
 
@@ -61,8 +61,10 @@ final class Spaces: ObservableObject {
             let arguments = ProcessInfo.processInfo.arguments
             let file = arguments.firstIndex(of: "-home").flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil }
             let answer = try file.map { try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: $0))) }
-            let value: Any? = if let answer { answer } else { try await Brain.shared.call("watch.home") }
-            if let fresh = Home.decode(value) {
+            let result = if let answer { Home.decode(answer) } else { try await Brain.shared.home() }
+            if let fresh = result {
+                // A navigation path names spaces by id. Do not reinterpret a live workout or chat on a different computer.
+                if !path.isEmpty, let home, fresh.computer != home.computer { return }
                 home = fresh
                 Home.cached = fresh
                 WidgetCenter.shared.reloadAllTimelines()
@@ -76,12 +78,12 @@ final class Spaces: ObservableObject {
     /// One space's glance, fresh, put in place in the list (a task space's comes only this way).
     func refresh(_ id: String) async {
         if ProcessInfo.processInfo.arguments.contains("-home") { return }
-        guard let value = try? await Brain.shared.call("watch.glance", ["space": id]) else { return }
+        guard let space = home?.space(id), let value = try? await Brain.shared.call("watch.glance", ["space": id], from: space.computer) else { return }
         // A space with no glance answers null: JSONSerialization raises (it does not throw) on anything but an
         // object or an array, so only those are handed to it.
         let glance = (value is [String: Any] && JSONSerialization.isValidJSONObject(value)
             ? try? JSONSerialization.data(withJSONObject: value) : nil).flatMap { try? JSONDecoder().decode(Glance.self, from: $0) }
-        guard var home, let at = home.spaces.firstIndex(where: { $0.id == id }) else { return }
+        guard var home, home.computer == space.computer, let at = home.spaces.firstIndex(where: { $0.id == id }) else { return }
         home.spaces[at].glance = glance
         self.home = home
         Home.cached = home
@@ -125,7 +127,10 @@ struct HomeView: View {
             .navigationTitle("Spaces")
             .navigationDestination(for: String.self) { id in
                 if id.hasPrefix("ask:"), let space = spaces.home?.space(String(id.dropFirst(4))) { TalkView(space: space) }
-                else if id == "talk" { TalkView(space: Spaces.everywhere, fresh: true) }
+                else if id == "talk" {
+                    if spaces.home != nil { TalkView(space: spaces.everywhere, fresh: true) }
+                    else { Text(spaces.problem ?? "Waiting for your computer…") }
+                }
                 else if id.hasPrefix("talks:"), let space = spaces.home?.space(String(id.dropFirst(6))) { TalkHome(space: space) }
                 else if id.hasPrefix("run:"), let run = spaces.home?.space(String(id.dropFirst(4)))?.run { RunStart(space: run) }
                 else if id.hasPrefix("screen:"), case let parts = id.split(separator: ":", maxSplits: 2), parts.count == 3,

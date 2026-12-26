@@ -22,6 +22,9 @@ const { startShown } = await import("../src/shown.ts");
 const HELD: Record<string, object> = { "jotter/lines": { photo: "uploads/aaaaaaaa-it's mine.png" }, "diet/meals": { photo: "uploads/bbbbbbbb-lunch.png" } };
 let reading = false;
 handle("data.get", (params) => (reading ? HELD[String(params.key)]! : `value of ${String(params.key)}`) as never);
+let commits = 0;
+let committing: () => object | Promise<object> = () => ({ ok: true, changed: [] });
+handle("data.commit", () => (commits++, committing()) as never);
 handle("chat.watch", () => "a conversation");
 // The brain is never "settled" here, so a method nobody handles would wait rather than fail.
 handle("remote.file", () => "Ynl0ZXM=");
@@ -148,6 +151,32 @@ test("a space taken back is refused even with everything shared", async () => {
 	await ask("host", "spaces.hideFrom", { space: "diet", device: "new" });
 	assert.match(String((await ask("new", "data.get", { key: "diet/meals" })).error), /not shared/);
 	assert.equal((await ask("new", "data.get", { key: "jotter/lines" })).result, "value of jotter/lines");
+});
+
+test("a commit is refused whole when any key it names, written or only compared, is not shared", async () => {
+	await ask("host", "spaces.showOn", { space: "jotter", device: "saver" });
+	await ask("host", "spaces.shareAll", { device: "most", all: true });
+	await ask("host", "spaces.hideFrom", { space: "diet", device: "most" });
+	const mine = { key: "jotter/lines", set: 1 }, theirs = { key: "diet/meals", set: 1 };
+	for (const device of ["saver", "most"]) {
+		const before = commits;
+		for (const params of [{ writes: [mine, theirs] }, { expect: [{ key: "diet/meals", value: 0 }], writes: [mine] }, { writes: { key: "diet/meals", set: 1 } }])
+			assert.match(String((await ask(device, "data.commit", params)).error), /not shared/, `${device} ${JSON.stringify(params)}`);
+		if (device === "saver") assert.match(String((await ask(device, "data.commit", { writes: [mine, null] })).error), /not shared/);
+		assert.equal(commits, before);
+		assert.deepEqual((await ask(device, "data.commit", { expect: [{ key: "jotter/lines", value: 0 }], writes: [mine] })).result, { ok: true, changed: [] });
+	}
+	// Taken back while it was compared: what is there now is not told.
+	const conflict = { ok: false, conflicts: [{ key: "jotter/lines", now: "secret" }] };
+	committing = () => conflict;
+	assert.deepEqual((await ask("saver", "data.commit", { writes: [mine] })).result, conflict);
+	let compared = () => {};
+	committing = () => new Promise((resolve) => (compared = () => resolve(conflict)));
+	const asked = ask("saver", "data.commit", { writes: [mine] });
+	assert.equal((await ask("host", "spaces.hideFrom", { space: "jotter", device: "saver" })).error, undefined);
+	compared();
+	assert.match(String((await asked).error), /not shared/);
+	committing = () => ({ ok: true, changed: [] });
 });
 
 test("this computer itself is never refused", async () => {

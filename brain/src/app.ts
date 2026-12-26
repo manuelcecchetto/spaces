@@ -83,7 +83,11 @@ function scripts(directory: string, relative = ""): string[] {
  */
 function viewModules(directory: string, all = scripts(directory)): string[] {
 	return all
-		.filter((path) => /^export\s+default\s+class\s+\w*\s*extends\s+\w+/m.test(readFileSync(join(directory, path), "utf8")))
+		.filter((path) => {
+			const source = readFileSync(join(directory, path), "utf8");
+			// What the window opens is a view however it is made (`export default listSpace(…)`); elsewhere, a class that says so.
+			return (/^spaces\/[^/]+\/(main|pages\/[^/]+)\.js$/.test(path) ? /^\s*export\s+default\b/m : /^\s*export\s+default\s+class\s+\w*\s*extends\s+\w+/m).test(source);
+		})
 		.sort((a, b) => Number(b === ENTRY) - Number(a === ENTRY) || a.localeCompare(b));
 }
 
@@ -804,7 +808,9 @@ async function check(
 		}
 		const failures = await checkViews(directory, entries);
 		// Where a space works must exist, and what it is within must be a space, without a loop.
-		failures.push(...hintProblems(directory, spacesIn(directory)));
+		// One the published app has too (a project's folder moved, a drive not connected) is not this change's to answer for.
+		const had = new Set(hintProblems(LIVE, listSpaces()));
+		failures.push(...hintProblems(directory, spacesIn(directory)).filter((one) => !had.has(one)));
 		// What a space's buttons run must be declared in a shape that can run.
 		failures.push(...commandProblems(directory, spacesIn(directory)));
 		// What the window cannot draw safely (`hazards.ts`).
@@ -1014,8 +1020,10 @@ async function recordOriginal(): Promise<string> {
 	const shipped = (await git("log", "-1", `--format=%(trailers:key=${VERSION},valueonly)`, tip)).trim();
 	// A build that wrote no version is from before they were written, so older than this one.
 	const later = version !== undefined && (shipped === "" || newer(version, shipped));
+	const older = version !== undefined && shipped !== "" && newer(shipped, version);
 	const earlier = (await git("log", "--format=%T", tip)).split("\n");
-	if (earlier.includes(tree) && !later) {
+	// Also one this home never had: a version it skipped, opened after a newer one.
+	if (older || (earlier.includes(tree) && !later)) {
 		console.error("this build is older than the app: its original is not taken in");
 		return tip;
 	}

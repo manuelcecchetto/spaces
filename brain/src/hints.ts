@@ -94,7 +94,7 @@ export function noted(path: string, text: string): string {
 }
 
 /** A path with `~` for the home folder expanded. */
-export const expand = (path: string): string => (path === "~" ? HOME : path.startsWith("~/") ? join(HOME, path.slice(2)) : path);
+export const expand = (path: string): string => (path === "~" ? HOME : path.startsWith("~/") || path.startsWith(`~${sep}`) ? join(HOME, path.slice(2)) : path);
 /** A path as the person writes it, with `~` for the home folder. */
 export const tilde = (path: string): string => (path === HOME ? "~" : path.startsWith(HOME + sep) ? `~${path.slice(HOME.length)}` : path);
 /** Whether `inner` is a folder strictly inside `outer`. */
@@ -260,7 +260,7 @@ export function projectNotes(folder: string): { path: string; text: string }[] {
 }
 
 /** Where work started from a space runs, and what it keeps to there. */
-export type Work = { readonly folder?: string; readonly instructions?: string };
+export type Work = { readonly folder?: string; /** The folder it names, when that is not there. */ readonly gone?: string; readonly instructions?: string };
 
 /**
  * Where work started from a space runs, and the instructions it is given: the space's place among the others, its
@@ -302,5 +302,5 @@ export function workOf(space: string, root: string, spaces: readonly string[], a
 			`Keep to these notes, the most general first; where they disagree, the more specific wins. When the person ` +
 				`teaches you something about working here, add it to spaces/${space}/${HINT} and publish.\n\n${notes.join("\n\n")}`,
 		);
-	return { ...(folder === undefined ? {} : { folder }), instructions: lines.join("\n\n") };
+	return { ...(folder === undefined ? (wanted === undefined ? {} : { gone: wanted }) : { folder }), instructions: lines.join("\n\n") };
 }

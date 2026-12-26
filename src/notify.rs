@@ -62,7 +62,7 @@ pub fn follow(side: Arc<crate::sides::Side>, window: &mut Window, cx: &mut App) 
 /// `notifications/all` whose `device` is its own id (`me`, its pairing's) or `"all"`. A plain notification, with no
 /// aim, stays the brain's computer's, as it always was: an app file (`seed/brain/alerts.mjs`, an updater) aims one at
 /// a device by asking. Only while the app runs: a phone's closed app gets nothing (that would need a push relay).
-/// A replacement pairing starts a fresh side, device id, and cursor. A device follows each paired computer.
+/// A replacement pairing starts a fresh side, device id, and cursor. A phone follows only its chosen computer.
 pub fn follow_device(side: Arc<crate::sides::Side>, window: &mut Window, cx: &mut App) {
     run(side, true, window, cx);
 }
@@ -132,6 +132,15 @@ fn run(side: Arc<crate::sides::Side>, device: bool, window: &mut Window, cx: &mu
                 // and to the brain (`notifications/answered`), for an addition to act on. Nothing opens by itself.
                 if !action.is_empty() && action != DEFAULT_ACTION {
                     let answer = json!({ "space": space, "chat": chat.parse::<u64>().ok(), "action": action, "reply": (!reply.is_empty()).then_some(reply), "tag": (!tag.is_empty()).then_some(tag) });
+                    if !crate::DESKTOP {
+                        if let Err(error) = side.queue("host.notificationAnswered", answer) {
+                            side.navigate("action-error", json!({"text":format!("Could not save your notification reply: {error}")}));
+                        }
+                        if !side.shown() {
+                            crate::sides::ask(crate::sides::Ask::Notification(side, String::new(), Value::Null));
+                        }
+                        continue;
+                    }
                     side.bus.post("notification".into(), answer.clone());
                     let response = side.brain.call("host.notificationAnswered", answer);
                     cx.background_executor().spawn(async move {
@@ -142,11 +151,15 @@ fn run(side: Arc<crate::sides::Side>, device: bool, window: &mut Window, cx: &mu
                     continue;
                 }
                 // A click is not an instruction to replace a home. Only the displayed origin can open it.
-                if !side.shown() { continue; }
-                match chat.parse::<u64>() {
-                    Ok(chat) => side.navigate("visit", json!({ "chat": chat })),
-                    Err(_) if space.is_empty() => (),
-                    Err(_) => side.navigate("open", json!({ "space": space })),
+                let (name, value) = match chat.parse::<u64>() {
+                    Ok(chat) => ("visit", json!({ "chat": chat })),
+                    Err(_) if space.is_empty() => ("", Value::Null),
+                    Err(_) => ("open", json!({ "space": space })),
+                };
+                if side.shown() {
+                    if !name.is_empty() { side.navigate(name, value); }
+                } else if !crate::DESKTOP {
+                    crate::sides::ask(crate::sides::Ask::Notification(side, name.into(), value));
                 }
             }
         })
@@ -159,6 +172,7 @@ fn run(side: Arc<crate::sides::Side>, device: bool, window: &mut Window, cx: &mu
             let mut cursor = crate::bus::Cursor::default();
             while let Some(items) = cursor.next(&brain, topic, "items", &executor).await {
                 if brain.closed() { return; }
+                if !crate::DESKTOP && !side.shown() { continue; }
                 for item in &items {
                     if let Some(me) = &me
                         && !aimed_at(item, me)

@@ -177,7 +177,7 @@ SOURCE = {
              '<a href="/github">GitHub</a>.',
 }
 
-# What's new: each version's notes, in a visitor's words. 0.1.7 to 0.2.6 are the notes of the signed update.json each
+# What's new: each version's notes, in a visitor's words. 0.1.7 to 0.2.7 are the notes of the signed update.json each
 # release published; 0.1.0 to 0.1.6, which had none, are the commits that prepared them. 0.1.13 was prepared but no
 # signed update or download of it is in the history, so it is left out.
 CHANGES = {
@@ -191,6 +191,11 @@ CHANGES = {
     "files": 'The files of each version since 0.1.26 are on <a href="/github/releases">GitHub</a>.',
     # (version, date, systems, notes)
     "versions": [
+        ("0.2.7", "2026-12-23", "mwl",
+         "When the network drops, a chat waits and goes on by itself, without repeating the steps it finished. A space "
+         "that crashes offers Fix this, which gives your agent the error and what was open. Security: a paired device "
+         "with only some spaces shared could read the files of others; it can no longer, so update the computer that "
+         "shares them. A question from the agent shows at once, even while a command runs."),
         ("0.2.6", "2026-12-23", "mwl",
          "When a Claude sign-in code is not whole, Spaces shows what Claude said and asks for it again. Claude Opus "
          "5.6 and Sonnet 5.6 show their real size, 1M tokens, right after an update."),

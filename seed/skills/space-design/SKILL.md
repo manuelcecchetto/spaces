@@ -94,7 +94,7 @@ The person should never type what can be picked, and never be asked for what you
 | One of many | `picker(...)`, a dropdown; a `Select` from "gpui-component" when it needs a search | A long row of buttons |
 | A number | `stepper(...)`, started at the last value | An empty text field |
 | Yes or no | `check(...)`, or `toggle(...)` | "Type yes" |
-| The next thing in a list | `addRow(state, cx)` as the list's last row, sent with Enter | A form above the list with a field and an Add button |
+| The next thing in a list | `addRow(state, cx)` as the list's last row, sent with Enter or its button | A form above the list with a field and an Add button |
 
 - Start every field at the likely answer: today, the last value used, the usual amount.
 - Prefer one line the agent turns into a record ("lunch at Pho 88, 31 euros" → a payment) over a form the person fills in. That is `agent.here(space, prompt, { shown: words })` on Enter: `prompt` holds your instructions, `shown` only what they typed, and the result arrives through `data.follow`.

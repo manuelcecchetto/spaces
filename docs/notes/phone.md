@@ -568,7 +568,10 @@ Mac's agent listed and changed the shared one there, and both reads and writes o
 
 ## Presence on a shown space (2026-12-21)
 
-One source, one managed object. Its multiplayer topic carries only a wakeup. A fresh read checks the device again; a known version transfers presence alone. The server stamps the paired device, the client chooses a view ID. Keep cursor coordinates in the document’s frame and discard stale text positions. Hiding the space clears that device’s positions, wakes the view and invalidates old requests even if it is shown again. This is not person-level identity or a replacement for the existing trust required to pair.
+2026-12-26 · `shown.ts` gates `multiplayer.agent` and `multiplayer.agentGestures` like the other object calls.
+A remote chat number is local to its authenticated pairing. Test: `multiplayer.test.ts`, including hide and re-show.
+
+One source, one managed object. Its multiplayer topic carries only a wakeup. A fresh read checks the device again; a known version transfers presence alone. The server stamps the writer, the client chooses a view ID. Keep cursor coordinates in the document’s frame and discard stale text positions. Hiding the space clears that device’s positions, wakes the view and invalidates old requests even if it is shown again. This is not person-level identity or a replacement for the existing trust required to pair.
 
 Tried three sealed loopback pairings with two writers and a reader, disconnect, expiry and hide during inference, plus clicks in a disposable native Mac space. Not a physical phone test.
 
@@ -594,3 +597,48 @@ Tried three sealed loopback pairings with two writers and a reader, disconnect, 
 2026-12-23 · A device with only some spaces shared gets no `brain/` file, no asset that only other spaces use, and the uploads the shared spaces name (`foreign`, `uploadsOf` in `shown.ts`). From data, a name counts only with the random id or hash it is kept under: a device may write that data, and could otherwise name a guessable one. From a space's own code a built name counts by its start. The mirror deletes uploads no longer listed, which clears those copied while everything was shared; not seen on a second Mac.
 
 2026-12-23 · What a paired device may read was checked before 0.2.7, first by trying it. A rule read the path as text and the disk took other spellings for the same file (`lib/../spaces/diet/main.js`, `Spaces/diet/main.js`), so a device with one space could read the files of all, the brain's and the agent's instructions; it was so in 0.2.6 too. `asWritten` in `shown.ts` lets through only the path as the folder lists it, and nothing inside a linked folder. Also closed: a space deleted while hidden, `data.delete`, `files.read` and whatever takes `space` for a hidden one, uploads and assets only hidden spaces use, an entry of `shown.json` that says nothing (it shared everything). `prompts/`, `skills/`, `guide/` and the root's `.md` no longer go to a device with some spaces. Left as it is: a device with everything less some spaces still has the conversations and the agent, which can read the hidden ones, so hiding is not a wall there; a device with only some spaces has neither. A device that remembers an upload's random name can still name it in a space it has. A push to a phone that is away (`seed/brain/push.mjs`) now follows the same rule (`shared`): before, every notification of this computer went to every registered phone.
+
+### 2026-12-26 · Passing on spaces
+
+A device with every local space can separately receive the spaces other paired computers show this computer. Only the host grants `spaces.passOn`; hiding one local space clears it. `through/<device>` follows each original’s shown list once, keyed by the same host digest as `data_home`, not by the pairing folder. `through.call` uses this computer’s existing pairing and never retries a write. Restrict watch topics and page actions as well as method names: otherwise a full pairing could pass on chats. A disconnected device loses its own waits, not another device’s.
+
+Removing or replacing a pairing closes its old session. A grant or pairing lost after sending a write leaves its outcome unknown, not refused. Check the original before doing anything else. The relay checks mirror roots (`live`, `uploads` or absent) and accepts only page files, uploads, batch follows and allowed bridge calls, before the original checks its own permissions.
+
+`brain/test/through.test.ts` exercises both sealed hops with isolated stores: a large picture, silence versus progress, shared and abandoned watches, a held write during revocation or replacement, and an older original without `remote.me` or `data.commit`. It counts incoming frames at the original to check refused requests never arrive.
+
+2026-12-26 · A pairing name or profile does not prove a device is the owner's phone. `drafts.allow` is host-only, default off and requires a current pairing with `hidden: []`. Narrowing sharing removes it. The switch governs the words of unsent prompts. An attached file is an upload like any other. A device with everything already has the uploads mirror; no draft filters on file requests and no masking screenshots. A grant from the host is not consent from the person typing: migrations and edits before the first answer stay on their device. Covered by the draft gate and window tests, not iOS.
+
+2026-12-26 · One computer on a phone. Supersedes the November multi-host phone, December 18 chat picker and
+first-pairing Watch relay. Read `side` before dialing. Only the chosen pairing starts; switching pauses its
+outbox and closes the socket before opening another. Forget returns to setup. An installer link asks before it replaces
+the selection. The kernel follows `through/<device>` for embedded rows and wraps calls in `through.call`;
+those routes have no pairing, presence, chat list or push registration. Each mirror belongs to the two identities,
+not a slot. The stand-in in `brain.rs` exercises the topic, file verification, data, offline and withdrawal.
+Watch spaces, workouts and saved state carry the origin of their home snapshot. Only discovery asks for the
+current selection. Older requests (no computer field) use the remembered first pairing, live or queued, or fail.
+Queued notification answers and transfers wait on disk. Each call during a flush has an 18 s deadline. After an
+interruption, repeat an insert, or an add/edit only after reading that all its ids are absent. An uncertain item
+is kept as readable `.review.json` and reported once. An edit does not recreate a missing record.
+Old push registrations may still deliver generic alerts; only the chosen pairing’s words are shown, and tapping
+another known origin asks first. A transfer with no known origin stays in `watch-unassigned.jsonl` for recovery.
+Tried with two saved pairings and a sealed loopback stand-in in the iPhone simulator: different Chats lists,
+opening a passed space and withdrawing it while visible, switching back, link loss and
+recovery, and Forget returning to setup. For a meaningful typing test, the settings fixture needs `thinkingLevels`.
+This does not test the passing server, APNs, Watch delivery, camera or first-pair confirmation.
+
+2026-12-26 · Follow-up checks: `watch/Tests/Origins.swift` round-trips the cache and checks that a generic push
+still carries its destination. The Rust phone tests cover interrupted deliveries, legacy routing, cold file opens,
+cover notices, cancelling a dial and reconnecting after an unseeded topic. A phone waits for its own window to
+listen before uploading a file; delete only a successfully attached iOS Documents/Inbox copy. The passed page
+keeps `fill` and parks under a tab list even when the mirror arrives after the cover notice. No `phoneChats` call
+remains in seed. Draft durability belongs to one-drafts, not a second store in the phone fields.
+
+2026-12-26 · Tried as one, in an iPhone simulator with two scratch desktops: B shares a list with A, A passes it on. The phone paired with A alone listed it while open, ticked an item that B kept as written by A, followed B's own changes, and lost the row and the open page when A switched passing on off. With B away a tap did nothing and said nothing: `ShownSpace` in `seed/shown.js` now says whose computer is out of reach. A phone with a pairing and no `side` file (one from before) opens on that computer; with `side` = "unpaired" it asks. Not tried: a real phone, push, the Watch, the camera.
+
+2026-12-26 · Passing on spaces includes `multiplayer.agentGestures` for reading the chosen computer’s agent receipts, not `multiplayer.agent`. The original checks the space, generation, session and writer. `through.test.ts` exercises both hops and refusals.
+
+2026-12-26 · Attachments never hold the field. A picker swiped away tells no picker delegate, so the "+" span until the next pick; `src/photos.rs` now also hears `presentationControllerDidDismiss:`, and `photoMenu` in `ui.js` draws nothing for a picker that is only open, so one that says nothing costs nothing. What was chosen shows as tiles with a cross (`photosComing`, `stopPhotos`), several picks at once; the bus says `photos-chosen` before the files are read. The library and the camera take videos too: a library video is read as a file, its size checked first (100 MB each, 150 MB a pick, said when over); a recording stops at 45 s. Over 1 MB of base64 a pick goes in pieces (`files.piece`, then `files.receive` with lengths), so other calls are not behind a video and a retry goes on from what arrived; pieces given up go after an hour. Tried in the simulator by an XCUITest that drives the system's picker (activating the app by its bundle id reaches what `dev.input` cannot): swipe, Cancel, an 84 MB video compared byte for byte, two videos together, a stop halfway, one of 151 MB refused. Not tried: a real iPhone, the camera, a video in iCloud.
+
+2026-12-26 · "Save Video" and "Save Image" in the share sheet did nothing. `ios/Info.plist` had no `NSPhotoLibraryAddUsageDescription`, so iOS asked for the whole library instead; once that was refused the button stayed there, saved nothing and said nothing. With the key iOS asks only to add. Reproduced and fixed in the simulator with `simctl privacy revoke photos`: 0 saved with the old plist, the video and the picture with the new one, the video byte for byte.
+
+2026-12-26 · An agent asked from a phone could use other computers' spaces with passing on switched off. The tools' `computer` argument (and `paired_spaces`, `paired_desktop`) went straight to `askPaired`, past the check the phone's own window has in `through.ts`. `forChat` in `brain/src/agent.ts` now asks which device the conversation's current message came from and needs it in `passingOn()`, before the call and again before the answer. This computer's own conversations are unchanged; one whose device cannot be told is refused.

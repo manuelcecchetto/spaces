@@ -17,7 +17,7 @@ import {
 	ToolResultEntry,
 	UserEntry,
 } from "@earendil-works/pi-durable";
-import { connectionLoss, lostWords, waitingWords } from "./connection-loss.ts";
+import { connectionLoss, lostWords, STALLED, STALLED_AGAIN, stalled, waitingWords } from "./connection-loss.ts";
 import { type Picture, pictureAt, pictureOf, upload } from "./files.ts";
 import type { Json } from "./rpc.ts";
 
@@ -40,6 +40,8 @@ export type Said = {
 	readonly files?: readonly string[];
 	/** Who sent it: "host", a paired device's id, or the brain's own work (`caller()` in rpc.ts). */
 	readonly by?: string;
+	/** The device behind this message, even through an addition. null is local; absent on older messages. */
+	readonly via?: string | null;
 };
 
 /** The pictures a text shows, by the reference in its `![](…)` (`pictures`). */
@@ -287,6 +289,7 @@ function addAssistant(
  */
 export function plainError(text: string): string {
 	if (connectionLoss(text) !== undefined) return lostWords(text);
+	if (stalled(text)) return STALLED;
 	if (/rejected zero-turn history replay/i.test(text)) return "Your Claude Code is too old to continue this conversation. Update it (run “claude update” in a terminal), then send the message again.";
 	const message = providerMessage(text);
 	const all = text.toLowerCase();
@@ -508,7 +511,7 @@ export function reduce(view: View, waiting: readonly (Said & { readonly at?: num
 			if (note.followUp !== true) last.steps.push({ id: `note:${note.ref}`, kind: "note", text: note.text, files: shown(note.files), queued: true, ...byOf(note) });
 		const retry = live.generation?.retry;
 		if (retry !== undefined) {
-			if (connectionLoss(retry.error) === undefined) last.error = `Retrying: ${plainError(retry.error)}`;
+			if (connectionLoss(retry.error) === undefined) last.error = stalled(retry.error) ? STALLED_AGAIN : `Retrying: ${plainError(retry.error)}`;
 			else last.waiting = waitingWords(retry.error);
 			last.retryAt = retry.at;
 		}

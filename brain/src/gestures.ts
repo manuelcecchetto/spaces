@@ -6,7 +6,14 @@ import type { Json } from "./rpc.ts";
 export type Fields = Record<string, Json>;
 type Splice = { at: number; remove: string; insert: string };
 type Change = { path: string[]; splice: Splice } | { path: string[]; set: Json } | { path: string[]; drop: true };
-type Gesture = { by: string; id: string; signature: string; rev: number; inverse: Change[]; undone?: boolean; undoes?: number };
+// A device grants access. Its window, chats and additions are different authors.
+// A window (including every pre-attribution receipt) needs no separate device stamp.
+export type Author = { by: string; via?: string };
+export const authorOf = (by: string, via: string): Author => by === via ? { by } : { by, via };
+export const sameAuthor = (a: Author, b: Author) => a.by === b.by && a.via === b.via;
+export const ownAgent = (window: Author, other: Author) =>
+	window.via === undefined && other.via === window.by && other.by.startsWith("agent:");
+type Gesture = Author & { id: string; signature: string; rev: number; inverse: Change[]; undone?: boolean; undoes?: number };
 export type Journal = { rev: number; history: Gesture[] };
 export const object = (v: unknown): v is Fields => v !== null && typeof v === "object" && !Array.isArray(v);
 export const signature = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -78,10 +85,11 @@ const cancelled = (history: Gesture[], g: Gesture, base: number) =>
 	history.some(h => h.undoes === g.rev && !h.undone) || (g.undoes !== undefined && g.undoes > base && !g.undone);
 
 /** Run only against detached copies in a transaction. A refusal discards all changes. */
-export function gesture(value: Fields, journal: Journal, by: string, id: string, p: Fields): number {
+export function gesture(value: Fields, journal: Journal, by: string, id: string, p: Fields, via = by): number {
 	const { history, rev } = journal;
 	const sig = signature([p.base, p.changes, p.undo]);
-	const seen = history.find(g => g.by === by && g.id === id);
+	const author = authorOf(by, via);
+	const seen = history.find(g => sameAuthor(author, g) && g.id === id);
 	if (seen) {
 		requireThat(seen.signature === sig, "Operation id already used");
 		return seen.rev;
@@ -92,7 +100,11 @@ export function gesture(value: Fields, journal: Journal, by: string, id: string,
 	let changes: Change[];
 	let undoes: number | undefined;
 	if ("undo" in p) {
-		const target = history.find(g => g.by === by && g.id === p.undo);
+		// An explicit window choice names the exact agent receipt. A string never crosses authors.
+		const undo = p.undo;
+		const target = object(undo)
+			? history.find(g => ownAgent(author, g) && g.by === undo.by && g.id === undo.id && g.rev === undo.rev)
+			: history.find(g => sameAuthor(author, g) && g.id === undo);
 		requireThat(target && !target.undone && target.rev <= base && !("changes" in p), "No such undoable gesture of yours");
 		target.undone = true;
 		changes = structuredClone(target.inverse);
@@ -102,8 +114,11 @@ export function gesture(value: Fields, journal: Journal, by: string, id: string,
 		changes = p.changes.map(change);
 	}
 	for (const [i, edit] of changes.entries()) {
+		// When all that touched this since was taken back, it is as it was then, text too: nothing to shift through.
+		const since = history.filter(g => g.rev > base && g.inverse.some(prior => overlaps(prior.path, edit.path)));
+		const asItWas = undoes !== undefined && since.every(g => cancelled(history, g, base));
 		requireThat(!changes.slice(0, i).some(prev => overlaps(prev.path, edit.path)), "Overlapping paths in one gesture");
-		for (const g of history) if (g.rev > base) for (const prior of g.inverse) {
+		if (!asItWas) for (const g of history) if (g.rev > base) for (const prior of g.inverse) {
 			// A field set and then set back is as it was: undoing two steps on one field, newest first, is no conflict.
 			// Text still shifts through both, since others may have typed between them.
 			if (undoes !== undefined && cancelled(history, g, base) && !("splice" in edit) && !("splice" in prior)) continue;
@@ -112,7 +127,7 @@ export function gesture(value: Fields, journal: Journal, by: string, id: string,
 	}
 	const inverse = changes.map(edit => apply(value, edit));
 	requireThat(JSON.stringify(inverse).length <= 131072 && JSON.stringify(value).length <= 1048576, "Gesture or document too large");
-	history.push({ by, id, signature: sig, rev: ++journal.rev, inverse, ...(undoes === undefined ? {} : { undoes }) });
+	history.push({ ...author, id, signature: sig, rev: ++journal.rev, inverse, ...(undoes === undefined ? {} : { undoes }) });
 	while (history.length > 128 || JSON.stringify(history).length > 262144) history.shift();
 	return journal.rev;
 }

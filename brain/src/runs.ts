@@ -6,6 +6,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { AssistantEntry, type Conversation, type ConversationId, defineDoc, type Harness, type SubmissionId, UsageDoc } from "@earendil-works/pi-durable";
+import { writerDevice } from "./device.ts";
 import type { Json } from "./rpc.ts";
 import { publish, seed } from "./topics.ts";
 
@@ -23,6 +24,8 @@ export type Run = {
 	parent: number | null;
 	/** Who started it, as `caller()` says: "host", a device's id, `agent:<chat>`, `addition:<file>`. */
 	by: string | null;
+	/** Frozen at creation, not the parent’s current device. */
+	via?: string | null;
 	/** The start of what it was asked, to name it by when it has no name. */
 	title: string | null;
 	model: string | null;
@@ -37,7 +40,7 @@ export type Run = {
 	submission: number;
 };
 
-/** How many runs the record keeps, the newest. */
+/** How many runs the record keeps, the newest; one still at work is never dropped, or it could not be stopped or settled. */
 export const KEPT = 100;
 
 const Runs = defineDoc<{ runs: Run[] }>({
@@ -75,6 +78,13 @@ export class RunStore {
 		return this.runs.some((run) => run.chat === chat);
 	}
 
+	deviceOf(chat: number): string | null | undefined {
+		const run = this.runs.find(run => run.chat === chat);
+		// A local shell could have started a child for a paired device.
+		if (run?.via === undefined && run?.parent != null && run.by === "host") return undefined;
+		return writerDevice(run);
+	}
+
 	/** The space a run's conversation works for, as a chat's space is known. */
 	spaceOf(chat: number): string | undefined {
 		return this.runs.find((run) => run.chat === chat)?.space ?? undefined;
@@ -106,7 +116,8 @@ export class RunStore {
 	/** Records a run that started, keeping the newest `KEPT`. */
 	async start(run: Omit<Run, "status" | "endedAt" | "usage" | "text" | "error" | "parent" | "by" | "title"> & Partial<Pick<Run, "parent" | "by" | "title">>): Promise<void> {
 		const started: Run = { parent: null, by: null, title: null, ...run, status: "running", endedAt: null, usage: null, text: null, error: null };
-		this.runs = [...this.runs, started].slice(-KEPT);
+		let over = this.runs.length + 1 - KEPT;
+		this.runs = [...this.runs.filter((one) => one.status === "running" || over-- <= 0), started];
 		await this.save();
 	}
 

@@ -326,3 +326,7 @@ to count but not sum. [Restart](../live-chart/restart.jpg) kept Count by Categor
   Windows and Linux were not tried. See `brain/test/page-reconnect.test.ts`.
 
 2026-12-23 · An updater is given `setSecret(name, value)`: it replaces a secret it declares and no other, and both values are hidden in what it prints. For services that hand out a new refresh token at each renewal. It does not go through `onSecretSet`, or an updater would set itself off.
+
+2026-12-25 · A live link that came back lost changes: `welcome` waited for each pending write before putting the next in line, so a write sent meanwhile went ahead of them, and taking it told the relay to drop everything before it. All go in line at once now. A change of more than 50 records is taken whole (it was cut and still answered as taken), and a link made for one record never carries another when that one is gone: it says so. `shares-reconnect.test.ts` runs the addition against a stand-in for the socket.
+
+2026-12-25 · The publish gate checks what the window opens (`main.js`, `pages/`) however its export is written, `export default listSpace(…)` and an indented class too; those were never drawn before a publish. A space's folder that was already missing no longer holds up an unrelated publish or an update; one a change brings in still does. A command of a space whose folder is gone says so again: `workOf` gave nothing for it, and the command ran in the home folder.

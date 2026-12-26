@@ -20,9 +20,10 @@ commands, and the traps. The history behind them (what was built, what broke, ho
   `seed/lib/brain.js`, and a line in `seed/prompts/app.md`; the kernel does not change.
 - **Everything the brain knows is passed on**: whatever the window cannot see, the person cannot have the agent
   show or change.
-- **Every window is a Spaces of its own.** The brain holds the state; the window a person presses in does the act
-  (opens the file, shows the dialog, plays the sound). A paired device is never a remote control of the brain's Mac.
-  See `brain/src/device.ts` and [docs/notes/phone.md](docs/notes/phone.md).
+- **Each computer has its own Spaces; a phone is one chosen computer's Spaces in the hand.** The window a person
+  presses in does the act (opens the file, shows the dialog, plays the sound), keeps its own place and never moves
+  another's. A phone never switches computers by itself. Passing on other computers' spaces is a grant of its own,
+  never implied by sharing everything. See `brain/src/device.ts` and [docs/notes/phone.md](docs/notes/phone.md).
 - **A home is the person's system, built over months.** Every new `seed/` must reach every copy by merging into
   their `app/`; "Start over" is never the answer to an update. A copy that cannot take a new original is a bug in how
   originals are recorded or shipped (`recordOriginal` in `brain/src/app.ts`).
@@ -102,11 +103,13 @@ Scripts and the runtime ([runtime.md](docs/notes/runtime.md)):
 The brain ([brain.md](docs/notes/brain.md), [conversations.md](docs/notes/conversations.md)):
 - `main.ts` and what it imports must not import pi: the brain answers before pi loads.
 - A value read inside `harness.commit` is a view that ends with the commit: copy it out as plain JSON.
+- Unsent prompts are private, never data or chat entries. Keep their watch content-free ([conversations](docs/notes/conversations.md)).
 - Cut strings with `cut()`, never `slice`: a split surrogate pair blanks a whole `chat.watch` answer.
 - Nothing that moves (times, counts, "minutes ago") goes in the agent's prompt sections: each change is a patch in
   every conversation.
 - Read and write lines with `readLines`/`line` in `rpc.ts`, never Node's readline.
-- Read `caller()` before the first await of anything resumed by other work.
+- Read `caller()` before the first await of anything resumed by other work. It identifies the writer, not the device
+  granting access (`device()`; see [multiplayer](docs/notes/brain.md#native-multiplayer-2026-12-21)).
 
 The window and looks ([window.md](docs/notes/window.md), [look.md](docs/notes/look.md)):
 - A space lays out by the sheet's width (`sheetWidth()`, `narrow()`), never the window's.

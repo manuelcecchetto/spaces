@@ -149,7 +149,7 @@ export default class AppSettings extends View {
     const checked = since === null ? "" : since === "now" ? "Checked just now." : `Checked ${since} ago.`;
     const words =
       u.state === "ready"
-        ? `Spaces ${u.version} is ready${phone() === null ? "" : " on the computer this phone is paired with"}. Restarting takes a few seconds; your spaces and conversations stay.`
+        ? `Spaces ${u.version} is ready${phone() === null ? "" : " on the computer this phone is paired with"}. Restarting takes a few seconds; your spaces and conversations stay.${u.atStart === true && phone() === null ? " Otherwise it goes in the next time you open Spaces." : ""}`
         : u.state === "downloading"
           ? `Downloading Spaces ${u.version}${u.progress ? `, ${u.progress}%` : ""}…`
           : u.state === "checking"

@@ -265,3 +265,5 @@ scratch window. Test: `brain/test/claude-model-sizes.test.ts`.
 2026-12-23 · `modelOverrides` in models.json make the runtime list a provider with no models: that id is still free for an extra account (`accounts` in `providers.ts`). Before, the account was gone after a restart.
 
 2026-12-23 · Waiting on Claude Code's full stdin left an `error` listener each time (`writeFrame`): "11 error listeners added to [Socket]" was half of brain.log. `drained` in our pi-claude-code patch takes both off.
+
+2026-12-26 · The multiplayer tool stamps the chat, retaining the asking device’s rights even for a resumed run. A paired agent uses `multiplayer.agent`, not a window edit. `multiplayer.test.ts` exercises the registered tool locally and over loopback.

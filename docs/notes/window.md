@@ -524,3 +524,19 @@ brain deletes the index it left in a home (`image-text.sqlite`). Do not bring ei
 2026-12-23 · "Fix this" on a view that throws while drawn (`on_fix_request` in the vendored gpui-shell, `fix-view` on the bus, `fixView` in `main.js`): the agent of the space in sight gets the error, the page and the record's id. Publish draws views with no record, so such a page passes it; drawing pages with real records at publish is not done.
 
 2026-12-23 · `on()` of `lib/bus.js` runs one loop per view, not one per message name: the window held hundreds of the runtime's 1,024 tasks at rest and stopped drawing. It returns `{ cancel }`. The zoom level is `solid` only while it shows: hidden, it took the presses at the sheet's top right.
+
+2026-12-24 · A tooltip stayed on screen after its element had gone: seen as one space's tooltip over the next space.
+Hides were keyed by the trigger's bounds (2026-12-04), so an element that moved while its tooltip was up could never hide
+it (reproduced: a row pushed down 200 points). They are keyed by the trigger now, and the overlay looks at it while it
+is up (`vendor/gpui-base/PATCH.md`, "A tooltip goes with its trigger"). The "+" of `addRow` was a mark that looked like a
+button; it is one now, with `state.submit()` and `state.focus()`.
+
+2026-12-26 · Settings › Devices offers “Include spaces from other computers” only below a device with nothing withheld. Checked in a scratch desktop window with two devices: only one had the switch and both clicks matched `spaces.sharing`.
+
+2026-12-26 · `draft-field.js` owns the native field's displayed version. A `dev.input` click and typing in an inactive scratch window did not always produce a focus event. Protect the caret from the first edit too, and check the actual text before applying any refresh. A paired edit between two insertions then left the second insertion at the same caret. Repeated scratch publishes carried text and selection through the native field; one earlier swap retained text but the next synthetic input did not land.
+
+2026-12-26 · The native hand-over carries text, not the version or files. Keep them together in session storage per field and check the destination before reuse. Rebinding a temporary chat id must not call `set_value`: it interrupts composition. A single-line input strips newlines, so the short notch uses the full field’s multiline state with one visible row. Tested with controlled native field events in `seed-drafts.test.ts`.
+
+2026-12-26 · Settings › Devices on a phone now explicitly chooses one computer. Chats stays the chosen app’s
+list, even with multiple saved pairings. `phone-window-sync` checks the choice, desktop separation and named
+away message. The native tab handler must not intercept Chats before the app hears it.

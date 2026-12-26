@@ -5,9 +5,9 @@
 //! read, so it asks the person here and sends what they chose itself, as bytes, for the brain to keep
 //! (`files.receive`). `host.photos(source)` in `theme.rs` calls `pick`:
 //!
-//! - `"library"`: the system's photo picker (PHPicker), several pictures at once, with no permission to ask: it runs
-//!   out of the app's process and hands over only what was chosen;
-//! - `"camera"`: the camera (UIImagePickerController, the one picker iOS has for it), one picture;
+//! - `"library"`: the system's photo picker (PHPicker), several pictures and videos at once, with no permission to ask:
+//!   it runs out of the app's process and hands over only what was chosen;
+//! - `"camera"`: the camera (UIImagePickerController, the one picker iOS has for it), one picture or a short video;
 //! - `"files"`: the Files picker (UIDocumentPickerViewController), several files of any kind, as copies.
 
 /// What the person picked: each file's name and its bytes. Empty when they closed the picker.
@@ -35,10 +35,51 @@ pub use ios::menu;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 const MOST: isize = 20;
 
+/// The most one file may weigh (`LIMIT` in `brain/src/files.ts`), and all of one pick: they go to the computer in one
+/// message, a third larger in base64, which may hold 256 MB (`MAX_FRAME` in `brain/src/remote.ts`).
+const LARGEST: u64 = 100 * 1024 * 1024;
+const TOGETHER: u64 = 150 * 1024 * 1024;
+
+/// What one pick may still take. Asked before a file is read, so twenty videos are never in memory together.
+#[derive(Default)]
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+struct Room {
+    taken: std::sync::atomic::AtomicU64,
+    refused: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+impl Room {
+    fn take(&self, size: u64) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        let fits = size <= LARGEST && self.taken.fetch_add(size, Relaxed) + size <= TOGETHER;
+        if !fits {
+            if size <= LARGEST { self.taken.fetch_sub(size, Relaxed); }
+            self.refused.fetch_add(1, Relaxed);
+        }
+        fits
+    }
+
+    fn read(&self, path: &std::path::Path) -> Option<Vec<u8>> {
+        self.take(path.metadata().ok()?.len()).then(|| std::fs::read(path).ok()).flatten()
+    }
+
+    /// Said, not skipped in silence: to the person a file that did not attach is a "+" that did nothing.
+    fn left_out(&self, chosen: usize, kept: usize) -> Option<String> {
+        let refused = self.refused.load(std::sync::atomic::Ordering::Relaxed);
+        let unread = chosen.saturating_sub(kept + refused);
+        let files = |n: usize| if n == 1 { "1 file was".to_owned() } else { format!("{n} files were") };
+        let mut said = Vec::new();
+        if refused > 0 { said.push(format!("{} too large: up to 100 MB each and 150 MB together.", files(refused))); }
+        if unread > 0 { said.push(format!("{} not readable. Try again.", files(unread))); }
+        (!said.is_empty()).then(|| said.join(" "))
+    }
+}
+
 /// "Photo 2026-11-18 06.20.31.jpg", with " 2", " 3" … for the rest of the same pick: a name the person can tell one
 /// picture from another by.
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
-fn name(at: usize, extension: &str) -> String {
+fn name(what: &str, at: usize, extension: &str) -> String {
     let now = unsafe { libc::time(std::ptr::null_mut()) };
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     #[cfg(not(windows))]
@@ -47,7 +88,7 @@ fn name(at: usize, extension: &str) -> String {
     unsafe { libc::localtime_s(&mut tm, &now) };
     let count = if at == 0 { String::new() } else { format!(" {}", at + 1) };
     format!(
-        "Photo {:04}-{:02}-{:02} {:02}.{:02}.{:02}{count}.{extension}",
+        "{what} {:04}-{:02}-{:02} {:02}.{:02}.{:02}{count}.{extension}",
         tm.tm_year + 1900,
         tm.tm_mon + 1,
         tm.tm_mday,
@@ -60,7 +101,9 @@ fn name(at: usize, extension: &str) -> String {
 #[cfg(target_os = "ios")]
 mod ios {
     use std::cell::RefCell;
+    use std::path::PathBuf;
     use std::rc::Rc;
+    use std::sync::Arc;
 
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, NSObject, ProtocolObject};
@@ -68,12 +111,12 @@ mod ios {
     use objc2_foundation::{NSArray, NSData, NSDictionary, NSError, NSItemProvider, NSObjectProtocol, NSString, NSURL};
     use objc2_ui_kit::{
         UIApplication, UIDocumentPickerDelegate, UIDocumentPickerViewController, UIImage, UIImagePickerController,
-        UIImagePickerControllerDelegate, UIImagePickerControllerInfoKey, UIImagePickerControllerOriginalImage,
-        UIImagePickerControllerSourceType, UINavigationControllerDelegate, UIViewController, UIWindowScene,
+        UIImagePickerControllerDelegate, UIImagePickerControllerInfoKey, UIImagePickerControllerMediaURL, UIImagePickerControllerOriginalImage,
+        UIImagePickerControllerQualityType, UIImagePickerControllerSourceType, UINavigationControllerDelegate, UIViewController, UIWindowScene,
     };
     use objc2_uniform_type_identifiers::{UTType, UTTypeItem};
 
-    use super::{MOST, Picked, name};
+    use super::{MOST, Picked, Room, name};
 
     /// How much a picture is compressed: barely, since the agent may read small print in it.
     const QUALITY: f64 = 0.85;
@@ -103,12 +146,22 @@ mod ios {
         unsafe impl UIImagePickerControllerDelegate for Delegate {
             #[unsafe(method(imagePickerController:didFinishPickingMediaWithInfo:))]
             unsafe fn picked(&self, picker: &UIImagePickerController, info: &NSDictionary<UIImagePickerControllerInfoKey, AnyObject>) {
+                if let Some(film) = unsafe { info.objectForKey(UIImagePickerControllerMediaURL) }.and_then(|url| url.downcast::<NSURL>().ok()) {
+                    let room = Room::default();
+                    let picked: Picked = film.path().map(|path| PathBuf::from(path.to_string())).and_then(|path| {
+                        let bytes = room.read(&path);
+                        drop(std::fs::remove_file(&path));
+                        Some((name("Video", 0, &extension(&path)), bytes?))
+                    }).into_iter().collect();
+                    say(&room, 1, picked.len());
+                    return self.finish(picker, picked);
+                }
                 let image = unsafe { info.objectForKey(UIImagePickerControllerOriginalImage) };
                 let jpeg = image
                     .and_then(|image| image.downcast::<UIImage>().ok())
                     .and_then(|image| image.jpeg_representation(QUALITY))
                     .map(|data| data.to_vec());
-                let picked = jpeg.map(|bytes| vec![(name(0, "jpg"), bytes)]).unwrap_or_default();
+                let picked = jpeg.map(|bytes| vec![(name("Photo", 0, "jpg"), bytes)]).unwrap_or_default();
                 self.finish(picker, picked);
             }
 
@@ -122,17 +175,19 @@ mod ios {
             #[unsafe(method(documentPicker:didPickDocumentsAtURLs:))]
             fn documents(&self, picker: &UIDocumentPickerViewController, urls: &NSArray<NSURL>) {
                 // Opened as copies (`asCopy`), so each is the app's own file, readable at once.
-                let picked = urls
+                let room = Room::default();
+                let picked: Picked = urls
                     .iter()
                     .take(MOST as usize)
                     .filter_map(|url| {
-                        let path = url.path()?.to_string();
-                        let bytes = std::fs::read(&path).ok()?;
+                        let path = PathBuf::from(url.path()?.to_string());
+                        let bytes = room.read(&path);
                         let name = url.lastPathComponent().map(|name| name.to_string()).unwrap_or_else(|| "File".into());
                         drop(std::fs::remove_file(&path));
-                        Some((name, bytes))
+                        Some((name, bytes?))
                     })
                     .collect();
+                say(&room, urls.count().min(MOST as usize), picked.len());
                 self.finish(picker, picked);
             }
 
@@ -143,6 +198,13 @@ mod ios {
         }
 
         impl Delegate {
+            /// Any picker swiped away, which its own delegate is not told of: without it the script waited for ever.
+            #[unsafe(method(presentationControllerDidDismiss:))]
+            fn swiped_away(&self, _presentation: &AnyObject) {
+                drop(self.ivars().reply.try_send(Vec::new()));
+                OPEN.with(|open| open.borrow_mut().take());
+            }
+
             /// PHPickerViewControllerDelegate. PhotosUI's crate binds the picker for macOS only, so its delegate method
             /// is declared here by name; the results are `PHPickerResult`s, each with an `itemProvider`.
             #[unsafe(method(picker:didFinishPicking:))]
@@ -170,41 +232,67 @@ mod ios {
         }
     }
 
-    /// Loads each picked picture off the main thread, in the order chosen, and sends them together once all are in:
-    /// PNG, JPEG and GIF as they are, anything else (HEIC, the camera's own) as JPEG.
+    fn extension(path: &std::path::Path) -> String {
+        path.extension().map_or_else(|| "mov".into(), |extension| extension.to_string_lossy().to_lowercase())
+    }
+
+    fn say(room: &Room, chosen: usize, kept: usize) {
+        if let Some(text) = room.left_out(chosen, kept) {
+            tracing::warn!("picked files: {text}");
+            crate::bus::post("action-error".into(), serde_json::json!({ "text": text }));
+        }
+    }
+
+    /// Loads each picked picture or video off the main thread, in the order chosen, and sends them together once all
+    /// are in: videos, PNG, JPEG and GIF as they are, any other picture (HEIC, the camera's own) as JPEG.
     fn load(providers: Vec<Retained<NSItemProvider>>, reply: async_channel::Sender<Picked>) {
         if providers.is_empty() {
             drop(reply.try_send(Vec::new()));
             return;
         }
         let count = providers.len();
+        // One kept in iCloud is fetched first: the field shows how many are coming meanwhile.
+        crate::bus::post("photos-chosen".into(), serde_json::json!({ "count": count }));
+        let room = Arc::new(Room::default());
         let slots: Rc<RefCell<Vec<Option<Option<(String, Vec<u8>)>>>>> = Rc::new(RefCell::new(vec![None; count]));
         for (at, provider) in providers.into_iter().enumerate() {
-            let kept = KEPT.into_iter().find(|(kind, _)| provider.hasItemConformingToTypeIdentifier(&NSString::from_str(kind)));
-            let (kind, extension, convert) = match kept {
-                Some((kind, extension)) => (kind, extension, false),
-                None => ("public.image", "jpg", true),
-            };
-            let slots = slots.clone();
-            let reply = reply.clone();
-            let block = block2::RcBlock::new(move |data: *mut NSData, _error: *mut NSError| {
-                let bytes = unsafe { data.as_ref() }.map(|data| data.to_vec());
-                // Back on the main thread, where UIImage and the slots live.
-                let slots = slots.clone();
-                let reply = reply.clone();
-                let done = block2::RcBlock::new(move || {
-                    let bytes = bytes.clone().and_then(|bytes| if convert { jpeg(&bytes) } else { Some(bytes) });
+            let has = |kind: &str| provider.hasItemConformingToTypeIdentifier(&NSString::from_str(kind));
+            let (slots, reply) = (slots.clone(), reply.clone());
+            // Each comes in on a thread of the system's; the slots live on the main one, where UIImage is used too.
+            let film = !has("public.image") && has("public.movie");
+            let kept = KEPT.into_iter().find(|(kind, _)| has(kind));
+            let (ended, all) = (room.clone(), room.clone());
+            let done = move |read: Option<(String, Vec<u8>)>| {
+                let (slots, reply, room) = (slots.clone(), reply.clone(), ended.clone());
+                let read = std::cell::Cell::new(read);
+                let block = block2::RcBlock::new(move || {
+                    let one = read.take().and_then(|(extension, bytes)| {
+                        if film { return Some((name("Video", at, &extension), bytes)); }
+                        let bytes = if kept.is_some() { bytes } else { jpeg(&bytes)? };
+                        room.take(bytes.len() as u64).then(|| (name("Photo", at, &extension), bytes))
+                    });
                     let mut slots = slots.borrow_mut();
-                    slots[at] = Some(bytes.map(|bytes| (name(at, extension), bytes)));
+                    slots[at] = Some(one);
                     if slots.iter().all(Option::is_some) {
                         let picked: Picked = slots.drain(..).flatten().flatten().collect();
-                        if picked.len() < count {
-                            tracing::warn!("{} of {count} picked pictures could not be read", count - picked.len());
-                        }
+                        say(&room, count, picked.len());
                         drop(reply.try_send(picked));
                     }
                 });
-                unsafe { objc2_foundation::NSOperationQueue::mainQueue().addOperationWithBlock(&done) };
+                unsafe { objc2_foundation::NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
+            };
+            if film {
+                // As a file, which is there only until the block ends: its size is known before it is read.
+                let block = block2::RcBlock::new(move |url: *mut NSURL, _error: *mut NSError| {
+                    let path = unsafe { url.as_ref() }.and_then(|url| url.path()).map(|path| PathBuf::from(path.to_string()));
+                    done(path.and_then(|path| Some((extension(&path), all.read(&path)?))));
+                });
+                let _progress = unsafe { provider.loadFileRepresentationForTypeIdentifier_completionHandler(&NSString::from_str("public.movie"), &block) };
+                continue;
+            }
+            let (kind, extension) = kept.unwrap_or(("public.image", "jpg"));
+            let block = block2::RcBlock::new(move |data: *mut NSData, _error: *mut NSError| {
+                done(unsafe { data.as_ref() }.map(|data| (extension.to_owned(), data.to_vec())));
             });
             let _progress =
                 unsafe { provider.loadDataRepresentationForTypeIdentifier_completionHandler(&NSString::from_str(kind), &block) };
@@ -232,7 +320,7 @@ mod ios {
         Some(top)
     }
 
-    /// The photo library's picker: several pictures, nothing else, chosen in the order they are tapped.
+    /// The photo library's picker: several pictures and videos, chosen in the order they are tapped.
     fn library(delegate: &Delegate) -> Result<Retained<UIViewController>, String> {
         let configuration_class = AnyClass::get(c"PHPickerConfiguration").ok_or("PhotosUI is not available")?;
         let picker_class = AnyClass::get(c"PHPickerViewController").ok_or("PhotosUI is not available")?;
@@ -243,7 +331,9 @@ mod ios {
             // Ordered: the pictures arrive in the order the person tapped them, numbered on the thumbnails.
             let _: () = msg_send![&*configuration, setSelection: 1isize];
             let images: Retained<AnyObject> = msg_send![filter_class, imagesFilter];
-            let _: () = msg_send![&*configuration, setFilter: &*images];
+            let videos: Retained<AnyObject> = msg_send![filter_class, videosFilter];
+            let either: Retained<AnyObject> = msg_send![filter_class, anyFilterMatchingSubfilters: &*NSArray::from_retained_slice(&[images, videos])];
+            let _: () = msg_send![&*configuration, setFilter: &*either];
             // Current: a picture as it is kept, no conversion in the picker; `load` converts what the window cannot draw.
             let _: () = msg_send![&*configuration, setPreferredAssetRepresentationMode: 1isize];
             let picker: Retained<UIViewController> = msg_send![msg_send![picker_class, alloc], initWithConfiguration: &*configuration];
@@ -281,6 +371,10 @@ mod ios {
                 }
                 let picker = UIImagePickerController::new(mtm);
                 picker.setSourceType(kind);
+                // A recording is nowhere but here, so it is stopped before it is too large to send (1080p, 17 Mbit/s).
+                picker.setMediaTypes(&NSArray::from_retained_slice(&[NSString::from_str("public.image"), NSString::from_str("public.movie")]));
+                picker.setVideoQuality(UIImagePickerControllerQualityType::TypeHigh);
+                picker.setVideoMaximumDuration(45.);
                 let object: &AnyObject = delegate.as_ref();
                 unsafe { picker.setDelegate(Some(object)) };
                 Retained::into_super(Retained::into_super(picker))
@@ -299,6 +393,17 @@ mod ios {
             _ => library(&delegate)?,
         };
         OPEN.with(|open| open.borrow_mut().replace((picker.clone(), delegate)));
+        // Before it is shown, or the first swipe is missed.
+        unsafe {
+            let presentation: Option<Retained<AnyObject>> = msg_send![&*picker, presentationController];
+            if let Some(presentation) = presentation {
+                OPEN.with(|open| {
+                    if let Some((_, delegate)) = open.borrow().as_ref() {
+                        let _: () = msg_send![&*presentation, setDelegate: &**delegate];
+                    }
+                });
+            }
+        }
         top.presentViewController_animated_completion(&picker, true, None);
         Ok(picked)
     }
@@ -397,4 +502,20 @@ mod ios {
         Ok(chosen)
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pick_takes_only_what_one_message_can_carry_and_says_the_rest() {
+        let room = Room::default();
+        assert!(room.take(LARGEST) && !room.take(LARGEST + 1) && !room.take(LARGEST));
+        assert!(room.take(TOGETHER - LARGEST) && !room.take(1));
+        assert_eq!(room.left_out(5, 2).unwrap(), "3 files were too large: up to 100 MB each and 150 MB together.");
+        assert_eq!(room.left_out(6, 2).unwrap(), "3 files were too large: up to 100 MB each and 150 MB together. 1 file was not readable. Try again.");
+        assert_eq!(Room::default().left_out(2, 2), None);
+        assert!(TOGETHER / 3 * 4 < 256 * 1024 * 1024, "in base64 it fits a frame");
+    }
 }

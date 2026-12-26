@@ -17,6 +17,13 @@ const asking = new AsyncLocalStorage<string>();
 /** The paired device whose request this work serves, or null for this computer's own window, scripts and work. */
 export const device = (): string | null => asking.getStore() ?? null;
 
+/** Older records identify a window directly. An addition or agent could have served any device. */
+export function writerDevice(writer?: { by?: string | null; via?: string | null }): string | null | undefined {
+	if (writer?.via !== undefined) return writer.via;
+	const by = writer?.by;
+	return by === "host" ? null : typeof by === "string" && by && !by.includes(":") ? by : undefined;
+}
+
 /** Runs `work` as set off by the paired device `id`. Unlike `as` (rpc.ts) nothing inside takes it away again. */
 export const fromDevice = <T>(id: string, work: () => T): T => asking.run(id, work);
 

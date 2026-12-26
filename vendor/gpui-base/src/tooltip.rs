@@ -1,4 +1,8 @@
-use std::{rc::Rc, time::Duration};
+use std::{
+    cell::Cell,
+    rc::{Rc, Weak},
+    time::Duration,
+};
 
 use gpui::{
     AnyElement, AnyView, App, Bounds, Context, Div, ElementId, Global, InteractiveElement,
@@ -11,6 +15,8 @@ use crate::{Placement, Positioner};
 
 const TOOLTIP_PRIORITY: usize = 200;
 const WINDOW_MARGIN: Pixels = px(4.);
+/// How often a tooltip that is up looks whether its trigger is still there and under the pointer.
+const TRIGGER_CHECK: Duration = Duration::from_millis(100);
 
 type TooltipBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyView>;
 type TooltipRenderer = Rc<dyn Fn(AnyView, TooltipTransition, &mut Window, &mut App) -> AnyElement>;
@@ -113,13 +119,42 @@ impl Default for TooltipDefaults {
     }
 }
 
+/// The element a tooltip belongs to, alive for as long as that element is painted.
+///
+/// The element keeps it in its element state and writes its bounds at each paint. An element that is taken away or
+/// made invisible under the pointer gets no leave event, so the overlay cannot rely on one: it holds this weakly and
+/// looks (Spaces patch, see PATCH.md).
+#[derive(Default)]
+pub struct TooltipTrigger {
+    bounds: Cell<Bounds<Pixels>>,
+}
+
+impl TooltipTrigger {
+    pub fn set_bounds(&self, bounds: Bounds<Pixels>) {
+        self.bounds.set(bounds);
+    }
+
+    pub fn bounds(&self) -> Bounds<Pixels> {
+        self.bounds.get()
+    }
+}
+
 /// Content requested by a tooltip trigger.
 #[derive(Clone)]
 pub struct TooltipRequest {
     build: TooltipBuilder,
     trigger_bounds: Bounds<Pixels>,
+    trigger: Option<Weak<TooltipTrigger>>,
     preferred_placement: Option<Placement>,
     show_delay: Option<Duration>,
+}
+
+/// What a look at a request's trigger found.
+enum Trigger {
+    /// Under the pointer, at these bounds.
+    Hovered(Bounds<Pixels>),
+    Left,
+    Gone,
 }
 
 impl TooltipRequest {
@@ -130,8 +165,32 @@ impl TooltipRequest {
         Self {
             build: Rc::new(build),
             trigger_bounds,
+            trigger: None,
             preferred_placement: None,
             show_delay: None,
+        }
+    }
+
+    /// Names the element this tooltip belongs to, so that it goes when the element does.
+    pub fn with_trigger(mut self, trigger: &Rc<TooltipTrigger>) -> Self {
+        self.trigger = Some(Rc::downgrade(trigger));
+        self
+    }
+
+    fn belongs_to(&self, trigger: &Rc<TooltipTrigger>) -> bool {
+        self.trigger
+            .as_ref()
+            .is_some_and(|own| own.as_ptr() == Rc::as_ptr(trigger))
+    }
+
+    fn look(&self, window: &Window) -> Trigger {
+        let Some(trigger) = self.trigger.as_ref() else {
+            return Trigger::Hovered(self.trigger_bounds);
+        };
+        match trigger.upgrade().map(|trigger| trigger.bounds()) {
+            None => Trigger::Gone,
+            Some(bounds) if bounds.contains(&window.mouse_position()) => Trigger::Hovered(bounds),
+            Some(_) => Trigger::Left,
         }
     }
 
@@ -180,8 +239,10 @@ pub struct TooltipOverlay {
     is_switching: bool,
     show_task: Option<Task<()>>,
     /// The trigger whose tooltip `show_task` will show.
-    pending_bounds: Option<Bounds<Pixels>>,
+    pending_trigger: Option<Weak<TooltipTrigger>>,
     hide_task: Option<Task<()>>,
+    /// Looks at the trigger while its tooltip is up.
+    watch_task: Option<Task<()>>,
     renderer: TooltipRenderer,
 }
 
@@ -196,8 +257,9 @@ impl TooltipOverlay {
             animation_epoch: 0,
             is_switching: false,
             show_task: None,
-            pending_bounds: None,
+            pending_trigger: None,
             hide_task: None,
+            watch_task: None,
             renderer: Rc::new(|view, _, _, _| div().child(view).into_any_element()),
         }
     }
@@ -237,48 +299,88 @@ impl TooltipOverlay {
             self.show_task = None;
             self.is_switching = was_visible;
             self.animation_epoch += 1;
+            self.watch(window, cx);
             cx.notify();
             return;
         }
 
         let epoch = self.next_epoch();
-        self.pending_bounds = Some(content.trigger_bounds);
+        self.pending_trigger = content.trigger.clone();
         self.show_task = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(show_delay).await;
-            let _ = this.update_in(cx, |this, _, cx| {
-                if this.epoch == epoch {
-                    this.content = Some(content);
-                    this.previous_bounds = None;
-                    this.is_switching = false;
-                    this.animation_epoch += 1;
-                    cx.notify();
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.epoch != epoch {
+                    return;
                 }
+                this.pending_trigger = None;
+                // The trigger may have gone, or moved from under the pointer, during the delay.
+                let Trigger::Hovered(bounds) = content.look(window) else {
+                    return;
+                };
+                this.content = Some(TooltipRequest { trigger_bounds: bounds, ..content });
+                this.previous_bounds = None;
+                this.is_switching = false;
+                this.animation_epoch += 1;
+                this.watch(window, cx);
+                cx.notify();
             });
         }));
     }
 
-    /// Hides the tooltip of the trigger at `trigger`, and only that one. Moving from one trigger to the next, the
+    /// Looks at the trigger for as long as its tooltip is up: gone, the tooltip goes at once; no longer under the
+    /// pointer, it goes after the grace period; moved with the pointer still on it, the tooltip follows.
+    fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.content.as_ref().is_none_or(|content| content.trigger.is_none()) {
+            self.watch_task = None;
+            return;
+        }
+        self.watch_task = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TRIGGER_CHECK).await;
+                let watching = this.update_in(cx, |this, window, cx| {
+                    let Some(content) = this.content.as_mut() else {
+                        return false;
+                    };
+                    match content.look(window) {
+                        Trigger::Hovered(bounds) => {
+                            if bounds != content.trigger_bounds {
+                                content.trigger_bounds = bounds;
+                                cx.notify();
+                            }
+                        }
+                        Trigger::Left if this.hide_task.is_none() => this.request_hide(window, cx),
+                        Trigger::Left => {}
+                        Trigger::Gone => this.dismiss(cx),
+                    }
+                    this.content.is_some()
+                });
+                if !watching.unwrap_or(false) {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// Hides the tooltip of `trigger`, and only that one. Moving from one trigger to the next, the
     /// pointer can enter the next before it is seen leaving the last: that late leave must not take away the
     /// tooltip the next one just showed, or cancel the one it is waiting to show (Spaces patch, see PATCH.md).
     pub fn request_hide_from(
         &mut self,
-        trigger: Bounds<Pixels>,
+        trigger: &Rc<TooltipTrigger>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let shown = self.content.as_ref().map(|content| content.trigger_bounds);
-        if shown.is_some_and(|shown| shown != trigger) {
-            return;
-        }
-        if shown.is_none() && self.pending_bounds.is_some_and(|pending| pending != trigger) {
-            return;
+        match (&self.content, &self.pending_trigger) {
+            (Some(shown), _) if !shown.belongs_to(trigger) => return,
+            (None, Some(pending)) if pending.as_ptr() != Rc::as_ptr(trigger) => return,
+            _ => {}
         }
         self.request_hide(window, cx);
     }
 
     pub fn request_hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_task = None;
-        self.pending_bounds = None;
+        self.pending_trigger = None;
         if self.content.is_none() {
             return;
         }
@@ -299,6 +401,15 @@ impl TooltipOverlay {
     }
 
     pub fn hide(&mut self, cx: &mut Context<Self>) {
+        self.watch_task = None;
+        self.dismiss(cx);
+    }
+
+    /// `hide` as the watch itself calls it: dropping the task that is running would cancel it under its own feet.
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        // A show that already waits must not land after this.
+        self.next_epoch();
+        self.pending_trigger = None;
         let changed = self.content.is_some()
             || self.previous_bounds.is_some()
             || self.had_recent_tooltip

@@ -24,6 +24,7 @@ handle("chat.send", (params) => (sent.push(params), 41));
 handle("chat.use", (params) => (used.push(params.space), null));
 handle("data.about", (params) => ({ by: "device-1", at: 5, key: params.key ?? null }));
 handle("remote.me", () => ({ id: "host", name: "Mac", profile: {} }));
+handle("data.commit", (params) => ({ ok: true, changed: (params.writes as { key: string }[]).map((one) => one.key) }));
 for (const refused of ["commands.run", "secrets.set", "files.open", "agent.run", "agent.here", "app.history", "data.delete"])
 	handle(refused, () => "ran");
 seed("changes", { n: 0, recent: [] });
@@ -45,6 +46,28 @@ test("a page reads who changed a key and which device it is on, and follows the 
 	const watched = await post("call/watch", { topic: "changes", rev: 0 });
 	assert.equal(watched.result.value.n, 1);
 	assert.equal((await post("call/watch", { topic: "settings", rev: 0 })).status, 403);
+});
+
+test("a page's bridge saves several things as one; an answer that is lost is an unknown outcome, never sent again", async () => {
+	const source = readFileSync(new URL("../../seed/lib/spaces.js", import.meta.url), "utf8");
+	const asked: { url: string; body: any }[] = [];
+	let lost = false;
+	const window: any = {};
+	const run = new Function("window", "document", "location", "fetch", "WebSocket", "addEventListener", `${source}\nreturn window.spaces ?? spaces;`);
+	const spaces = run(window, { currentScript: { src: `${root}/spaces.js` }, documentElement: { style: { setProperty() {} } }, addEventListener() {} }, { pathname: "/x/spaces/rec/web/index.html" },
+		async (url: string, options: RequestInit) => {
+			if (!url.includes("/call/")) return new Response("{}");
+			asked.push({ url, body: JSON.parse(String(options.body)) });
+			if (lost) throw new Error("gone");
+			return fetch(url, options);
+		}, undefined, () => {});
+	const request = { expect: [{ key: "rec/items", id: "a", fields: { done: undefined } }], writes: [{ key: "rec/items", set: [] }] };
+	assert.deepEqual(await spaces.data.commit(request), { ok: true, changed: ["rec/items"] });
+	assert.deepEqual(asked.at(-1)!.body.expect, [{ key: "rec/items", id: "a", fields: { done: null } }]);
+	lost = true;
+	const count = asked.length;
+	await assert.rejects(spaces.data.commit(request), { name: "SaveOutcomeUnknown" });
+	assert.equal(asked.length, count + 1);
 });
 
 test("a page follows over one socket, so many follows hold no connection a page needs to load", async (t) => {
@@ -94,8 +117,8 @@ test("a page still cannot run a command, read a secret, open a file or start the
 test("a page sends work to its space's conversation, marked as the page's and not the person's", async () => {
 	const answer = await post("here", { space: "rec", prompt: "Summarise this recording", files: ["uploads/a.webm", 3], fresh: true });
 	assert.equal(answer.result, 41);
-	assert.deepEqual(used, ["rec"]);
-	const asked = sent.at(-1) as { text: string; space: string; files: string[]; shown: string };
+	const asked = sent.at(-1) as { text: string; space: string; files: string[]; shown: string; fresh?: boolean };
+	assert.deepEqual([asked.fresh, used], [true, []], "in one request: a clear before it could be used up by another message");
 	assert.equal(asked.space, "rec");
 	assert.deepEqual(asked.files, ["uploads/a.webm"]);
 	assert.equal(asked.shown, "Summarise this recording");

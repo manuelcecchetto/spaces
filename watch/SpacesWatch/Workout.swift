@@ -137,7 +137,7 @@ final class Workout: NSObject, ObservableObject {
         ended = record
         guard saveRecord else { return }
         do {
-            try await Brain.shared.add(space.saveKey, [record])
+            try await Brain.shared.add(space.saveKey, [record], from: space.computer)
         } catch {
             problem = error.localizedDescription
         }

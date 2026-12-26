@@ -30,4 +30,4 @@ Unpack the tarball anywhere and run `sh Spaces/install.sh`. It needs no administ
 pairing link from another computer connects this one), and `spaces` to `~/.local/bin`. `sh ~/.local/lib/spaces/install.sh --remove`
 takes it away; the spaces stay in `~/.local/share/Spaces`.
 
-The runtime libraries it uses (GTK 3, WebKitGTK 4.1, xkbcommon, Vulkan) come with most desktops.
+It needs Git. The runtime libraries it uses (GTK 3, WebKitGTK 4.1, xkbcommon, Vulkan) come with most desktops.

@@ -1195,6 +1195,7 @@ pub(crate) mod exports {
         "div",
         "svg",
         "image",
+        "rich_text",
         // GPUI's own lazy lists. Base's virtual lists live in `gpui-base`;
         // these are GPUI's, and are exported where `div` is.
         "list",
@@ -6682,7 +6683,9 @@ globalThis.__gpui = (() => {
   const tokenStateMethods = (handle, invoke) => Object.fromEntries([
     "content", "tokens", "replace_with_token", "replace_range_with_token",
     "set_selected_range", "replace", "selected_range", "set_styles", "styles"
-  ].map(name => [name, (...args) => invoke(handle, name, args)]));
+  ].map(name => [name, (...args) => invoke(handle, name, args)]).concat(
+    // These take nothing, so a handler can be handed them as they are.
+    ["submit", "focus"].map(name => [name, () => invoke(handle, name, [])])));
   // A value is plain text or a content snapshot with tokens.
   const setValue = (handle, setText, invoke) => (next) =>
     next !== null && typeof next === "object"
@@ -7425,6 +7428,10 @@ globalThis.__gpui = (() => {
     h_flex: () => element(__h_flex()),
     v_flex: () => element(__v_flex()),
     svg: (path) => element(__svg(String(path))),
+    rich_text: (parts) => {
+      if (!Array.isArray(parts)) throw new TypeError("rich_text expects an array of strings and { text, ... } parts");
+      return element(__rich_text(JSON.stringify(parts)));
+    },
     image: (path) => element(__image(String(path))),
     PathBuilder: {
       fill: () => pathBuilder(true, 0),
@@ -7871,6 +7878,15 @@ impl ShellRuntime {
                 }),
             )?;
             text_constructor(&globals, "__text", runtime.clone(), Component::Text)?;
+            let rich_runtime = runtime.clone();
+            globals.set(
+                "__rich_text",
+                Func::from(move |ctx: Ctx<'_>, parts: String| -> JsResult<SpecId> {
+                    let rich = crate::rich_text::parse(&parts)
+                        .map_err(|error| rquickjs::Exception::throw_type(&ctx, error.message()))?;
+                    Ok(upgrade(&rich_runtime, &ctx)?.push_node(Component::RichText(Rc::new(rich))))
+                }),
+            )?;
             let text_view_runtime = runtime.clone();
             globals.set(
                 "__text_view",

@@ -15,6 +15,7 @@
 // and undone like the rest of the app.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { brainCrashed } from "./crash-reports.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -29,7 +30,7 @@ import { compactedSize, cut, FROM_APP, NOTE_CODE } from "./chat.ts";
 import { ADDITIONS, HOME, LIVE } from "./home.ts";
 import { asThisComputer, device, onlyHere } from "./device.ts";
 import { getSecret } from "./secrets.ts";
-import { as, invoke, isHandled, handle, type Json, unhandle } from "./rpc.ts";
+import { as, caller, invoke, isHandled, handle, type Json, unhandle } from "./rpc.ts";
 import { current, follow, publish, seed } from "./topics.ts";
 import { Wake } from "./calls.ts";
 
@@ -422,7 +423,7 @@ export type Addition = {
 	 */
 	secret(name: string): string | undefined;
 	/** Calls any method of the brain, as the window does: `brain.call("data.get", { key })`. */
-	call(method: string, params?: Record<string, Json>): Promise<Json>;
+	call(method: string, params?: Record<string, Json>, source?: { visitor?: string }): Promise<Json>;
 	/** Calls `onValue` with a topic's value now and after every change, until the file is loaded anew. */
 	follow(topic: string, onValue: (value: Json) => void): void;
 	/**
@@ -572,8 +573,9 @@ const ranKey = (chat: number) => `ran-${chat}`;
 const childSpaces = new Map<number, string>();
 /** How an addition's child run's agent is made, as `agent.run`'s: set by `startAdditions`. */
 let childAgent: ((ask: ChildRun) => Promise<AgentChange>) | undefined;
+let agentDevice: ((chat: number) => Promise<string | null | undefined>) | undefined;
 /** What a child run that started is recorded as (the `runs` topic); none: it is not recorded. */
-type ChildStarted = { chat: number; parent: number; space: string | null; title: string; model: string | null; submission: number };
+type ChildStarted = { chat: number; parent: number; via?: string | null; space: string | null; title: string; model: string | null; submission: number };
 let childStarted: ((run: ChildStarted) => void) | undefined;
 
 /** The text of an assistant entry's answer, for what a child run said. */
@@ -619,6 +621,7 @@ function callNow(api: ToolExecutionApi, context: Context, file = ""): ToolCallNo
 			const memo = `addition.${file}.run.${ask.key ?? api.callId}`;
 			let id = (await api.memo<number>(memo, context)) ?? undefined;
 			if (id === undefined) {
+				const via = await agentDevice?.(chat);
 				const change = await childAgent(ask);
 				const made = await api.commit(async (tx) => {
 					const record = await tx.createConversation({ ownership: { kind: "task", taskId: api.taskId } });
@@ -633,7 +636,8 @@ function callNow(api: ToolExecutionApi, context: Context, file = ""): ToolCallNo
 				const model = (change as { model?: { provider: string; modelId: string } }).model;
 				childStarted?.({
 					chat: id,
-					parent: Number(api.conversationId),
+					parent: chat,
+					...(via === undefined ? {} : { via }),
 					space: typeof ask.space === "string" ? ask.space : null,
 					title: cut(ask.prompt.trim().split("\n")[0] ?? "", 80),
 					model: model === undefined ? null : `${model.provider}/${model.modelId}`,
@@ -814,6 +818,9 @@ export function addition(
 	const named = (part: string, kind: string, pattern = PART) => {
 		if (typeof part !== "string" || !pattern.test(part)) throw new Error(`${kind} "${part}" of ${name}.mjs: a name is lowercase letters, digits and "-", starting with a letter`);
 	};
+	// Async descendants keep their context even after a method returns. Expire the
+	// window name on return, without ever relaxing the device's access checks.
+	const relay = new AsyncLocalStorage<{ window: string | undefined }>();
 	const brain: Addition = {
 		name,
 		home: HOME,
@@ -830,7 +837,19 @@ export function addition(
 			methods.push(full);
 			if (!live) return;
 			if (isHandled(full)) throw new Error(`the method ${full} is the brain's own`);
-			handle(full, (params) => handler(params), about, { hostOnly: options?.hostOnly === true });
+			handle(full, (params) => {
+				const by = caller();
+				if (by !== (device() ?? "host")) return relay.exit(() => handler(params));
+				const call = { window: by as string | undefined };
+				return relay.run(call, async () => {
+					try {
+						const result = handler(params);
+						return result instanceof Promise ? await result : result;
+					} finally {
+						call.window = undefined;
+					}
+				});
+			}, about, { hostOnly: options?.hostOnly === true });
 			stops.push(() => unhandle(full));
 		},
 		topic(part, initial = null) {
@@ -859,7 +878,16 @@ export function addition(
 			sections.push(typeof given === "function" ? given : () => given);
 		},
 		// While a publish checks the file nothing runs: a call is never answered, so work started at setup waits.
-		call: (method, params = {}) => (live ? as(`addition:${name}`, () => invoke(method, params)) : new Promise<Json>(() => undefined)),
+		call(method, params = {}, source) {
+			const visitor = source?.visitor;
+			if (!live) return new Promise<Json>(() => undefined);
+			// A visitor can only subdivide this file’s own identity, never name a device or another writer.
+			if (visitor !== undefined && (typeof visitor !== "string" || !/^[\w-]{1,100}$/.test(visitor)))
+				return Promise.reject(Error("Invalid visitor id"));
+			const window = method.startsWith("multiplayer.") && relay.getStore()?.window;
+			const by = visitor === undefined ? window || `addition:${name}` : `addition:${name}:visitor:${visitor}`;
+			return as(by, () => invoke(method, params));
+		},
 		follow(topic, onValue) {
 			if (!live) return;
 			void (async () => {
@@ -870,7 +898,7 @@ export function addition(
 					if (stopped) return;
 					rev = next.rev;
 					try {
-						onValue(next.value);
+						relay.exit(() => onValue(next.value));
 					} catch (error) {
 						console.error(`${name}.mjs, following ${topic}: ${String(error)}`);
 					}
@@ -883,7 +911,7 @@ export function addition(
 			if (!live) return;
 			const timer = setInterval(() => {
 				Promise.resolve()
-					.then(work)
+					.then(() => relay.exit(work))
 					.catch((error) => console.error(`${name}.mjs, on its timer: ${String(error)}`));
 			}, Math.max(SHORTEST, ms));
 			stops.push(() => clearInterval(timer));
@@ -1000,6 +1028,7 @@ export function startAdditions(
 		windowOf: (model: string) => number | undefined;
 		/** Where a conversation works and what it was told to keep to there. */
 		workOf: (chat: number) => { cwd: string; instructions: string | null };
+		agentDevice?: typeof agentDevice;
 		/** The agent a tool's child run (`call.run`) is made with, as `agent.run` makes one; none: tools cannot start runs. */
 		childAgent?: (ask: ChildRun) => Promise<AgentChange>;
 		/** Told of each child run once it is submitted, to record it. */
@@ -1008,6 +1037,7 @@ export function startAdditions(
 ): void {
 	registry = into;
 	spaceOf = (chat) => about.spaceOf(chat) ?? childSpaces.get(chat);
+	agentDevice = about.agentDevice;
 	childAgent = about.childAgent;
 	childStarted = about.childStarted;
 	acts = { move: about.move, goOn: about.goOn };

@@ -722,6 +722,7 @@ impl ShellRoot {
         colors: &ColorTokens,
         radius: &RadiusTokens,
         spacing: &SpacingTokens,
+        clear: gpui::Pixels,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         // Cloned out of the manager first: building the items needs `cx`
@@ -766,7 +767,7 @@ impl ShellRoot {
                 .focus_handle(self.toast_focus_handle.clone())
                 .v_flex()
                 .absolute()
-                .top(spacing.lg)
+                .top(spacing.lg + clear) // under a phone's clock
                 .right(spacing.lg)
                 .w(TOAST_WIDTH),
         )
@@ -876,7 +877,7 @@ impl Render for ShellRoot {
             )
             .children(self.sheet_layer(&colors, &spacing, cx))
             .children(self.dialog_layer(&colors, &radius, &spacing, cx))
-            .child(self.toast_layer(&colors, &radius, &spacing, cx))
+            .child(self.toast_layer(&colors, &radius, &spacing, window.insets().safe_area.top, cx))
             .child(read_only_selection_menu(window, cx))
             .child(self.tooltip_overlay.clone())
             .children(self.fps_layer(window, cx))

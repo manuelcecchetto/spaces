@@ -68,8 +68,9 @@ const DECLARATIONS: &str = r#"
      */
     export function tray(what: "close" | "open"): void;
     /**
-     * On a phone, the person's own pictures or files, chosen in the system's pickers: several from the photo library,
-     * one taken with the camera, or several files from Files. Resolves with each one's name and its bytes in base64,
+     * On a phone, the person's own pictures, videos or files, chosen in the system's pickers: several from the photo
+     * library, one taken with the camera, or several files from Files, up to 100 MB each and 150 MB together. The bus
+     * says `photos-chosen` `{ count }` when some were chosen in the library, before they are read. Resolves with each one's name and its bytes in base64,
      * none when they closed the picker; rejects where there is no such picker (a Mac, a camera on the simulator).
      * `files.photos` in `lib/brain.js` hands them to the Mac.
      */
@@ -199,7 +200,6 @@ const DECLARATIONS: &str = r#"
      * Draw one with `SpaceFrom(SpaceFromState(side, "spaces/<space>/main.js"))`.
      */
     export function shown(): { side: string; source: string | null; sideName: string; space: string; name: string; icon: string | null; fill: boolean; within: string | null; online: boolean }[];
-    export function phoneChats(): boolean;
     /** Forgets a paired computer of `spaces()`: its connection ends and the copy of its app goes. */
     export function forget(id: string): void;
     /** On a phone, opens the camera to read another computer's code (Settings › Devices there) and pairs with it. */
@@ -333,8 +333,8 @@ pub fn export() {
 /// (its theme, its backdrop) applies while it is the one in sight. `None` is a run with no sides, such as a check.
 pub fn module(side: Option<Arc<Side>>) -> HostModule {
     let personal = crate::DESKTOP && side.as_ref().is_some_and(|side| side.here);
-    let picker = side.clone();
     let connection = side.clone();
+    let embedded = side.as_ref().is_some_and(|s| s.brain.passed());
     let (theming, behind, whose, linked, sided, switching, leaving, listed, barred) =
         (side.clone(), side.clone(), side.clone(), side.clone(), side.clone(), side.clone(), side.clone(), side.clone(), side.clone());
     themed(theming)
@@ -524,12 +524,14 @@ pub fn module(side: Option<Arc<Side>>) -> HostModule {
                 ("version".into(), HostValue::Str(env!("CARGO_PKG_VERSION").into())),
             ]))
         })
-        .function("connectFromClipboard", |_| {
+        .function("connectFromClipboard", move |_| {
+            if embedded { return Err(HostError::new("Only the phone’s chosen computer can manage pairings.")); }
             // Answered after the script's turn (`Kernel::asked`): the question is a window of the system's.
             crate::sides::ask(crate::sides::Ask::Clipboard);
             Ok(HostValue::Null)
         })
-        .function("connect", |arguments| {
+        .function("connect", move |arguments| {
+            if embedded { return Err(HostError::new("Only the phone’s chosen computer can manage pairings.")); }
             let link = to_json(arguments.value(0)?);
             let pairing = link
                 .as_str()
@@ -567,6 +569,7 @@ pub fn module(side: Option<Arc<Side>>) -> HostModule {
         .function("spaces", move |_| {
             let list = crate::sides::all()
                 .into_iter()
+                .filter(|_| !embedded)
                 .map(|side| {
                     HostValue::Object(vec![
                         ("id".into(), HostValue::Str(side.id.clone())),
@@ -588,8 +591,9 @@ pub fn module(side: Option<Arc<Side>>) -> HostModule {
             // Every paired computer's spaces shown on this device, with which side holds each and whether it answers.
             // Not the side the window shows: its spaces are the window's own already (a phone's chosen computer).
             let mounted = crate::sides::shown().map(|side| side.id.clone());
-            let list = crate::sides::all()
+            let list = crate::sides::sources()
                 .into_iter()
+                .filter(|_| !embedded)
                 .filter(|side| !side.here && Some(&side.id) != mounted.as_ref())
                 .flat_map(|side| {
                     // Reusing a client slot must not transfer its sidebar preferences. Same opaque
@@ -614,20 +618,18 @@ pub fn module(side: Option<Arc<Side>>) -> HostModule {
                 .collect();
             Ok(HostValue::Array(list))
         })
-        .function("phoneChats", move |_| {
-            let available = in_sight(&picker) && crate::kernel::multiple_hosts();
-            if available { crate::sides::ask(crate::sides::Ask::PhoneChats(true)); }
-            Ok(HostValue::Bool(available))
-        })
-        .function("show", |arguments| {
+        .function("show", move |arguments| {
+            if embedded { return Err(HostError::new("Only the phone’s chosen computer can manage pairings.")); }
             crate::sides::ask(crate::sides::Ask::Show(arguments.string(0)?.to_owned()));
             Ok(HostValue::Null)
         })
-        .function("forget", |arguments| {
+        .function("forget", move |arguments| {
+            if embedded { return Err(HostError::new("Only the phone’s chosen computer can manage pairings.")); }
             crate::sides::ask(crate::sides::Ask::Forget(arguments.string(0)?.to_owned()));
             Ok(HostValue::Null)
         })
-        .function("scanPairing", |_| {
+        .function("scanPairing", move |_| {
+            if embedded { return Err(HostError::new("Only the phone’s chosen computer can manage pairings.")); }
             crate::sides::ask(crate::sides::Ask::Scan);
             Ok(HostValue::Null)
         })

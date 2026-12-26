@@ -2325,6 +2325,28 @@ const ELEMENTS: &str = r#"
    */
   export function svg(path: string): NativeElement;
 
+  /** One part of a `rich_text`: its words, and how they differ from the text around them. */
+  export interface TextPart {
+    text: string;
+    color?: Color;
+    /** From 100 to 900. */
+    weight?: number;
+    italic?: boolean;
+    underline?: boolean;
+    strike?: boolean;
+    /** Painted behind the words, like a marker pen. */
+    background?: Color;
+  }
+  /**
+   * A sentence whose parts look different, wrapped as one paragraph:
+   * `rich_text(["Nothing booked on ", { text: "Tue 9", weight: 600, color: c.warn }])`.
+   *
+   * Size, family and line height are one for the whole text and come from the
+   * element holding it, as for a plain string. For a large figure with a small
+   * unit, put two texts in a row with `.items_baseline()`.
+   */
+  export function rich_text(parts: ReadonlyArray<string | TextPart>): NativeElement;
+
   /**
    * A full-color image from the application's own directory, or from the web: an `https://` address whose host
    * the application's `capabilities.network` grants is fetched (8 MiB, 30 s, redirects checked against the grant)
@@ -3427,6 +3449,10 @@ const BASE: &str = r#"  /** A row. */
     set_value(next: string | InputContent): void;
     /** `change`, `submit`, `select` (the selection or caret moved), `focus` or `blur`. */
     on(event: "change" | "submit" | "select" | "focus" | "blur", handler: (event: InputEvent, cx: Context) => void): boolean;
+    /** Runs the `submit` handlers, as Enter does: for the button beside the field. */
+    submit(): void;
+    /** Puts the keyboard in the field. */
+    focus(): void;
     /**
      * How much one step moves the value in a `NumberInput`. Default is 1;
      * `null` gives up stepping entirely.
@@ -3501,6 +3527,10 @@ const BASE: &str = r#"  /** A row. */
     set_value(next: string | InputContent): void;
     /** `change`, `submit`, `select` (the selection or caret moved), `focus` or `blur`. */
     on(event: "change" | "submit" | "select" | "focus" | "blur", handler: (event: InputEvent, cx: Context) => void): boolean;
+    /** Runs the `submit` handlers, as Enter does: for the button beside the field. */
+    submit(): void;
+    /** Puts the keyboard in the field. */
+    focus(): void;
     /** Shows this many rows. */
     set_rows(rows: number): void;
     /** Grows with the content, between the two row counts. */

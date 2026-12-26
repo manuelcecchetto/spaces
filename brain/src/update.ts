@@ -1,7 +1,8 @@
 // Spaces keeps itself up to date. It reads a small signed file from the website (`update.json`), and when it names a
 // newer version it downloads that version's disk image, checks it against the signed file, and puts the app from it
 // aside, ready. Settings › General then offers "Restart to update": a small installer outside the app waits for the
-// window and the brain to end, swaps the app in place, and opens it again. The person's home is not touched; the new
+// window and the brain to end, swaps the app in place, and opens it again. A person who never presses it gets the
+// version the next time they open Spaces (`installAtStart`): what was downloaded is kept across a quit. The person's home is not touched; the new
 // version merges its original into their copy at its start, as any new version does.
 //
 // What makes it safe is the signature, not the address: `update.json` is `{ manifest, signature }`, the manifest a
@@ -11,16 +12,16 @@
 //
 // The topic `update` is what the window draws:
 //   { current, state: "off" | "idle" | "checking" | "downloading" | "ready" | "current" | "failed",
-//     version?, notes?, date?, progress?, error?, checkedAt? }
+//     version?, notes?, date?, progress?, error?, checkedAt?, atStart? }
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
-import { accessSync, constants, createWriteStream, existsSync, mkdirSync, openSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { get as getHttp } from "node:http";
 import { get as getHttps } from "node:https";
 import type { IncomingMessage } from "node:http";
 import { pipeline } from "node:stream/promises";
-import { HOME, HOST_EXE } from "./home.ts";
+import { HEADLESS, HOME, HOST_EXE } from "./home.ts";
 import { LOGS_DIR, WINDOWS } from "./system.ts";
 import type { Json } from "./rpc.ts";
 import { publish, seed } from "./topics.ts";
@@ -44,7 +45,18 @@ const FIRST = 20_000;
 const EVERY = 6 * 60 * 60_000;
 /** Where a version waits until the restart, beside the rest of the app's state. */
 const STAGE = join(HOME, "update");
+/** Where a version is downloaded and checked, so the one that waits stays until the next is whole. */
+const NEXT = join(HOME, "update-next");
+/** Written last beside the staged app: a stage without it was cut short. */
+const NOTE = join(STAGE, "ready.json");
 const LOG = join(LOGS_DIR, "update.log");
+/** A window older than this is in use: its brain started again, and nothing may close the window. */
+const OPENING = 20;
+/** The longest a start waits for the checks of a version that waits. */
+const CHECKING = 10_000;
+
+/** The version that waits in the stage. `tried`: a start already went to install it, so no start does again. */
+export type Waiting = { readonly version: string; readonly notes?: string; readonly date?: string; readonly tried?: boolean };
 
 export type Manifest = {
 	readonly version: string;
@@ -65,6 +77,8 @@ type State = {
 	progress?: number;
 	error?: string;
 	checkedAt?: number;
+	/** With "ready": the next start installs it by itself. False once a start tried and it did not go in. */
+	atStart?: boolean;
 };
 
 let state: State = { current: null, state: "off" };
@@ -122,14 +136,14 @@ function bundle(): string | null {
 	return dirname(dirname(dirname(HOST_EXE)));
 }
 
-const run = (file: string, args: string[]) =>
+const run = (file: string, args: string[], signal?: AbortSignal) =>
 	new Promise<string>((resolve, reject) =>
-		execFile(file, args, { encoding: "utf8", maxBuffer: 4 << 20 }, (error, stdout, stderr) =>
+		execFile(file, args, { encoding: "utf8", maxBuffer: 4 << 20, signal }, (error, stdout, stderr) =>
 			error ? reject(new Error(`${file.split("/").pop()} failed: ${(stderr || error.message).trim()}`)) : resolve(stdout),
 		),
 	);
 
-const plist = (app: string, key: string) => run("/usr/bin/plutil", ["-extract", key, "raw", "-o", "-", join(app, "Contents", "Info.plist")]).then((value) => value.trim());
+const plist = (app: string, key: string, signal?: AbortSignal) => run("/usr/bin/plutil", ["-extract", key, "raw", "-o", "-", join(app, "Contents", "Info.plist")], signal).then((value) => value.trim());
 
 /** Why this copy cannot replace itself, if it cannot. */
 function where(app: string): string | null {
@@ -151,8 +165,17 @@ async function check(): Promise<void> {
 		const manifest = opened(await text(MANIFEST));
 		const checkedAt = Date.now();
 		if (!newer(manifest.version, state.current)) {
+			// A version taken back after it was downloaded is not installed either.
+			staged = null;
+			rmSync(STAGE, { recursive: true, force: true });
 			set({ state: "current", checkedAt, version: undefined, notes: undefined, date: undefined });
 			return;
+		}
+		// Taken back for an older one: what waits must not go in, also when the older one cannot be downloaded now.
+		if (staged !== null && newer(staged.version, manifest.version)) {
+			staged = null;
+			rmSync(STAGE, { recursive: true, force: true });
+			set({ state: "checking", version: undefined, notes: undefined, date: undefined });
 		}
 		if (staged?.version === manifest.version) {
 			set({ state: "ready", checkedAt });
@@ -163,11 +186,9 @@ async function check(): Promise<void> {
 			set({ state: "failed", checkedAt, version: manifest.version, error: blocked });
 			return;
 		}
-		set({ state: "downloading", checkedAt, version: manifest.version, notes: manifest.notes, date: manifest.date, progress: 0 });
-		// The download clears the stage, so an older staged version is gone from here on.
-		staged = null;
+		if (staged === null) set({ state: "downloading", checkedAt, version: manifest.version, notes: manifest.notes, date: manifest.date, progress: 0 });
 		staged = { version: manifest.version, app: await download(manifest) };
-		set({ state: "ready", progress: undefined });
+		set({ state: "ready", version: manifest.version, notes: manifest.notes, date: manifest.date, atStart: true, progress: undefined });
 	} catch (error) {
 		console.error(`update: ${error instanceof Error ? error.message : String(error)}`);
 		set({ ...failing(error, staged), progress: undefined, checkedAt: Date.now() });
@@ -197,9 +218,9 @@ export function failing(error: unknown, ready: { version: string } | null): Part
 
 /** Downloads the image, checks it, and copies the app out of it into the stage. Returns the staged app. */
 async function download(manifest: Manifest): Promise<string> {
-	rmSync(STAGE, { recursive: true, force: true });
-	mkdirSync(STAGE, { recursive: true });
-	const image = join(STAGE, `Spaces-${manifest.version}.dmg`);
+	rmSync(NEXT, { recursive: true, force: true });
+	mkdirSync(NEXT, { recursive: true });
+	const image = join(NEXT, `Spaces-${manifest.version}.dmg`);
 	const response = await opening(manifest.url);
 	const hash = createHash("sha256");
 	let got = 0;
@@ -209,17 +230,17 @@ async function download(manifest: Manifest): Promise<string> {
 		got += chunk.length;
 		if (got > manifest.size) response.destroy(new Error("the download is larger than it should be"));
 		const progress = Math.floor((got / manifest.size) * 100);
-		if (progress >= shown + 5) set({ progress: (shown = progress) });
+		if (progress >= shown + 5 && state.state === "downloading") set({ progress: (shown = progress) });
 	});
 	await pipeline(response, createWriteStream(image));
 	if (got !== manifest.size || hash.digest("hex") !== manifest.sha256) {
-		rmSync(STAGE, { recursive: true, force: true });
+		rmSync(NEXT, { recursive: true, force: true });
 		throw new Error("the download does not match the signed description");
 	}
-	const mount = join(STAGE, "mount");
+	const mount = join(NEXT, "mount");
 	mkdirSync(mount);
 	await run("/usr/bin/hdiutil", ["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", mount, image]);
-	const app = join(STAGE, "Spaces.app");
+	const app = join(NEXT, "Spaces.app");
 	try {
 		const inside = readdirSync(mount).find((name) => name.endsWith(".app"));
 		if (inside === undefined) throw new Error("the disk image holds no app");
@@ -228,10 +249,87 @@ async function download(manifest: Manifest): Promise<string> {
 		await run("/usr/bin/hdiutil", ["detach", mount, "-force"]).catch(() => undefined);
 	}
 	rmSync(image, { force: true });
-	if ((await plist(app, "CFBundleIdentifier")) !== BUNDLE_ID) throw new Error("the downloaded app is not Spaces");
-	if ((await plist(app, "CFBundleShortVersionString")) !== manifest.version) throw new Error("the downloaded app is not the version described");
-	await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app]);
-	return app;
+	await checked(app, manifest.version);
+	rmSync(STAGE, { recursive: true, force: true });
+	renameSync(NEXT, STAGE);
+	keep({ version: manifest.version, notes: manifest.notes, date: manifest.date });
+	return join(STAGE, "Spaces.app");
+}
+
+/** Throws unless `app` is Spaces, of that version and whole. */
+async function checked(app: string, version: string, signal?: AbortSignal): Promise<void> {
+	if ((await plist(app, "CFBundleIdentifier", signal)) !== BUNDLE_ID) throw new Error("the downloaded app is not Spaces");
+	if ((await plist(app, "CFBundleShortVersionString", signal)) !== version) throw new Error("the downloaded app is not the version described");
+	await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app], signal);
+}
+
+const keep = (waiting: Waiting) => writeFileSync(NOTE, JSON.stringify(waiting));
+
+/** What the note beside the staged app says, before anything of it is checked. */
+function noted(): Waiting | null {
+	try {
+		const waiting = JSON.parse(readFileSync(NOTE, "utf8")) as Waiting;
+		return typeof waiting.version === "string" ? waiting : null;
+	} catch {
+		return null;
+	}
+}
+
+/** What waits in the stage, when it is whole and newer than `current`. */
+async function waitingIn(app: string, current: string, signal?: AbortSignal): Promise<Waiting | null> {
+	try {
+		const waiting = noted();
+		if (waiting === null || !newer(waiting.version, current)) return null;
+		const next = join(STAGE, "Spaces.app");
+		await checked(next, waiting.version, signal);
+		// It lay on the disk since its image was checked: it must be signed by who signed this copy.
+		if (!LOCAL) {
+			const rule = /designated => (.+)/.exec(await run("/usr/bin/codesign", ["-d", "-r-", app], signal))?.[1];
+			if (rule === undefined) return null;
+			await run("/usr/bin/codesign", ["--verify", `-R=${rule}`, next], signal);
+		}
+		return waiting;
+	} catch {
+		return null;
+	}
+}
+
+/** Seconds from `ps -o etime` ("[[dd-]hh:]mm:ss"). Exported for the tests. */
+export function elapsed(text: string): number {
+	const [clock, days = "0"] = text.trim().split("-").reverse();
+	return clock.split(":").reduce((sum, part) => sum * 60 + Number(part), 0) + Number(days) * 86_400;
+}
+
+/** Whether a start may install by itself: a window that is only now opening, and a version no start tried before. */
+export const mayInstall = (waiting: Waiting | null, windowAge: number): boolean => waiting !== null && waiting.tried !== true && windowAge < OPENING;
+
+/**
+ * Before the window shows anything: a version that waits since the last run is put in place, and Spaces opens as it.
+ * True when it does, and this start goes no further. Tried once for each version: when the swap fails, the version
+ * before opens and Settings offers the restart.
+ */
+export async function installAtStart(): Promise<boolean> {
+	const app = WINDOWS || HEADLESS ? null : bundle();
+	if (app === null || !existsSync(NOTE) || where(app) !== null) return false;
+	try {
+		// A check that hangs must not keep the window from opening: past this, the version before opens.
+		const signal = AbortSignal.timeout(CHECKING);
+		const age = elapsed(await run("/bin/ps", ["-o", "etime=", "-p", String(process.ppid)], signal));
+		// Asked first: checking the signature of a whole app takes a moment, and a start waits for it.
+		if (!mayInstall(noted(), age)) return false;
+		const current = await plist(app, "CFBundleShortVersionString", signal);
+		const waiting = await waitingIn(app, current, signal);
+		if (waiting === null) return false;
+		keep({ ...waiting, tried: true });
+		staged = { version: waiting.version, app: join(STAGE, "Spaces.app") };
+		state = { ...state, current, state: "ready", version: waiting.version };
+		install();
+		return true;
+	} catch (error) {
+		console.error(`update: not installed at the start: ${error instanceof Error ? error.message : String(error)}`);
+		staged = null;
+		return false;
+	}
 }
 
 /** The body of a small GET, as text: the description, a few hundred bytes. */
@@ -270,6 +368,36 @@ function opening(url: string, hops = 3): Promise<IncomingMessage> {
 }
 
 /**
+ * The installer, a shell outside the app: `<app> <new> <window pid> <brain pid> [open's options]`. The version before
+ * is there whatever fails: it is put back when the new one is not whole. Exported for the tests.
+ */
+export const INSTALLER = `#!/bin/sh
+# Written by Spaces (brain/src/update.ts).
+APP="$1"; NEW="$2"; WINDOW="$3"; BRAIN="$4"; shift 4
+echo "--- installing $NEW into $APP, $(date)"
+i=0; while { kill -0 "$WINDOW" 2>/dev/null || kill -0 "$BRAIN" 2>/dev/null; } && [ $i -lt 120 ]; do sleep 0.5; i=$((i+1)); done
+if kill -0 "$WINDOW" 2>/dev/null; then echo "the window did not end: not installed"; exit 1; fi
+# Opened again by the person meanwhile, or in use on another home: nothing is taken from under that window. A second
+# window of a home gives way to the first by itself.
+if ps -axo command= | grep -F "$APP/Contents/MacOS/Spaces" | grep -vqF "grep -F"; then echo "Spaces was opened again: not installed"; open -n "$@" "$APP"; exit 1; fi
+rm -rf "$APP.old"
+if mv "$APP" "$APP.old"; then
+  if mv "$NEW" "$APP" 2>/dev/null || ditto "$NEW" "$APP"; then
+    rm -rf "$APP.old" "$NEW"
+    echo "installed"
+  else
+    echo "the swap failed: the version before stays"
+    rm -rf "$APP"
+    mv "$APP.old" "$APP"
+  fi
+else
+  echo "the version before could not be moved: it stays"
+fi
+# A new instance, by path: by bundle id another copy of Spaces could be brought forward instead.
+open -n "$@" "$APP"
+`;
+
+/**
  * Restarts into the staged version: a shell outside the app waits for the window and this brain to end, swaps the
  * bundle (keeping the old one until the new one is in place), and opens it. The window is asked to end by a TERM
  * signal, which ends its process; the brain sees its input close and closes its storage in order.
@@ -281,23 +409,7 @@ export function install(): null {
 	const script = join(STAGE, "install.sh");
 	writeFileSync(
 		script,
-		`#!/bin/sh
-# Written by Spaces (brain/src/update.ts) to install ${staged.version}.
-APP="$1"; NEW="$2"; WINDOW="$3"; BRAIN="$4"; shift 4
-echo "--- installing ${staged.version} into $APP, $(date)"
-i=0; while { kill -0 "$WINDOW" 2>/dev/null || kill -0 "$BRAIN" 2>/dev/null; } && [ $i -lt 120 ]; do sleep 0.5; i=$((i+1)); done
-if kill -0 "$WINDOW" 2>/dev/null; then echo "the window did not end: not installed"; exit 1; fi
-rm -rf "$APP.old"
-if mv "$APP" "$APP.old" && { mv "$NEW" "$APP" 2>/dev/null || ditto "$NEW" "$APP"; }; then
-  rm -rf "$APP.old" "$NEW"
-  echo "installed"
-else
-  echo "the swap failed: the version before stays"
-  [ -e "$APP" ] || mv "$APP.old" "$APP"
-fi
-# A new instance, by path: by bundle id another copy of Spaces could be brought forward instead.
-open -n "$@" "$APP"
-`,
+		INSTALLER,
 	);
 	mkdirSync(dirname(LOG), { recursive: true });
 	// The installer writes to the log itself, through a descriptor of its own, so what it says outlives this process.
@@ -325,12 +437,23 @@ export async function startUpdate(version: string | null): Promise<void> {
 	const app = WINDOWS ? null : bundle();
 	let current = version;
 	if (app !== null) current = await plist(app, "CFBundleShortVersionString").catch(() => version);
-	// A stage left by a version that has since been installed, or by an install that did not finish, is dropped.
-	if (existsSync(STAGE)) rmSync(STAGE, { recursive: true, force: true });
 	set({ current, state: app === null ? "off" : "idle" });
-	if (app === null) return;
-	setTimeout(() => void checkNow(), FIRST).unref();
-	setInterval(() => void checkNow(), EVERY).unref();
+	void offer(app, current).finally(() => {
+		if (app === null) return;
+		setTimeout(() => void checkNow(), FIRST).unref();
+		setInterval(() => void checkNow(), EVERY).unref();
+	});
+}
+
+/** A version that waits is offered again; one since installed, or cut short, is dropped. */
+async function offer(app: string | null, current: string | null): Promise<void> {
+	const waiting = app === null || current === null || where(app) !== null ? null : await waitingIn(app, current);
+	rmSync(NEXT, { recursive: true, force: true });
+	if (waiting === null) rmSync(STAGE, { recursive: true, force: true });
+	else {
+		staged = { version: waiting.version, app: join(STAGE, "Spaces.app") };
+		set({ state: "ready", version: waiting.version, notes: waiting.notes, date: waiting.date, atStart: waiting.tried !== true });
+	}
 }
 
 /** Looks now, unless a look is under way; resolves when it is done. */

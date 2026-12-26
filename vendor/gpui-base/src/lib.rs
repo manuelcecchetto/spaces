@@ -219,6 +219,7 @@ pub use toggle_group::ToggleGroup;
 pub use toolbar::{Toolbar, ToolbarGroup};
 pub use tooltip::{
     Tooltip, TooltipDefaults, TooltipOverlay, TooltipPositioner, TooltipRequest, TooltipTransition,
+    TooltipTrigger,
 };
 pub use touch_selection::{SelectionEdge, TouchHandle, TouchSelectionSnapshot};
 pub use tree::{Tree, TreeEntry, TreeEntryState, TreeEvent, TreeItem, TreeState};

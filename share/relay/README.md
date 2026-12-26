@@ -81,7 +81,10 @@ A room holds at most 1 MB per piece and splits a bigger snapshot into pieces.
 ## Taking a link back
 
 Share… › Take back empties the room at the relay: the snapshot, the data and the visitors' pending changes go. The
-link then shows "This link was taken back by its owner". Pause keeps the room but refuses visitors until resumed.
+link then shows "This link was taken back by its owner". Pause keeps the room but refuses visitors until resumed, including holding queued answers for the owner.
+Expiry stops new visitors and writes. The owner can still authenticate on a `?drain=1` socket to take earlier
+writes. Revocation deletes them. A mode change discards the old snapshot, files and topics before uploading the
+replacement. If that upload fails, refresh the link before using it. Collect never accepts an owner topic.
 
 ## Files
 

@@ -41,7 +41,7 @@ after(async () => {
 	rmSync(home, { recursive: true, force: true });
 });
 
-const { getData } = await import("../src/data.ts");
+const { getData, setData } = await import("../src/data.ts");
 const { current } = await import("../src/topics.ts");
 const { getSecret, setSecret } = await import("../src/secrets.ts");
 const { readUpdaters, runUpdate, settleClock, startUpdates } = await import("../src/updates.ts");
@@ -115,4 +115,16 @@ test("an updater keeps a sign-in it renewed, and may replace no other secret", a
 	assert.notEqual(getSecret("svc"), "stolen");
 	assert.match(ran.log ?? "", /not among this updater's/);
 	assert.doesNotMatch(ran.log ?? "", /again-value/, "neither value is in what it printed");
+});
+
+test("an updater taken away while it runs writes nothing more over what came after", async () => {
+	await until(() => topic().slow.running === false);
+	const before = await getData(harness, "slow/started", context);
+	const run = runUpdate("slow", "asked");
+	await until(async () => (await getData(harness, "slow/started", context)) !== before);
+	rmSync(join(dir("slow"), "update.js"));
+	await readUpdaters();
+	await setData(harness, "slow/word", "mine", context);
+	assert.equal((await run).ok, false);
+	assert.equal(await getData(harness, "slow/word", context), "mine");
 });

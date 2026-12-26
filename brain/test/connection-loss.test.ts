@@ -10,7 +10,8 @@ import { createRegistry, defineExtension, defineTool } from "@earendil-works/pi-
 import { obj } from "@earendil-works/pi-schema";
 import { plainError } from "../src/chat.ts";
 import { plainResend } from "../src/codex-compaction.ts";
-import { connectionLoss, waitForConnection, waitingWords } from "../src/connection-loss.ts";
+import { createServer } from "node:net";
+import { connectionLoss, unreachable, waitForConnection, waitingWords, waitOrProbe } from "../src/connection-loss.ts";
 
 const OFFLINE = "fetch failed: getaddrinfo ENOTFOUND chatgpt.com";
 const lost = (errorMessage: string) => fauxAssistantMessage([], { stopReason: "error", errorMessage });
@@ -104,4 +105,56 @@ test("ChatGPT's bare 400 to a compressed request is sent once more, plain; no ot
 	assert.deepEqual([other.sent.length, other.answer], [1, '{"detail":"Unsupported model"}']);
 	assert.equal((await run(400, '{"detail":"Bad Request"}', undefined)).sent.length, 1);
 	assert.equal((await run(500, '{"detail":"Bad Request"}', "zstd")).sent.length, 1);
+});
+
+const SILENT = "Claude Code stream timed out";
+test("a silent Claude is waited for while its address cannot be reached, and goes on by itself", { timeout: 20_000 }, async () => {
+	const { ran, registry } = counting();
+	const probing = { retry: { baseDelayMs: 5, wait: async (...args: Parameters<typeof waitOrProbe>) => { const said = await waitOrProbe(args[0], args[1], async () => "connect ETIMEDOUT api.anthropic.com"); return said && { ...said, ms: 40 }; } } };
+	const at = await chatStore([fauxAssistantMessage([fauxToolCall("work", {})], { stopReason: "toolUse" }), ...Array.from({ length: 9 }, () => lost(SILENT)), fauxAssistantMessage("Done.")], registry, probing);
+	try {
+		const id = await at.store.send(undefined, "Work.");
+		const waiting = await at.view(id, (view) => view.turns.at(-1)?.waiting !== undefined);
+		assert.match(waiting.turns.at(-1).waiting, /^Waiting for the connection\. This goes on by itself/);
+		const done = await at.view(id, (view) => view.busy === false && view.turns.at(-1)?.answer !== undefined);
+		assert.equal(done.turns.at(-1).answer.text, "Done.");
+		assert.equal(ran.times, 1);
+	} finally {
+		await at.done();
+	}
+});
+
+test("a silent Claude that can be reached keeps the ordinary tries, then says it was not finished", { timeout: 20_000 }, async () => {
+	const at = await chatStore(Array.from({ length: 12 }, () => lost(SILENT)), undefined, { retry: { baseDelayMs: 5, wait: (...args: Parameters<typeof waitOrProbe>) => waitOrProbe(args[0], args[1], async () => undefined) } });
+	try {
+		const id = await at.store.send(undefined, "Hello.");
+		const ended = await at.view(id, (view) => view.busy === false && view.turns.at(-1)?.error !== undefined);
+		assert.equal(at.faux.state.callCount, 4);
+		assert.match(ended.turns.at(-1).error, /stopped answering before this was finished/);
+	} finally {
+		await at.done();
+	}
+});
+
+test("only Claude's address is tried, and only for a failure that leaves it open", async () => {
+	let probes = 0;
+	const down = async () => ((probes += 1), "connect ETIMEDOUT");
+	const failed = (errorMessage: string, provider: string) => ({ stopReason: "error" as const, errorMessage, provider });
+	assert.equal((await waitOrProbe(failed("write EPIPE", "claude-code-2"), 1, down))?.free, true);
+	assert.equal(probes, 1);
+	assert.equal((await waitOrProbe(failed("write EPIPE", "openai-codex"), 1, down))?.free, false);
+	assert.equal((await waitOrProbe(failed(OFFLINE, "claude-code"), 1, down))?.free, true);
+	assert.equal(await waitOrProbe(failed("503 overloaded", "claude-code"), 1, down), undefined);
+	assert.equal(probes, 1);
+});
+
+test("an address that takes no connection is not reached; one that answers, even wrongly, is", async () => {
+	const server = createServer((socket) => socket.end("no")).listen(0, "127.0.0.1");
+	await new Promise((resolve) => server.once("listening", resolve));
+	const port = (server.address() as { port: number }).port;
+	const answered = await unreachable("127.0.0.1", port, 2000);
+	server.close();
+	assert.equal(answered, undefined);
+	assert.match((await unreachable("nowhere.invalid", 443, 3000)) ?? "", /ENOTFOUND|EAI_AGAIN/);
+	assert.match((await unreachable("192.0.2.1", 443, 300)) ?? "", /ETIMEDOUT|EHOSTUNREACH|ENETUNREACH/);
 });

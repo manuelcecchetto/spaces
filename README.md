@@ -84,9 +84,9 @@ so it can catch text that is cut off or a card that is empty before it answers y
 merges what changed there into your copy: what you and the agent changed stays, what shipped arrives. A merge that
 conflicts is taken back, and the agent can merge it by hand when asked.
 
-**Every window is a Spaces of its own.** A phone, another computer or a PC paired with yours is a window served by
-your computer's brain: the state is shared, and what you press happens on the device you pressed it on. The iPhone
-connects directly over the local network or Tailscale, with no relay.
+**A phone shows one computer at a time.** Choose it in Settings › Devices. The phone draws that computer’s app,
+keeps its own place and uses its own keyboard and camera. Other pairings stay disconnected until you choose one.
+The phone connects directly over the local network or Tailscale.
 
 **Collaboration (beta).** An invitation connects two independent homes. It does not pair devices or replace
 anyone’s home. Use a separate connection for each audience: ordinary members can read the entire common

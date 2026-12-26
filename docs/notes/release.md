@@ -162,6 +162,13 @@ something; put only a rule that holds every time in `AGENTS.md`.
   which writes `site/static/update.json`, and the site is deployed with it: publishing that file is what offers the
   update to every copy, so it needs the owner's yes like the rest of a release. A copy older than the first build with
   this file has no updater and is updated by hand once.
+  Since 2026-12-25 a ready version also shows as a row above Settings in the sidebar, and one never restarted into goes
+  in at the next start (`installAtStart`, before the window shows anything): once per version, never under a window
+  older than 20 s (a brain that started again), never when its signature is not this copy's own requirement, and the
+  checks have 10 s. It is downloaded in `update-next` and moved to `update` with `ready.json` once whole. The installer
+  stops when Spaces was opened again meanwhile, and puts the version before back when the copy fails halfway. A copy older than
+  this still drops its download at each start, so the update to the first version with it needs the button. Tried with
+  two ad-hoc bundles (0.9.0, 0.9.1) and a local feed; the signature rule separately, on a notarized bundle.
   Tested 2026-11-19 with a scratch 0.1.6 bundle against a local server and a test key (`SPACES_UPDATE_URL`,
   `SPACES_UPDATE_KEY`, which also let the image be on 127.0.0.1): a click on Restart to update came back as 0.1.7 with
   its home; a description signed with another key and an image with one byte changed were refused, nothing staged.
@@ -276,9 +283,15 @@ without starting, and the Linux job took over 20 minutes. As for 0.2.5, the tagg
 owner's Mac and uploaded to the draft. Tried in a new home and as an upgrade of a customized 0.2.5 home with a model
 list set back to the old sizes and a Claude that does not answer.
 
-2026-12-23 · 0.2.7 prepared, not published. The candidate built from the source distribution was tried on the owner's
+2026-12-23 · 0.2.7 candidate, before publishing. The candidate built from the source distribution was tried on the owner's
 Mac as a new home, as an upgrade of a customized 0.2.4 home (its accent, a changed `notch.js`, a space, data and a chat
 all kept), and as two paired copies with one of two spaces shared: the receiving copy held that space and its picture,
 nothing of the other, and no brain, prompt, skill or guide file. For a second scratch window, send `dev.input`
 `{"type":"link","url":"spaces://pair#…"}` with the key in base64url; its copy is in `<home> Client`. Not signed or
 notarized yet, and no Windows, Linux, iPhone or Watch build was made.
+
+2026-12-23 · 0.2.7 published (desktop; no iPhone or Watch build). GitHub had a Mac machine this time, so the three
+files are the Release workflow's; the image notarized on the owner's Mac as a fallback was not used, and the signed
+`update.json` is made from GitHub's image. That image was tried as a new home, as an upgrade of a customized 0.2.6 home,
+as two paired copies, and with the iPhone app 0.2.3 in a simulator. The Windows and Linux files were built, not opened.
+Two iOS 27.2 runtimes can be installed: an iPhone 18 Pro simulator needs `SimRuntime.iOS-27-2`, not the last listed.

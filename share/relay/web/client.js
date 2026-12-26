@@ -71,21 +71,68 @@ const pending = []; // { seq: number | null, ref, key, op, mine } changes not ye
 const local = []; // changes this browser keeps for itself (Watch, and its own answers in Collect)
 const LOCAL_KEY = `spaces-share-local-${room}`;
 let ref = 0;
+const requests = new Map(); // ref → original draft and the source answer it is waiting for, even after a topic arrives
+let ready = false;
 // For a person checking a link from the browser's console (and visitors.mjs): what is waiting, what each key shows.
 window.spacesShare = { pending: () => pending.map((p) => ({ seq: p.seq, key: p.key, op: p.op.op, mine: p.mine, size: JSON.stringify(p.op).length })), shown: (key) => shown(key) };
 
 const clone = (value) => (value === undefined ? null : JSON.parse(JSON.stringify(value)));
-/** RFC 7386: what changed from `a` to `b`, as a merge patch (objects field by field, everything else replaced). */
-const diff = (a, b) => {
-  if (!isObject(a) || !isObject(b)) return { replace: clone(b) };
-  const patch = {};
-  for (const name of Object.keys(a)) if (!(name in b)) patch[name] = null;
-  for (const [name, value] of Object.entries(b)) {
-    if (JSON.stringify(a[name]) === JSON.stringify(value)) continue;
-    patch[name] = isObject(a[name]) && isObject(value) ? diff(a[name], value).merge ?? diff(a[name], value).replace : clone(value);
+// Keep the old merge patch on the wire for older owners. Paths distinguish a deletion from a literal null,
+// and a missing field (no was) from one whose value was null. Never send the rest of a large board.
+function diff(a, b, path = [], paths = []) {
+  if (!isObject(a) || !isObject(b)) return { replace: b, was: a };
+  const patch = [];
+  for (const name of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    const at = [...path, name];
+    const before = Object.hasOwn(a, name) ? a[name] : undefined;
+    const value = Object.hasOwn(b, name) ? b[name] : undefined;
+    if (JSON.stringify(before) === JSON.stringify(value)) continue;
+    if (isObject(before) && isObject(value)) patch.push([name, diff(before, value, at, paths).merge]);
+    else {
+      paths.push({ path: at, was: before, ...(value === undefined ? { drop: true } : {}) });
+      patch.push([name, value ?? null]);
+    }
   }
-  return { merge: patch };
-};
+  return { merge: Object.fromEntries(patch), paths };
+}
+const array = (value) => Array.isArray(value) ? value : [value];
+// A set of an id list often just updates a field or removes a record. Send it as edits when that is exact;
+// insertions, reordering and literal null (an edit would delete it) still need a whole-list comparison.
+function rowEdits(before, after) {
+  if (!Array.isArray(before) || !Array.isArray(after) || new Set(before.map(r => r?.id)).size !== before.length) return null;
+  const edits = [];
+  let i = 0;
+  for (const row of before) {
+    const id = row?.id;
+    if (typeof id !== "string" || !id) return null;
+    if (after[i]?.id !== id) { edits.push({ id, remove: true }); continue; }
+    const next = after[i++];
+    const fields = [];
+    for (const k of new Set([...Object.keys(row), ...Object.keys(next)])) {
+      if (JSON.stringify(row[k]) === JSON.stringify(next[k])) continue;
+      if (next[k] === null) return null;
+      fields.push([k, Object.hasOwn(next, k) ? next[k] : null]);
+    }
+    if (fields.length) edits.push({ id, set: Object.fromEntries(fields) });
+  }
+  return i === after.length && edits.length ? edits : null;
+}
+function based(value, write) {
+  if ("set" in write) {
+    const edit = rowEdits(value, write.set);
+    if (!edit) return { op: "set", ...diff(value, write.set) };
+    write = { edit };
+  }
+  if ("add" in write) return { op: "add", records: array(write.add) };
+  if ("insert" in write) return { op: "insert", record: write.insert };
+  if (!("edit" in write)) throw Error("Missing change.");
+  const edits = array(write.edit).map((edit) => {
+    const row = Array.isArray(value) && value.find((one) => one?.id === edit.id);
+    const was = !row ? null : edit.remove ? row : Object.fromEntries(Object.keys(edit.set ?? {}).map((k) => [k, Object.hasOwn(row, k) ? row[k] : null]));
+    return { ...edit, was };
+  });
+  return { op: "edit", edits };
+}
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const merge = (target, patch) => {
   if (!isObject(patch)) return clone(patch);
@@ -97,14 +144,31 @@ const merge = (target, patch) => {
   return out;
 };
 /** One change applied to a value: `set` as a merge patch or a whole value, `add` records, `edit` by id. */
+const pathValue = (op, step) => step.path.reduce((v, k) => isObject(v) && Object.hasOwn(v, k) ? v[k] : undefined, op.merge) ?? step.set ?? null;
 const apply = (value, op) => {
+  if (op.op === "set" && op.paths) {
+    const out = clone(value);
+    for (const step of op.paths) {
+      let parent = out;
+      for (const name of step.path.slice(0, -1)) parent = isObject(parent) && Object.hasOwn(parent, name) ? parent[name] : null;
+      if (!isObject(parent)) continue;
+      const field = step.path.at(-1);
+      if (step.drop) delete parent[field];
+      else Object.defineProperty(parent, field, { value: clone(pathValue(op, step)), enumerable: true, configurable: true, writable: true });
+    }
+    return out;
+  }
+  if (op.op === "insert") {
+    const list = Array.isArray(value) ? value : [];
+    return list.some(one => one?.id === op.record?.id) ? list : [...list, op.record];
+  }
   if (op.op === "set") return "merge" in op ? merge(value, op.merge) : clone(op.replace);
   if (op.op === "add") return [...(Array.isArray(value) ? value : []), ...op.records];
   if (op.op === "edit") {
     let list = Array.isArray(value) ? [...value] : [];
     for (const edit of op.edits) {
       if (edit.remove) list = list.filter((one) => one?.id !== edit.id);
-      else list = list.map((one) => (one?.id === edit.id ? Object.fromEntries(Object.entries({ ...one, ...edit.set }).filter(([, v]) => v !== null)) : one));
+      else list = list.map((one) => (one?.id === edit.id ? Object.fromEntries(Object.entries({ ...one, ...edit.set, id: edit.id }).filter(([k, v]) => v !== null || !Object.hasOwn(edit.set ?? {}, k))) : one));
     }
     return list;
   }
@@ -113,16 +177,39 @@ const apply = (value, op) => {
 /** What a data key shows: the Mac's value with the changes it has not taken yet, and this browser's own. */
 const shown = (key) => {
   let value = clone(base.get(`data/${key}`) ?? null);
-  for (const one of pending) if (one.key === key) value = apply(value, one.op);
+  for (const one of pending) if (one.key === key) {
+    try { value = apply(value, one.op); }
+    catch (error) { if (one.mine) throw error; } // a malformed peer preview must not break everyone’s page
+  }
   for (const one of local) if (one.key === key) value = apply(value, one.op);
-  return value;
+  return clone(value);
 };
 const dataKeys = () => new Set([...base.keys()].map(topic => topic.slice(5)).concat(local.map(o => o.key), pending.map(o => o.key)));
 /** Who follows a key besides the renderer: a framed web page of the space (frame.js). */
 const followers = new Map(); // key → [onValue]
+// One renderer or one sandbox per page. A postMessage may still be in flight when the frame writes.
+// A numbered delivery that aged out must never silently become a comparison against a newer value.
+const delivered = new Map();
+function deliver(key) {
+  const recent = delivered.get(key) ?? [];
+  const item = { n: (recent.at(-1)?.n ?? 0) + 1, value: shown(key) };
+  recent.push(item);
+  if (recent.length > (framed ? 5 : 1)) recent.shift();
+  delivered.set(key, recent);
+  return item;
+}
+function basis(key, seen) {
+  const recent = delivered.get(key);
+  if (!seen) return recent?.at(-1)?.value ?? null; // renderer: last push, not the current parent state
+  const n = seen[key];
+  if (n === undefined) return null;
+  const item = recent?.find(one => one.n === n);
+  if (!item) throw Error("This view changed. Read it again before saving.");
+  return item.value;
+}
 const redraw = (key) => {
-  if (mounted && !framed) push(`data/${key}`, JSON.stringify(shown(key)));
-  for (const onValue of followers.get(key) ?? []) onValue(clone(shown(key)));
+  if (mounted && !framed) push(`data/${key}`, JSON.stringify(deliver(key).value));
+  for (const onValue of followers.get(key) ?? []) onValue(deliver(key));
 };
 
 // ---- The calls the space's scripts make that the renderer hands to the page.
@@ -132,52 +219,186 @@ window.spacesCall = async (n, method, text) => {
   try {
     result = await call(method, JSON.parse(text || "null") ?? {});
   } catch (error) {
+    if (method === "data.insert" || method === "data.commit") toast(error.message);
     console.error(`spaces: ${method}: ${error}`);
   }
   answer(n, JSON.stringify(result ?? null));
 };
-async function call(method, params) {
+async function call(method, params, seen) {
   // The same id on every visit from this browser, so a game keeps a visitor's seat and turn across reloads (the
   // relay's id is the connection's, new each time); `animal` lets a space draw the face from its own copy of the set.
   if (method === "remote.me") return { id: `visitor-${me.id}`, name: me.name, profile: { photo: avatar(me.animal), animal: me.animal, colour: me.colour } };
   if (method === "share.people") return [...people.entries()].map(([id, one]) => ({ id, ...(one.profile ?? {}) }));
-  if (method === "data.get") return clone(shown(String(params.key ?? "")));
+  const key = String(params.key ?? "");
+  if (method === "data.get") return clone(deliver(key).value);
   if (method === "data.add" || method === "data.edit" || method === "data.set") {
-    const key = String(params.key ?? "");
-    const op =
-      method === "data.add"
-        ? { op: "add", records: clone(params.records ?? []) }
-        : method === "data.edit"
-          ? { op: "edit", edits: clone(Array.isArray(params.edits) ? params.edits : [params.edits]) }
-          : { op: "set", ...diff(shown(key), params.value ?? null) };
-    change(key, op);
+    const write = method === "data.add" ? { add: params.records ?? [] } : method === "data.edit" ? { edit: params.edits } : { set: params.value ?? null };
+    const change = based(basis(key, seen), clone(write));
+    if (!sendable(key, change)) {
+      local.push({ key, op: change });
+      saveLocal();
+      redraw(key);
+      if (rule(key) !== "own") toast(meta.mode === "watch" ? "Only you see this change: this link is for watching." : "Only you see this change.");
+    } else queue({ op: "data", key, change });
     return method === "data.add" ? (shown(key)?.length ?? 0) : null;
+  }
+  if (method === "data.insert" || method === "data.commit") {
+    const { expect = [], writes } = clone(method === "data.insert" ? { writes: [{ key, insert: params.record }] } : params);
+    if (meta.mode !== "coedit" || meta.paused || !writes?.length || writes.some((w) => rule(w.key) !== "edit") ||
+        expect.some((e) => !Object.hasOwn(share.rules.keys, e.key) || rule(e.key) === "own")) throw Error(`${method} is not allowed by this link.`);
+    // If a later set replaces an earlier write of this key, it is a replacement, not a patch of the
+    // original (which would incorrectly retain part of the preceding write in the preview).
+    const written = new Set();
+    const changes = writes.map((w) => {
+      if (["add", "edit", "insert", "set"].filter((kind) => Object.hasOwn(w, kind)).length !== 1) throw Error("Use one change per write.");
+      const change = written.has(w.key) && "set" in w ? { op: "set", replace: w.set, was: basis(w.key, seen) } : based(basis(w.key, seen), w);
+      written.add(w.key);
+      return { key: w.key, change };
+    });
+    const result = await new Promise((resolve, reject) => queue({ op: "commit", writes: changes, expect }, { method, resolve, reject }));
+    return method === "data.insert" ? result.ok : result;
   }
   return null;
 }
 
-/** A change made here: shown at once, sent when the link lets it, kept here when it does not. */
-function change(key, op) {
-  const allowed = rule(key);
-  // A key each visitor keeps to themselves (which design is open): kept here, quietly.
-  if (allowed === "own") {
-    local.push({ key, op });
-    saveLocal();
-    redraw(key);
-    return;
+const sendable = (key, change) => !meta.paused && (
+  (meta.mode === "coedit" && (rule(key) === "edit" || (rule(key) === "add" && change.op === "add"))) ||
+  (meta.mode === "collect" && rule(key) === "collect" && change.op === "add"));
+const entries = (body) => body.op === "commit" ? body.writes : [body];
+
+// Capture before the first await. Seal and send in that same order, even when the second change is smaller.
+function queue(body, answer) {
+  const mine = { ref: ++ref, body: { ...body, by: me }, mode: meta.mode, answer, seq: null };
+  requests.set(ref, mine);
+  for (const { key, change } of entries(body)) {
+    // Later removals compare the entire row, including the attribution the owner adds on delivery.
+    const { name, colour, animal } = me;
+    const marked = (row) => isObject(row) ? { ...row, id: typeof row.id === "string" ? row.id.slice(0, 64) : crypto.randomUUID(), from: "share", by: { name, colour, animal } } : row;
+    if (change.op === "add") change.records = change.records.map(marked);
+    if (change.op === "insert" && typeof change.record?.id === "string" && change.record.id.length <= 64) change.record = marked(change.record);
+    pending.push({ seq: null, ref: mine.ref, key, op: change, mine: true });
   }
-  const sendable = meta.mode !== "watch" && !meta.paused && (allowed === "edit" || ((allowed === "add" || allowed === "collect") && op.op === "add"));
-  if (!sendable) {
-    local.push({ key, op });
-    saveLocal();
-    redraw(key);
-    toast(meta.mode === "watch" ? "Only you see this change: this link is for watching." : "Only you see this change.");
-    return;
+  for (const { key } of entries(body)) redraw(key);
+  mine.draft = { text: draftText(body), why: "Save not confirmed. Check before entering it again." };
+  drafts.add(mine.draft);
+  if (!saveDrafts()) return finish(mine, null, "Cannot keep a draft in this tab. Copy it before leaving.");
+  flush();
+  waiting();
+}
+// Only compact the wire copy. Optimistic changes and a copyable draft stay synchronous.
+async function digest(text) {
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
+}
+async function compact(body) {
+  const wire = clone(body);
+  for (const { change } of entries(wire)) {
+    for (const item of change.paths ?? change.edits ?? [change]) {
+      if (!("was" in item) || JSON.stringify(item.was).length < 1024) continue;
+      const text = JSON.stringify(item.was, (_, v) => isObject(v) ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v);
+      item.wasDigest = await digest(text);
+      delete item.was;
+    }
   }
-  const mine = { seq: null, ref: ++ref, key, op, mine: true };
-  pending.push(mine);
-  redraw(key);
-  void send({ t: "write" }, { op: "data", key, change: op, by: me }, mine.ref);
+  return wire;
+}
+let sending = false;
+async function flush() {
+  if (sending) return;
+  sending = true;
+  try {
+    for (const one of requests.values()) {
+      if (!ready) break;
+      if (one.sent) continue;
+      try {
+        const wire = await compact(one.body);
+        one.digest = await digest(JSON.stringify(wire));
+        const body = await encryptJson(keys.box, wire);
+        if (!ready) break;
+        if (one.mode !== meta.mode || meta.paused) {
+          finish(one, null, "The owner changed what this link allows.");
+          continue;
+        }
+        socket.send(JSON.stringify({ t: "write", ref: one.ref, body }));
+        one.sent = true;
+      } catch { finish(one, null, "This change could not be sent."); }
+    }
+  } finally { sending = false; }
+}
+
+function waiting() {
+  const el = document.getElementById("waiting");
+  if (el) el.textContent = !requests.size ? "" : !ready ? "Waiting to reconnect. Keep this page open." : !meta.owner ? "Waiting for the owner’s computer." : "";
+}
+
+function finish(one, result, why) {
+  requests.delete(one.ref);
+  const touched = new Set();
+  for (let i = pending.length - 1; i >= 0; i--) if (pending[i].ref === one.ref) {
+    const [item] = pending.splice(i, 1);
+    if (result?.ok && rule(item.key) === "collect") (local.push({ key: item.key, op: item.op }), saveLocal());
+    touched.add(item.key);
+  }
+  for (const key of touched) redraw(key);
+  waiting();
+  if (result?.ok) drafts.delete(one.draft);
+  else {
+    one.draft.why = why ?? "Someone changed this first.";
+    keepDraft(one.draft);
+  }
+  saveDrafts();
+  if (result) one.answer?.resolve(result);
+  else if (one.answer) one.answer.reject(Error(why.includes(one.answer.method) ? why : `${one.answer.method}: ${why}`));
+}
+
+const draftKey = `spaces-share-drafts-${room}`;
+const drafts = new Set();
+function saveDrafts() {
+  try {
+    sessionStorage.setItem(draftKey, JSON.stringify([...drafts]));
+    return true;
+  } catch { return false; }
+}
+function restoreDrafts() {
+  try {
+    for (const draft of JSON.parse(sessionStorage.getItem(draftKey) ?? "[]")) {
+      drafts.add(draft);
+      keepDraft(draft); // never put a possibly accepted write back on the wire
+    }
+  } catch {}
+}
+function draftText(body) {
+  const changes = entries(body).map(({ key, change }) => ({ key, ...change }));
+  const op = changes[0];
+  let value = changes;
+  if (changes.length === 1) {
+    if (op.op === "set") value = "replace" in op ? op.replace : op.merge;
+    if (op.op === "add") value = op.records;
+    if (op.op === "insert") value = op.record;
+    if (op.op === "edit") value = op.edits.map(({ id, set, remove }) => ({ id, set, remove }));
+    const fields = op.edits?.length === 1 ? Object.values(op.edits[0].set ?? {}) : [];
+    if (fields.length === 1 && typeof fields[0] === "string") value = fields[0];
+    if (op.paths?.length === 1 && typeof pathValue(op, op.paths[0]) === "string") value = pathValue(op, op.paths[0]);
+  }
+  return typeof value === "string" ? value : JSON.stringify(value, null, 2);
+}
+function keepDraft(draft) {
+  const { text, why } = draft;
+  const row = document.createElement("div");
+  row.innerHTML = `<span>${esc(why)}</span><button>Copy mine</button><button>Dismiss</button>`;
+  row.querySelector("button").onclick = async (event) => {
+    const button = event.currentTarget;
+    try { await navigator.clipboard.writeText(text); button.textContent = "Copied"; }
+    catch {
+      const field = document.createElement("textarea");
+      field.readOnly = true;
+      field.value = text;
+      button.replaceWith(field);
+      field.select();
+    }
+  };
+  row.lastElementChild.onclick = () => { drafts.delete(draft); saveDrafts(); row.remove(); };
+  document.getElementById("drafts").append(row);
 }
 
 function saveLocal() {
@@ -186,20 +407,24 @@ function saveLocal() {
   } catch {}
 }
 
-async function send(head, body, refNo) {
+async function send(head, body) {
   if (!socket || socket.readyState !== 1) return toast("Not connected: the change will be lost if you leave.");
-  socket.send(JSON.stringify({ ...head, ref: refNo ?? null, body: await encryptJson(keys.box, body) }));
+  socket.send(JSON.stringify({ ...head, body: await encryptJson(keys.box, body) }));
 }
 
 // ---- The room's socket.
+let inbox = Promise.resolve();
 function connect() {
   if (closed) return;
   const url = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/r/${room}`;
   socket = new WebSocket(url);
   socket.onopen = async () => socket.send(JSON.stringify({ t: "hello", role: "visitor", profile: await encryptJson(keys.box, me) }));
-  socket.onmessage = (event) => void receive(JSON.parse(event.data));
+  // Decryption must not let a small acknowledgement overtake a large value.
+  socket.onmessage = (event) => { inbox = inbox.then(() => receive(JSON.parse(event.data))).catch(console.error); };
   socket.onclose = (event) => {
+    ready = false;
     socket = null;
+    waiting();
     if (closed) return;
     if (event.code === 4410) return gone("This link was taken back by its owner.");
     if (event.code === 4423) return gone("This link is paused by its owner.");
@@ -212,40 +437,46 @@ async function receive(message) {
   if (message.t === "welcome") {
     myId = message.you;
     meta = message.meta;
-    for (const one of message.topics ?? []) await takeTopic(one);
+    // A cached result may precede the topics it summarizes in the relay's welcome.
+    const receipts = [];
+    for (const one of message.topics ?? []) await takeTopic(one, receipts);
+    for (const receipt of receipts) decide(receipt);
     for (const one of message.people ?? []) people.set(one.id, { profile: await profileOf(one.profile) });
+    const queued = new Set((message.pending ?? []).map(one => one.seq));
+    // Collect never exposes its queue. A lost 'sent' is not permission to send another answer.
+    for (const one of requests.values()) if (one.sent && !queued.has(one.seq)) finish(one, null, one.draft.why);
+    for (let i = pending.length - 1; i >= 0; i--) if (!pending[i].mine && !queued.has(pending[i].seq)) redraw(pending.splice(i, 1)[0].key);
     for (const one of message.pending ?? []) await takeWrite(one);
+    ready = true;
+    flush();
     status();
     return;
   }
   if (message.t === "meta") return ((meta = message.meta), status());
   if (message.t === "topic") return takeTopic(message);
   if (message.t === "sent") {
-    const mine = pending.find((one) => one.ref === message.ref && one.seq === null);
-    if (mine) mine.seq = message.seq;
+    const mine = requests.get(message.ref);
+    if (mine) {
+      mine.seq = message.seq;
+      for (const p of pending) if (p.ref === message.ref) p.seq = message.seq;
+    }
     return;
   }
   if (message.t === "refused") {
-    const at = pending.findIndex((one) => one.ref === message.ref);
-    if (at >= 0) {
-      const [gone] = pending.splice(at, 1);
-      redraw(gone.key);
-    }
+    const mine = requests.get(message.ref);
+    if (mine) return finish(mine, null, message.why ?? "This change was refused.");
     return toast(message.why ?? "That change was not taken.");
   }
   if (message.t === "write") return takeWrite(message);
   if (message.t === "took") {
-    // In Collect the Mac never sends the list back: this visitor's own answers stay, here only.
-    for (const one of pending.filter((p) => p.seq !== null && p.seq <= message.seq)) {
-      if (one.mine && rule(one.key) === "collect" && !message.refused?.includes(one.seq)) (local.push({ key: one.key, op: one.op }), saveLocal());
+    const mine = [...requests.values()].find((one) => one.seq === message.seq);
+    if (mine) {
+      if (message.unknown) finish(mine, null, mine.draft.why);
+      else if (mine.answer) finish(mine, null, `The owner’s computer did not confirm ${mine.answer.method}.`);
+      else if (message.refused?.includes(mine.seq)) finish(mine, null, "This change wasn’t saved. Your version is here.");
+      else finish(mine, { ok: true });
     }
-    const touched = new Set();
-    for (let i = pending.length - 1; i >= 0; i--) {
-      const one = pending[i];
-      if (one.seq !== null && (one.seq <= message.seq ? rule(one.key) === "collect" || message.refused?.includes(one.seq) : false)) (touched.add(one.key), pending.splice(i, 1));
-    }
-    for (const key of touched) redraw(key);
-    if (message.refused?.length && pending.length === 0) toast("The owner's Mac did not take a change.");
+    for (let i = pending.length - 1; i >= 0; i--) if (!pending[i].mine && pending[i].seq <= message.seq) redraw(pending.splice(i, 1)[0].key);
     return;
   }
   if (message.t === "join") {
@@ -270,27 +501,41 @@ async function profileOf(sealed) {
 }
 
 /** A value of the Mac: the newest of a data key, or the share's comments and votes. */
-async function takeTopic(message) {
+async function takeTopic(message, receipts) {
   const body = await decryptJson(keys.box, message.body).catch(() => null);
   if (!body || typeof body.topic !== "string") return;
   if (body.topic === "share/comments") return ((comments = Array.isArray(body.value) ? body.value : []), pins());
   if (body.topic === "share/votes") return ((votes = Array.isArray(body.value) ? body.value : []), status());
+  if (body.topic === "share/result") return receipts ? receipts.push(body.value) : decide(body.value);
+  if (!body.topic.startsWith("data/")) return;
   base.set(body.topic, body.value ?? null);
   const key = body.topic.slice(5);
   // Changes the Mac has taken are in this value now.
   const upTo = typeof message.upTo === "number" ? message.upTo : -1;
   for (let i = pending.length - 1; i >= 0; i--) if (pending[i].key === key && pending[i].seq !== null && pending[i].seq <= upTo) pending.splice(i, 1);
-  if (body.topic.startsWith("data/")) redraw(key);
+  redraw(key);
+}
+
+function decide({ seq, digest, result }) {
+  const mine = [...requests.values()].find((one) => one.seq === seq);
+  if (!mine || (digest && digest !== mine.digest)) return;
+  if (result.unknown) return finish(mine, null, mine.draft.why);
+  for (const conflict of result.conflicts ?? []) {
+    const value = base.get(`data/${conflict.key}`);
+    conflict.now = conflict.id === undefined ? value ?? null : Array.isArray(value) ? value.find(r => r?.id === conflict.id) ?? null : null;
+  }
+  finish(mine, result);
 }
 
 /** Someone's change the Mac has not taken yet: shown at once to everyone (Review and Co-edit). */
 async function takeWrite(message) {
   if (pending.some((one) => one.seq === message.seq)) return;
   const body = await decryptJson(keys.box, message.body).catch(() => null);
-  if (!body || body.op !== "data" || typeof body.key !== "string") return;
-  pending.push({ seq: message.seq, key: body.key, op: body.change, mine: false });
+  if (!body || !["data", "commit"].includes(body.op)) return;
+  for (const { key, change } of entries(body)) if (rule(key) === "edit" && isObject(change))
+    pending.push({ seq: message.seq, key, op: change, mine: false });
   pending.sort((a, b) => (a.seq ?? Infinity) - (b.seq ?? Infinity));
-  redraw(body.key);
+  for (const { key } of entries(body)) redraw(key);
 }
 
 // ---- Drawn over the space: who is here, the mode, comments and votes, cursors.
@@ -300,6 +545,7 @@ let commenting = false;
 const ic = (name) => `<i class="ic" style="--ic:url(${asset(`icons/${name}.svg`)})"></i>`;
 
 function status() {
+  waiting();
   const bar = document.getElementById("bar");
   if (!bar || !share || !mounted) return;
   bubble();
@@ -420,7 +666,10 @@ function gone(text) {
   document.getElementById("page")?.remove();
   document.querySelector("canvas")?.remove();
   document.body.classList.add("bare");
+  for (const one of requests.values()) finish(one, null, one.draft.why);
+  const controls = document.getElementById("drafts");
   ui.innerHTML = `<div class="gone"><img src="/people/sloth.png"><p>${esc(text)}</p></div>`;
+  ui.append(controls);
 }
 
 // Cursors: where each visitor's pointer is, in points of the page, sent at most 20 times a second.
@@ -498,7 +747,7 @@ setInterval(cursors, 5000);
 document.addEventListener(
   "pointerdown",
   (event) => {
-    if (!commenting || event.target.closest("#bar, .dialog, .pin, #toast")) return;
+    if (!commenting || event.target.closest("#bar, .dialog, .pin, #toast, #drafts")) return;
     event.preventDefault();
     event.stopPropagation();
     const x = event.clientX / innerWidth;
@@ -594,8 +843,8 @@ async function start() {
     pins();
     toldApp();
     showPage(share.space, web, {
-      call: (method, params) => call(method, params),
-      follow: (key, onValue) => followers.set(key, [...(followers.get(key) ?? []), onValue]),
+      call, get: deliver,
+      follow: (key, onValue) => onValue ? followers.set(key, [onValue]) : followers.delete(key),
     });
     at("drawn");
     return;
@@ -656,4 +905,5 @@ async function start() {
   run(JSON.stringify({ space: share.space, within: share.within, name: share.name, page: share.page, id: share.id, title: share.title, previewed: times.preview !== undefined }));
 }
 
+restoreDrafts();
 void start().catch(() => { if (!closed) gone("This link could not be opened."); });

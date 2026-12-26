@@ -140,7 +140,8 @@ export default function (brain) {
           const said = await answer.json().catch(() => ({}));
           if (answer.status === 410) {
             // The phone left Apple (the app deleted) or the gateway forgot it: it registers again when it comes back.
-            await brain.call("data.edit", { key: KEY, edits: [{ id: phone.id, remove: true }] });
+            // Only the registration that was refused: it may have come back with a new one while this was sent.
+            if ((await phones()).find((one) => one.id === phone.id)?.handle === phone.handle) await brain.call("data.edit", { key: KEY, edits: [{ id: phone.id, remove: true }] });
             break;
           }
           if (!answer.ok) throw new Error(said.error ?? `the gateway answered ${answer.status}`);

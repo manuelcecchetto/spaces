@@ -31,6 +31,7 @@ export const TOOLS = {
   data_get: { glyph: "database", doing: "Reading", did: "Read" },
   data_set: { glyph: "database", doing: "Updating", did: "Updated" },
   data_add: { glyph: "database-plus", doing: "Adding to", did: "Added to", count: ["added", "record", "records"] },
+  data_commit: { glyph: "database", doing: "Saving changes", did: "Saved changes" },
   data_keys: { glyph: "database", doing: "Listing the data", did: "Listed the data" },
   // The agent tidying its context at the end of a phase (brain/src/context-gc.ts); named by the phase it closed.
   compact_context: { glyph: "fold-vertical", doing: "Tidying up context", did: "Tidied up context" },

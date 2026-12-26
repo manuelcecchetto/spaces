@@ -28,6 +28,9 @@ test("a phone opens a file of the Mac, as another computer does, and can share o
 
 test("the iPhone's Info.plist allows rotating, location while in use, the Files folder and the local page server", () => {
 	const plist = read("ios/Info.plist");
+	// Without it, Save Image and Save Video of the share sheet need the whole library, and do nothing once that was refused.
+	assert.match(plist, /<key>NSPhotoLibraryAddUsageDescription<\/key>\s*<string>[^<]+/);
+	assert.match(plist, /<key>NSMicrophoneUsageDescription<\/key>\s*<string>[^<]+/);
 	for (const key of ["UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight", "NSLocationWhenInUseUsageDescription", "UIFileSharingEnabled", "NSAllowsLocalNetworking"])
 		assert.ok(plist.includes(key), `${key} is declared`);
 	assert.ok(!plist.includes("NSLocationAlwaysAndWhenInUseUsageDescription"), "no location in the background");

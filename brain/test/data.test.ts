@@ -11,7 +11,7 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { Harness, createRegistry } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 
-import { aboutData, addData, insertData, deliverData, deleteData, describeKeys, editData, getData, listKeys, recover, setData } from "../src/data.ts";
+import { aboutData, addData, commitCollaboration, commitData, insertData, deliverData, deleteData, describeKeys, editData, getData, listKeys, recover, setData } from "../src/data.ts";
 import { as, type Json } from "../src/rpc.ts";
 import { current } from "../src/topics.ts";
 
@@ -439,5 +439,87 @@ test("lost acknowledgement after an append cannot double a delivery on restart",
 		assert.equal(await send(next, "one"), false);
 		assert.deepEqual(await getData(next, "test/list", context), [{ count: 2 }]);
 		assert.equal(await send(next, "two"), true);
+	} finally { await next.close(context); }
+});
+
+test("a commit is made whole or not at all, and says what is there now", async () => {
+	const { harness, done } = await store();
+	try {
+		await setData(harness, "test/list", [{ id: "a", n: 1, tags: { x: 1, y: [1, 2] } }, { id: "b" }], context);
+		await setData(harness, "test/total", 0, context);
+		const about = await aboutData(harness, "test/total", context);
+		const told = (current("changes").value as { n: number }).n;
+		const commit = (expect: Json[], writes: Json[] = [{ key: "test/total", set: 5 }, { key: "test/new", set: 1 }]) => commitData(harness, { expect, writes }, context);
+		const refused = async (expect: Json, conflict: object) => {
+			// One that holds beside it saves nothing.
+			assert.deepEqual(await commit([{ key: "test/total", value: 0 }, expect]), { ok: false, conflicts: [conflict] });
+		};
+		const [a, b] = (await getData(harness, "test/list", context)) as Json[];
+		await refused({ key: "test/total", value: null }, { key: "test/total", now: 0 });
+		await refused({ key: "test/none", value: 0 }, { key: "test/none", now: null });
+		await refused({ key: "test/list", id: "a", fields: { n: 2 } }, { key: "test/list", id: "a", now: a });
+		await refused({ key: "test/list", id: "a", fields: { tags: { x: 1, y: [2, 1] } } }, { key: "test/list", id: "a", now: a });
+		await refused({ key: "test/list", id: "b", fields: { n: false } }, { key: "test/list", id: "b", now: b });
+		// A record that is gone is not one whose field is not set.
+		await refused({ key: "test/list", id: "c", fields: { n: null } }, { key: "test/list", id: "c", now: null });
+		await refused({ key: "test/total", id: "a" }, { key: "test/total", id: "a", now: null });
+		assert.deepEqual(await commit([], [{ key: "test/total", set: 5 }, { key: "test/list", insert: { id: "a" } }]), { ok: false, conflicts: [{ key: "test/list", id: "a", now: a }] });
+		await assert.rejects(commit([], [{ key: "test/new", set: 1 }, { key: "test/total", add: [1] }]), /does not hold a list/);
+		for (const writes of [[], [{ key: "test/new" }], [{ key: "test/new", set: 1, add: [] }], [{ key: "test/new", set: 1 }, { key: "bad", set: 1 }], [{ key: "test/new", insert: {} }]])
+			await assert.rejects(commit([], writes as Json[]));
+		await assert.rejects(commit([{ key: "test/total" }]), /expect of test\/total/);
+		assert.equal(await getData(harness, "test/total", context), 0);
+		assert.deepEqual(await listKeys(harness, context), ["test/list", "test/total"]);
+		assert.deepEqual(await aboutData(harness, "test/total", context), about);
+		assert.equal((current("changes").value as { n: number }).n, told);
+
+		// By content, whatever the order of the keys; a field not set is null, also when written undefined.
+		const held = [{ key: "test/list", id: "a", fields: { tags: { y: [1, 2], x: 1 }, gone: undefined } }, { key: "test/list", id: "b", fields: { n: null } }, { key: "test/none", value: null }];
+		const result = await as("phone", () => commit(held as unknown as Json[], [
+			{ key: "test/list", edit: { id: "a", set: { n: 2 } } }, { key: "test/list", add: [{ id: "c" }] }, { key: "test/list", insert: { id: "d" } },
+			{ key: "test/list", edit: [{ id: "b", remove: true }, { id: "zz", set: { n: 1 } }] }, { key: "test/total", set: null }, { key: "test/same", set: null },
+		]));
+		assert.deepEqual(result, { ok: true, changed: ["test/list", "test/total"] });
+		assert.deepEqual(await getData(harness, "test/list", context), [{ id: "a", n: 2, tags: { x: 1, y: [1, 2] } }, { id: "c" }, { id: "d" }]);
+		assert.deepEqual(current("data/test/list").value, await getData(harness, "test/list", context));
+		assert.deepEqual(await listKeys(harness, context), ["test/list"]);
+		assert.equal((await aboutData(harness, "test/list", context))?.by, "phone");
+		const { n, recent } = current("changes").value as { n: number; recent: { key: string }[] };
+		assert.equal(n, told + 2);
+		assert.deepEqual(recent.slice(-2).map((one) => one.key), ["test/list", "test/total"]);
+	} finally { await done(); }
+});
+
+test("of commits made at once on the same reading, one is made", async () => {
+	const { harness, done } = await store();
+	try {
+		await setData(harness, "test/seats", [{ id: "s", by: null }], context);
+		const take = (by: string) => commitData(harness, { expect: [{ key: "test/seats", id: "s", fields: { by: null } }], writes: [{ key: "test/seats", edit: [{ id: "s", set: { by } }] }, { key: "test/log", add: [{ id: by }] }] }, context);
+		const results = await Promise.all(["a", "b", "c", "d"].map(take));
+		assert.equal(results.filter((one) => one.ok).length, 1);
+		const [seat] = (await getData(harness, "test/seats", context)) as { by: string }[];
+		assert.deepEqual(await getData(harness, "test/log", context), [{ id: seat!.by }]);
+	} finally { await done(); }
+});
+
+test("a commit keeps the history of each list it changes, also after a restart, and leaves a multiplayer key alone", async () => {
+	const { harness, path } = await store();
+	const lists = ["test/one", "test/two"];
+	const reopen = async () => Harness.open(await openNodeSqliteStorage(path), { registry: createRegistry(), models: { getAuth: async () => undefined }, env: () => undefined } as never, context);
+	for (const key of lists) {
+		await setData(harness, key, [{ id: "r", name: "first" }], context);
+		await recover(harness, context, { action: "enable", key, days: 1, bytes: 2048 }, ["test"]);
+	}
+	await setData(harness, "test/board", { a: 1 }, context);
+	await commitCollaboration(harness, "test/board", context, (draft) => void (draft.room = { generation: "g" } as never));
+	await assert.rejects(commitData(harness, { writes: [{ key: "test/one", set: [] }, { key: "test/board", set: 1 }] }, context), /multiplayer\.edit/);
+	await commitData(harness, { writes: [{ key: "test/one", edit: [{ id: "r", set: { name: "between" } }] }, { key: "test/one", edit: [{ id: "r", set: { name: "last" } }] }, { key: "test/two", edit: [{ id: "r", remove: true }] }] }, context);
+	await harness.close(context);
+	const next = await reopen();
+	try {
+		const { items } = (await recover(next, context, { action: "browse" }, ["test"])) as unknown as { items: { key: string }[] };
+		assert.deepEqual(items.map((one) => one.key).sort(), lists);
+		assert.deepEqual(await getData(next, "test/one", context), [{ id: "r", name: "last" }]);
+		assert.deepEqual(await getData(next, "test/two", context), []);
 	} finally { await next.close(context); }
 });

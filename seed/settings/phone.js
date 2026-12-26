@@ -16,7 +16,8 @@ import { h_flex, v_flex, Input, InputState } from "gpui-base";
 import { call } from "brain";
 import * as host from "host";
 import { connection, phone } from "host";
-import { follow } from "../lib/brain.js";
+import { app, drafts, follow } from "../lib/brain.js";
+import { toggle } from "../parts.js";
 import { away, computers, emit, on } from "../lib/bus.js";
 import { ago } from "../lib/format.js";
 import { depth, radius, space, tone, type } from "../theme.js";
@@ -78,8 +79,8 @@ export default class PhoneSettings extends View {
     /** What Enter in the field does: the open dialog's save. */
     this.named = () => undefined;
     this.name.on("submit", () => this.named());
-    /** What each paired device sees (`spaces.sharing`): { "<device id>": { hidden?, only?, names } }. */
-    this.sharing = /** @type {Record<string, { hidden?: string[], only?: string[], names?: Record<string, string> }>} */ ({});
+    /** What each paired device sees (`spaces.sharing`): { "<device id>": { hidden?, only?, through, drafts?, names } }. */
+    this.sharing = /** @type {Record<string, { hidden?: string[], only?: string[], through?: boolean, drafts?: boolean, names?: Record<string, string> }>} */ ({});
     const sharing = (/** @type {Context} */ cx) =>
       cx.spawn(async (cx) => {
         try {
@@ -200,12 +201,16 @@ export default class PhoneSettings extends View {
           title: one.name,
           words: !one.paired
             ? "It no longer knows this device. Pair it again, or forget it."
+            : onPhone && one.id !== all?.showing ? "Not in use"
+            : onPhone && one.connected ? "In use on this phone"
             : !one.connected
               ? one.id === all?.showing ? "Reconnecting…" : "Not reachable now. Spaces needs to be open there, on the same network or Tailscale."
               : one.id === all?.showing ? "This window's spaces" : "Connected · its shared spaces are in your sidebar",
           control: h_flex()
             .gap(space.sm)
-            // No "Show": the window stays this device's own; that computer's shared spaces come in as rows (`shown.js`).
+            .when(onPhone && one.paired && one.id !== all?.showing, (el) => el.child(
+              button({ id: `computer-use-${index}`, label: "Use this computer", onClick: () => all?.show(one.id) }, cx),
+            ))
             .child(button({ id: `computer-forget-${index}`, label: "Forget", onClick: (_event, cx) => this.forget(one, cx) }, cx)),
         },
         cx,
@@ -240,7 +245,7 @@ export default class PhoneSettings extends View {
   forget(one, cx) {
     const look = { colors: tone(cx), shadows: depth(cx) };
     window.open_dialog(() =>
-      dialog(look, `Forget ${one.name}?`, "This removes the pairing and its local copy. Nothing changes on that computer. You can pair it again with a new link or code.").child(
+      dialog(look, `Forget ${one.name}?`, phone() !== null ? "This removes the pairing, its local copy and its drafts from this phone. Save any unfinished words first. Nothing changes on that computer." : "This removes the pairing and its local copy. Nothing changes on that computer. You can pair it again with a new link or code.").child(
         dialogActions([
           dialogButton(look, { id: "forget-computer-cancel", label: "Cancel", onClick: () => void window.close_dialog() }),
           dialogButton(look, {
@@ -276,6 +281,19 @@ export default class PhoneSettings extends View {
     if (rule.only !== undefined) return rule.only.length === 0 ? "Nothing shared" : `Shared: ${named(rule.only)}`;
     const hidden = rule.hidden ?? [];
     return hidden.length === 0 ? "Everything shared" : `Everything shared but ${named(hidden)}`;
+  }
+
+  /** One thing a device that has everything may be given besides, off until switched on here. */
+  grant(device, name, title, words, set, cx) {
+    return h_flex().w_full().items_center().gap(space.md)
+      .child(v_flex().flex_1().min_w_0().gap(2)
+        .child(div().text_size(type.ui).child(title))
+        .child(div().text_size(type.small).text_color(tone(cx).muted).child(words)))
+      .child(toggle(`phone-${name}-${device.id}`, this.sharing[device.id][name] === true, (on) => {
+        set(device.id, on)
+          .then(() => emit("sharing", null))
+          .catch((error) => emit("action-error", { text: `${device.name}: ${error?.message ?? error}` }));
+      }, cx));
   }
 
   /** Whether everything is shared with a device. @param {string} id */
@@ -349,6 +367,11 @@ export default class PhoneSettings extends View {
               setting(
                 {
                   title: device.name,
+                  below: this.sharing[device.id]?.hidden?.length === 0
+                    ? v_flex().w_full().gap(space.md)
+                        .child(this.grant(device, "through", "Include spaces from other computers", "Passes on what other computers share here. Edits change the originals.", app.passOn, cx))
+                        .child(this.grant(device, "drafts", "Share unsent messages", "For your own devices: what you start typing on one is there on the other.", drafts.allow, cx))
+                    : undefined,
                   words: `${device.connected ? "Connected now" : `Last connected ${ago(device.seen ?? 0) === "now" ? "just now" : `${ago(device.seen ?? 0)} ago`}`} · ${this.sees(device.id)}`,
                   control: h_flex()
                     .gap(space.sm)

@@ -105,6 +105,8 @@ export const Phone = (Base) =>
       // A space's end scrolls clear of the bar, and of a question pinned over it.
       this.room = (asking ? ROOM : 0) + lift - home;
       const statusHeight = linked() ? 0 : space.lg;
+      const computers = statusHeight ? host.spaces?.() : null;
+      const name = computers?.list.find((one) => one.id === computers.showing)?.name ?? "Your computer";
       const sheet = div()
         .flex_1()
         .min_h_0()
@@ -121,15 +123,15 @@ export const Phone = (Base) =>
                 .map(enter(`stage-${this.stage}`, cx, { order: 0, rise: 8 }))
                 .child(this.section !== undefined ? this.settingsPane() : this.sheetChat()),
         )
-        .when(statusHeight > 0, (el) => el.child(div().absolute().top_0().left_0().right_0().h(statusHeight)
-          .flex().justify_center().items_center().text_size(type.small).text_color(colors.muted).child("Reconnecting…")))
         .child(this.parking(cx))
         .child(this.pinned(asking, cx, lift + (current !== undefined ? HANG : 0)))
         // Closed, the notch is a button in the sheet's top-right corner; open, it takes the sheet's width.
         // A space that asks for no notch (`export const notch = false`) has none; a phone keeps its corner whatever place it names.
         .when(current !== undefined && current.notch !== "none", (el) => el.child(v_flex().absolute().inset_0().justify_end().items_end().when(controls && ask, (el) => el.opacity(0)).child(this.notch)))
         // The list of a tab, over what the sheet shows: a row in it opens something, and the list goes.
-        .when(this.listing !== undefined, (el) => el.child(this.listPage(this.listing ?? "chats", lift, cx)));
+        .when(this.listing !== undefined, (el) => el.child(this.listPage(this.listing ?? "chats", lift, cx)))
+        .when(statusHeight > 0, (el) => el.child(div().absolute().top_0().left_0().right_0().h(statusHeight)
+          .flex().justify_center().items_center().text_size(type.small).text_color(colors.muted).child(`${name} is asleep or out of reach.`)));
       // From the top of a space, a conversation or Settings, the arrow in the corner goes to the list of its tab; a page
       // deeper has the way back's pill instead.
       return div()
@@ -236,8 +238,6 @@ export const Phone = (Base) =>
     /** @param {string | undefined} up @param {Context} cx */
     phoneUp(up, cx) {
       this.refreshPull.reset();
-      // Chats is always this app's own list (subagents, spaces, runs); every computer's chats together is a row of
-      // its own ("Chats on all computers", main.js), never a screen put in its place.
       this.listing = up;
       cx.notify();
     }
@@ -469,6 +469,7 @@ export const Phone = (Base) =>
         .child(
           v_flex()
             .size_full()
+            .pt(linked() ? 0 : space.lg)
             .pb(lift)
             .map(enter(`list-${tab}`, cx, { rise: 6 }))
             .child(

@@ -44,13 +44,13 @@
 //! script that needs to choose a side is the case for adding it, not a reason
 //! to guess now.
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
-    AppContext as _, Bounds, Context, IntoElement, MouseButton, ParentElement, Pixels, Render,
-    SharedString, StatefulInteractiveElement, Styled as _, Window,
+    AppContext as _, Context, IntoElement, MouseButton, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled as _, Window, canvas,
 };
-use gpui_base::{ElementExt as _, Theme, Tooltip, TooltipRequest};
+use gpui_base::{Theme, Tooltip, TooltipRequest, TooltipTrigger};
 
 use crate::{materialize::Behavior, root::ShellRoot, spec::Component};
 
@@ -100,15 +100,34 @@ where
         return element;
     };
 
-    // The trigger's own box, written during prepaint and read when the pointer
-    // arrives. A cell rather than a value because the two happen in different
-    // passes: layout resolves the box, and the hover that needs it comes some
-    // frames later.
-    let trigger_bounds: Rc<Cell<Bounds<Pixels>>> = Rc::new(Cell::new(Bounds::default()));
-    let writer = Rc::clone(&trigger_bounds);
+    // The trigger as the overlay knows it, kept in the element's own state: it is the same one at every render, and
+    // is dropped when the element is no longer painted, taken away or invisible. Hence paint and not prepaint, which
+    // an invisible element still gets. The listeners of this render reach it through the cell.
+    let trigger: Rc<RefCell<Option<Rc<TooltipTrigger>>>> = Rc::default();
+    let writer = Rc::downgrade(&trigger);
 
     element
-        .on_prepaint(move |bounds, _, _| writer.set(bounds))
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let own = window.with_global_id("shell-tooltip-trigger".into(), |id, window| {
+                        window.with_element_state(id, |own: Option<Rc<TooltipTrigger>>, _| {
+                            let own = own.unwrap_or_default();
+                            (own.clone(), own)
+                        })
+                    });
+                    own.set_bounds(bounds);
+                    if let Some(writer) = writer.upgrade() {
+                        *writer.borrow_mut() = Some(own);
+                    }
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
         .on_hover(move |hovered, window, cx| {
             let Some(overlay) = ShellRoot::tooltip_overlay(window, cx) else {
                 // No overlay layer means the window has no `ShellRoot`, which
@@ -116,9 +135,11 @@ where
                 // the window announces loudly elsewhere.
                 return;
             };
+            let Some(trigger) = trigger.borrow().clone() else {
+                return;
+            };
             if !*hovered {
-                let trigger = trigger_bounds.get();
-                overlay.update(cx, |overlay, cx| overlay.request_hide_from(trigger, window, cx));
+                overlay.update(cx, |overlay, cx| overlay.request_hide_from(&trigger, window, cx));
                 return;
             }
 
@@ -128,7 +149,8 @@ where
             // is up.
             let label = cx.new(|_| TooltipLabel { text: text.clone() });
             let request =
-                TooltipRequest::new(trigger_bounds.get(), move |_, _| label.clone().into());
+                TooltipRequest::new(trigger.bounds(), move |_, _| label.clone().into())
+                    .with_trigger(&trigger);
             overlay.update(cx, |overlay, cx| overlay.request_show(request, window, cx));
         })
         .on_mouse_down(MouseButton::Left, |_, window, cx| {

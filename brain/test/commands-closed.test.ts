@@ -67,3 +67,13 @@ test("a command whose folder is gone says so instead of blaming the shell", asyn
 		error.message.includes(`The folder ${gone} of this space is gone`),
 	);
 });
+
+test("a space whose folder is gone names it, so its commands do not run in the home folder", async () => {
+	const { workOf } = await import("../src/hints.ts");
+	const root = join(home, "live"), gone = join(home, "moved-away");
+	writeFileSync(join(root, "spaces", "s", "SPACE.md"), `---\nfolder: ${gone}\n---\n`);
+	assert.equal(workOf("s", root, ["s"], root).folder, undefined);
+	assert.equal(workOf("s", root, ["s"], root).gone, gone);
+	rmSync(join(root, "spaces", "s", "SPACE.md"));
+	assert.equal(workOf("s", root, ["s"], root).gone, undefined);
+});

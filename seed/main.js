@@ -27,6 +27,7 @@ import { knowSpaces } from "./answer.js";
 import Settings, { SECTIONS, inSettings, sectionOf, spaceSection } from "./settings.js";
 import { SAME, agent, answered, app, chats, data, follow, kept, local, noting, settings, updates, writtenHere } from "./lib/brain.js";
 import { away, emit, linked, on } from "./lib/bus.js";
+import { startDrafts } from "./draft-field.js";
 import { route } from "./lib/links.js";
 import { ago } from "./lib/format.js";
 import { family, runCost, runLabel } from "./runs.js";
@@ -171,6 +172,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
     this.wanted = undefined;
     /** Where the person is, as last told to the brain. @type {string | undefined} */
     this.told = undefined;
+    startDrafts(cx);
     this.home = cx.new(Home);
     this.chat = cx.new(Chat, { chat: this.chatId });
     /** The section of Settings the sheet shows, while Settings is open. Leaving it shows the trail or the conversation again. @type {string | undefined} */
@@ -433,6 +435,9 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
     on(cx, "onboarding", (what, cx) => (what === "close" ? this.unintroduce(cx) : this.introduce(cx)));
     /** Why a new version of the app is waiting, while one is: Settings › General says so, and its rows carry a dot. @type {string | null} */
     this.behind = null;
+    /** The new version of Spaces that is downloaded and waits for a restart. Another computer's is not this window's to say. @type {string | null} */
+    this.updateReady = null;
+    if (!away()) follow(cx, "update", (value) => (this.updateReady = value?.state === "ready" ? value.version ?? "" : null));
     this.watchApp(cx);
     // While a row is marked, the sidebar is drawn again as the mark comes and goes.
     cx.timer.every(250, (cx) => {
@@ -870,7 +875,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
     return rows.map((one) => {
       const sharedParent = desktop ? one.within ?? null : null;
       // Give a shared page the same sheet and off-screen parking as a local page.
-      const fill = desktop && one.fill === true;
+      const fill = one.fill === true;
       const id = shownId(one.side, one.space);
       const name = names[id] ?? one.name;
       const glyph = glyphOf(one.space, one.icon);
@@ -2135,6 +2140,8 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
       .children(
         this.trail.map((step, index) => {
           const shown = div().size_full();
+          // A passed page can also mount after the cover notice (its mirror was still arriving).
+          const covered = (this.listing !== undefined || this.notchOpen) && phone() !== null && isShown(step.space);
           return div()
             .absolute()
             .top_0()
@@ -2143,7 +2150,7 @@ export default class Window extends RowMenus(Sidebar(Phone(View))) {
             .when(index !== last, (el) => el.invisible())
             // An element that is not shown still lays its children out, and a web page laid out is a page drawn:
             // one of a space of one screen under the last step takes no room instead (`parking`).
-            .when(index !== last && step.fill === true, (el) => el.w(0).h(0).overflow_hidden())
+            .when(step.fill === true && (index !== last || covered), (el) => el.w(0).h(0).overflow_hidden())
             .child(
               (index === last
                 ? shown.map(enter(`level-${step.n}`, cx, { order: 0, ...how }))

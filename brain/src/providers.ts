@@ -7,7 +7,7 @@ import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, sep } from "node:path";
 import type { AuthEvent, AuthInteraction, AuthPrompt, AuthType } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createJiti } from "jiti";
@@ -356,7 +356,7 @@ export async function addAccount(host: LoginHost, provider: string, name?: strin
 	const given = folder !== undefined && folder.trim() !== "";
 	// A folder of its own that no login was ever kept in, so nothing from before signs it in.
 	const where = given ? expand(folder.trim()) : join(HOME, "accounts", `claude-${Date.now().toString(36)}`);
-	if (!where.startsWith("/")) throw new Error("The folder must be a full path or start with ~/.");
+	if (!isAbsolute(where)) throw new Error("The folder must be a full path or start with ~/.");
 	mkdirSync(where, { recursive: true });
 	writeConfig({ accounts: [...(readConfig().accounts ?? []), { provider: "claude-code", id, name: named, folder: tilde(where) }] });
 	await syncAccounts(host.models);
@@ -444,7 +444,7 @@ export async function removeAccount(host: LoginHost, id: string): Promise<void> 
 	if (account === undefined) throw new Error(`There is no account "${id}".`);
 	if (account.provider === "openai-codex") await host.models.logout(id).catch((error: unknown) => console.error(`signing ${id} out: ${String(error)}`));
 	const folder = account.folder === undefined ? undefined : expand(account.folder);
-	if (account.provider === "claude-code" && folder?.startsWith(`${join(HOME, "accounts")}/`)) {
+	if (account.provider === "claude-code" && folder?.startsWith(join(HOME, "accounts") + sep)) {
 		await claudeLogout(id).catch((error: unknown) => console.error(`signing ${id} out: ${String(error)}`));
 		rmSync(folder, { recursive: true, force: true });
 	}

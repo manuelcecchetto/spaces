@@ -232,7 +232,7 @@ impl Read for Opened {
 type Session = (Sealed, Opened, TcpStream);
 
 /// Race sessions, not TCP sockets. A fast answer on yesterday's LAN must not hide a working route.
-pub fn connect(pairing: &Pairing) -> anyhow::Result<Session> {
+pub fn connect(pairing: &Pairing, current: impl Fn() -> bool + Clone + Send + 'static) -> anyhow::Result<Session> {
     let key = base64::engine::general_purpose::STANDARD.decode(&pairing.key).context("the pairing's key")?;
     let (answered, answers) = mpsc::channel();
     let tried = Arc::new(Mutex::new(std::collections::HashSet::new()));
@@ -242,9 +242,12 @@ pub fn connect(pairing: &Pairing) -> anyhow::Result<Session> {
         move |address: SocketAddr| {
             if done.load(std::sync::atomic::Ordering::Relaxed) || !tried.lock().unwrap().insert(address) { return; }
             let (answered, id, key, host) = (answered.clone(), id.clone(), key.clone(), host.clone());
+            let (done, current) = (done.clone(), current.clone());
             std::thread::spawn(move || {
+                let active = || !done.load(std::sync::atomic::Ordering::Relaxed) && current();
+                if !active() { return; }
                 let session = TcpStream::connect_timeout(&address, Duration::from_secs(3)).map_err(anyhow::Error::from)
-                    .and_then(|stream| handshake(stream, &id, &key, host.as_deref()));
+                    .and_then(|stream| handshake(stream, &id, &key, host.as_deref(), active));
                 let _ = answered.send(session);
             });
         }
@@ -378,7 +381,7 @@ fn server_nonce(reader: &mut impl Read, host: Option<&str>) -> anyhow::Result<Ve
     Ok(theirs)
 }
 
-fn handshake(mut stream: TcpStream, id: &str, key: &[u8], host: Option<&str>) -> anyhow::Result<Session> {
+fn handshake(mut stream: TcpStream, id: &str, key: &[u8], host: Option<&str>, active: impl Fn() -> bool) -> anyhow::Result<Session> {
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     // A connection that died with no word (the Mac slept, the phone left the network) is found by TCP keepalive
@@ -388,6 +391,7 @@ fn handshake(mut stream: TcpStream, id: &str, key: &[u8], host: Option<&str>) ->
     ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut mine).map_err(|_| anyhow!("no randomness"))?;
     let b64 = base64::engine::general_purpose::STANDARD;
     let hello = serde_json::json!({ "v": 1, "id": id, "nonce": b64.encode(mine) });
+    if !active() { bail!("the connection was cancelled"); }
     stream.write_all(format!("{hello}\n").as_bytes())?;
     // A plaintext nonce or explicit refusal. An interrupted or older handshake may simply end.
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -400,6 +404,7 @@ fn handshake(mut stream: TcpStream, id: &str, key: &[u8], host: Option<&str>) ->
     let mut opened = Opened { stream: reader, key: sealing_key(&down), counter: 0, pending: Vec::new(), at: 0 };
     // New Macs volunteer their addresses; an older one speaks only when asked. In either case verify a
     // sealed frame before choosing the winner. Leave it for read_replies (it may be an address change).
+    if !active() { bail!("the connection was cancelled"); }
     sealed.write_all(b"{\"id\":0,\"method\":\"remote.me\",\"params\":{}}\n")?;
     sealed.flush()?;
     opened.frame(128 * 1024)?;
@@ -410,6 +415,25 @@ fn handshake(mut stream: TcpStream, id: &str, key: &[u8], host: Option<&str>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phone_cancelled_dial_sends_neither_connection_nor_hello() {
+        use std::{net::TcpListener, sync::atomic::{AtomicUsize, Ordering}};
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut pairing = Pairing::from_link(SHOWN).unwrap();
+        pairing.hosts = vec![addr.ip().to_string()];
+        pairing.port = addr.port();
+        assert!(connect(&pairing, || false).is_err());
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        let checks = Arc::new(AtomicUsize::new(0));
+        assert!(connect(&pairing, move || checks.fetch_add(1, Ordering::SeqCst) == 0).is_err());
+        let (mut client, _) = listener.accept().unwrap();
+        client.set_nonblocking(false).unwrap(); // macOS: an accepted socket inherits it from the listener
+        client.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        assert_eq!(client.read(&mut [0]).unwrap(), 0);
+    }
 
     #[test]
     fn a_sealed_frame_opens_with_its_key_and_counter_only() {
@@ -494,7 +518,7 @@ mod tests {
                 stream.write_all(&seal(&down, counter, data)).unwrap();
             }
         });
-        let (_, reader, _) = connect(&pairing).unwrap();
+        let (_, reader, _) = connect(&pairing, || true).unwrap();
         let lines: Vec<_> = BufReader::new(reader).lines().collect::<Result<_, _>>().unwrap();
         assert_eq!(lines, ["first", "second"]);
         server.join().unwrap();

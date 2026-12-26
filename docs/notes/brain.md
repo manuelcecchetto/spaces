@@ -141,6 +141,19 @@ commit, as `data.add` already did for additions; it is `data.edit` in views, web
 the agent, and app.md tells agents to use it for ticks, renames and removals. Tried: two tests in `data.test.ts` (the
 race lost with get/set, kept with edit), and three parallel `data.edit` calls on a scratch home.
 
+### data.commit (2026-12-25)
+
+Two saves of the same field: the later one won and nobody was told. A change over two keys (the Habits example removing
+a habit and its ticks) could be half made. `data.commit` (`commitData` in `data.ts`) compares what the caller read and
+makes every write in one `harness.commit`, or writes nothing and answers with what is there now. It shares `appended` and
+`edited` with `addData` and `editData`; the old methods stay as they were, so an older paired brain still takes them and
+refuses the new one by name. A tolerated no-op stays one (an edit of a missing record); an insert whose id is there is a
+conflict, because the other writes usually depend on it. `shown.ts` checks every key named, compared ones too, and again
+before a conflict is told. JSON drops an undefined field, so the wrappers send it as null: left out, an expectation
+would silently be none. Co-edit links now queue one sealed batch (see 2026-12-26 below).
+A commit can change more keys than `changes` keeps, so `shares.mjs` sends all of a link's keys when it missed some; it
+also looked only at the last 16 of 32. Tried: `data.test.ts`, `shown-gate`, `updates`, `page-bridge`, `shares-reconnect`.
+
 ### A stored list reached views as null (2026-12-11)
 
 After a restart, an addition could be the first reader of `data/<key>`. Its `brain.follow` used `wait`, which
@@ -284,6 +297,11 @@ A replacement snapshot loses concurrent edits; undoing it can erase another devi
 
 brain/test/multiplayer.test.ts exercises overlapping paths, UTF-16 splices, lost acknowledgements after reopening SQLite, device-specific undo, permission changes and synthetic assistant dispatch. The adoption contract and limits are in seed/guide/data.md. No installed space is opted in automatically.
 
+2026-12-26 · `device()` alone credited a window for its agent’s edits. Multiplayer now stamps `caller()` and, for
+non-window writers, `via` (the granting device). Match both on receipts, undo, messages and presence; revoke by
+device. No rewrite of old window receipts. Only a separate `multiplayer.agentGestures` choice can target an agent
+receipt by author, ID and revision. `multiplayer.test.ts` uses SQLite and loopback pairings with colliding IDs.
+
 ## Paired desktop offers (2026-12-21)
 
 A side is a reusable directory, not an identity. Bind personal requests and cached sessions to the pairing,
@@ -319,3 +337,23 @@ as the source computer. Tried on a scratch home against a managed whiteboard, wi
 `brain/test/shares-rules.test.ts` covers the changes and their limits.
 
 2026-12-23 · `data.add` skips a record that is already in the list with the same id and the same content: a watch that lost the answer sends again. Another record with that id is still added.
+
+2026-12-25 · Undo in `gestures.ts`: when every later change of a field was itself taken back, the undo applies as it is, for text too; before, two of your own edits of one text could not both be undone. Found with tear (github.com/anomalyco/tear) and property tests; the same campaign found nothing in the data store under overlapping calls, the chat patches or the script merge.
+
+2026-12-26 · A link used to refit a visitor’s change after a conflict. `seed/brain/shares.mjs` now compares the
+fields or paths seen at the gesture, not delivery, in `data.commit` (whole-value guard on the exact snapshot used
+for a patch). One managed object gets at most one gesture, never split or retried. Check every comparison and
+write before reading. Narrow the picked list on acknowledgement and conflict too. Retry only a failed internal snapshot
+comparison, at most three times, with the original visitor guards. A final separate object set with `withResult:true`
+stores the actual changed keys in the transaction, excluding itself. Co-edit carries this result alongside the
+sequence and digest of the opened request. A pending gesture records its id first: on interruption check `mine`
+as the same visitor before comparing again. Collect uses `data.deliver` with the digest, retaining older receipts. `brain/test/shares-reconnect.test.ts`
+uses isolated visitor contexts, sealed socket messages and SQLite; `shares-rules` checks one-gesture limits.
+
+2026-12-26 · `paired.ts` shares one outstanding watch per session and (topic, revision, epoch). A caller leaving detaches locally. Even with nobody left, that one watch waits for a change or disconnect; cancelling it at the source could cut off other calls on older peers. A sealed error proves an address just as a successful answer does. Both ends assemble split frames once, at the same size limit. Ordinary requests time out after 20 seconds without incoming bytes on that session, watches never do. See [passing on spaces](phone.md#2026-12-26--passing-on-spaces).
+
+2026-12-26 · `drafts.ts` keeps unsent prompts in `drafts.json` by destination, outside space data, chat entries and recall. A topic carries only a wake-up. Read and save check the actual caller; `shown.ts` checks again on delivery. Each window sends edits in sequence, with the version it started from. The atomic replacement includes its receipt: replay after a lost reply must not resurrect a sent copy. `drafts.test.ts` exercises restart, conflict, private reads and the unchanged uploads mirror.
+
+2026-12-26 · Drop a writer’s receipt on unpairing or after 30 days without a save. Check at startup, pairing changes and writes. Older numeric receipts get 30 days from upgrade. Keep one high-water mark: the greatest revision of any dropped receipt. A writer without a receipt must have read at least that revision before its first attempt. Retries keep that original revision. An ambiguous retry returns `expired` without changing the host; the window keeps unconfirmed words locally with a warning instead of replaying them. A never-attempted offline edit gets its revision on reconnect.
+
+2026-12-26 · Co-edit keeps 32 decisions per room in `shares/<id>/receipt`, newest at the top so `withResult` still records the exact success with the writes. A replay of an add followed by an edit used to duplicate the row. Return a retained decision by sequence and digest or report an unknown outcome below the high-water mark. After a gesture, check the visitor’s own `mine` if saving the decision fails. If unreadable, close without `took`: a later acknowledgement would drop that admission too. Tested with lost answers and injected failures in `shares-reconnect.test.ts`.

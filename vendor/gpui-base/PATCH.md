@@ -87,7 +87,7 @@ whose window runs native text interaction skips its own caret and selection pain
 `src/tooltip.rs` and gpui-shell's `materialize/components/tooltip.rs`: moving the pointer from one tooltip trigger
 to the next, the next one's enter can arrive before the last one's leave. The enter switched the tooltip at once
 (the grace period), and the late leave then hid it, so along a row of icon buttons no label showed at all. A leave
-now goes through `TooltipOverlay::request_hide_from(trigger_bounds)`, which hides only when the tooltip shown (or
+now goes through `TooltipOverlay::request_hide_from(trigger)`, which hides only when the tooltip shown (or
 waiting to show) is that trigger's. Drop it if upstream keys hides by trigger.
 
 ## A view's first text is parsed at once (2026-12-05)
@@ -114,3 +114,13 @@ Remove when the platform synchronizes the native responder on text focus. Click 
 notch without a second mouse press, then send native a, Space, b. Inspect the actual draft, not OCR.
 
 2026-12-19 · Skip hitboxes and paint for popups whose trigger is vertically outside the viewport. A tall stage used to clamp a menu to the top of every subsequent tile. Drop when upstream tracks popup trigger visibility.
+
+## A tooltip goes with its trigger (2026-12-24)
+
+`src/tooltip.rs` (`TooltipTrigger`, `TooltipRequest::with_trigger`, `TooltipOverlay::watch`) and gpui-shell's
+`materialize/components/tooltip.rs`: a hide had to name the bounds the tooltip was shown with (the section above), so a trigger
+that moved or changed size while its tooltip was up could not hide it: the tooltip stayed over whatever came next, the
+next space too. An element taken away under the pointer may get no leave at all. The trigger now keeps a
+`TooltipTrigger` in its element state, written at each paint; the overlay holds it weakly and looks every 100 ms while a
+tooltip is up: gone, it hides at once; not under the pointer (scrolled away), after the grace period; moved a little,
+the tooltip follows. Hides are keyed by trigger, not by bounds. Drop it if upstream ties a tooltip to its element.

@@ -1267,6 +1267,14 @@ fn materialize_component(
             warn_without_surface("text", &refinement, &states, &children);
             SharedString::from(value).into_any_element()
         }
+        Component::RichText(rich) => {
+            // Like a string: size, family and line height come from the element holding it.
+            warn_unhonoured_a11y(&behavior, "rich_text", &[]);
+            warn_without_surface("rich_text", &refinement, &states, &children);
+            gpui::StyledText::new(SharedString::from(rich.text.clone()))
+                .with_highlights(rich.highlights.iter().cloned())
+                .into_any_element()
+        }
         Component::Button(id) => {
             warn_ignored_key(&behavior, "Button");
             warn_unhonoured_a11y(

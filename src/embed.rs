@@ -110,9 +110,14 @@ fn find(side_id: &str, entry: &str) -> anyhow::Result<(Arc<crate::sides::Side>, 
 }
 
 fn check(side_id: &str, entry: &str) -> anyhow::Result<Arc<crate::sides::Side>> {
-    let side = crate::sides::get(side_id).ok_or_else(|| anyhow!("no paired computer `{side_id}`"))?;
+    let side = crate::sides::source(side_id).ok_or_else(|| anyhow!("no paired computer `{side_id}`"))?;
     anyhow::ensure!(!side.here, "`{side_id}` is this computer: its spaces are shown directly");
     anyhow::ensure!(crate::native::entry_is_plain(entry), "`{entry}` is not a file of an app");
+    if side.brain.passed() {
+        anyhow::ensure!(side.shown.lock().unwrap().as_array().into_iter().flatten().any(|row| {
+            row["space"].as_str().is_some_and(|space| entry == format!("spaces/{space}/main.js"))
+        }), "This space is no longer shared.");
+    }
     Ok(side)
 }
 

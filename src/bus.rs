@@ -111,6 +111,14 @@ pub fn export() {
     gpui_shell::export_module(module(shown())).expect("`bus` is not a reserved module name");
 }
 
+// Embedded phone pages have isolated buses. Only forward the two boolean cover notices,
+// never the rest of the window's events or anything from an embedded page.
+fn forward_cover(name: &str, value: &Value, pages: impl Iterator<Item = Arc<Bus>>) {
+    if matches!(name, "drawer-shown" | "notch-shown") && value.is_boolean() {
+        for page in pages { page.post(name.into(), value.clone()); }
+    }
+}
+
 /// The module for one bus.
 pub fn module(bus: Arc<Bus>) -> HostModule {
     let posting = bus.clone();
@@ -118,7 +126,11 @@ pub fn module(bus: Arc<Bus>) -> HostModule {
         .declarations(DECLARATIONS)
         .function("post", move |arguments| {
             let name = arguments.string(0)?.to_owned();
-            posting.post(name, arguments.get(1).map_or(Value::Null, to_json));
+            let value = arguments.get(1).map_or(Value::Null, to_json);
+            if !crate::DESKTOP && value.is_boolean() && Arc::ptr_eq(&posting, &shown()) {
+                forward_cover(&name, &value, crate::sides::sources().into_iter().map(|s| s.bus.clone()));
+            }
+            posting.post(name, value);
             Ok(HostValue::Null)
         })
         .async_function("after", move |arguments| {
@@ -187,6 +199,19 @@ pub fn follow(brain: Arc<Brain>, bus: Arc<Bus>, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phone_pages_hear_only_cover_changes() {
+        let page = Arc::new(Bus::default());
+        for name in ["drawer-shown", "notch-shown", "here"] {
+            for value in [json!(true), json!(false), json!({"private":1})] {
+                forward_cover(name, &value, std::iter::once(page.clone()));
+            }
+        }
+        let recent = &page.0.lock().unwrap().recent;
+        assert_eq!(recent.iter().map(|(_, n, v)| (n.as_str(), v.as_bool().unwrap())).collect::<Vec<_>>(),
+            [("drawer-shown", true), ("drawer-shown", false), ("notch-shown", true), ("notch-shown", false)]);
+    }
 
     #[test]
     fn retained_events_cross_connection_loss_but_not_a_brain_restart() {

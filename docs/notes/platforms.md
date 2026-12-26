@@ -163,3 +163,18 @@ Use the target's extra flags, not global RUSTFLAGS, or the stack setting in `web
 lost. The control was the previous renderer; remapping just the Rust compilation still left four C paths.
 Compare both compressed versions with the uncompressed build, and check a cold preview through handoff
 and a cached visit with the local relay before deploying. Leave the public catalogue disabled.
+
+2026-12-26 · Link pages keep each change’s basis (including pending edits) before encryption. Serialize both
+socket directions: a small reply used to overtake a larger value. A frame returns the delivery number it saw;
+never diff against a newer parent value. Keep five deliveries per framed key and the last push for the renderer.
+Send each path’s new value only in the merge patch and digest large comparisons. A tab restores unsent or
+unconfirmed data drafts for copying, not retransmission. `sent` is queueing, not success. `share/result` is a sealed owner topic for the sequence, with conflict references into the refreshed,
+narrowed data topics. An unconfirmed save is not resubmitted automatically. Old pages still send only legacy
+patches; old owners ignore the extra comparisons and refuse the new batch. Check `brain/test/shares-reconnect.test.ts`.
+
+2026-12-26 · Drain the sender before switching modes. The relay clears the old snapshot and topics and refuses
+late Collect topics even from older senders. Pause holds pending writes; expiry still allows an authenticated
+owner to drain them. `shares-room.test.ts` exercises the room with SQLite and `shares-reconnect.test.ts` holds
+a decision open during the switch. No live relay required.
+
+2026-12-26 · The relay includes the room’s creation time in the owner welcome so a recreated room can reuse sequences. Older relays stamp admissions: a later admission with a reused or lower sequence can start a new stream. A forgotten outcome is `unknown`, not a refusal. Collect never shows the waiting list, so after reconnect its visitor keeps an unconfirmed answer for copying rather than resending. Covered by the room and visitor reconnect tests.

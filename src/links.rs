@@ -69,6 +69,12 @@ static WAITING: Mutex<Waiting> = Mutex::new(Waiting { ready: false, links: Vec::
 /// Passes a link to the app, now or once it is ready. `from` says how it came: "system" (the Mac or the phone opened
 /// it), "start" (the program was started with it) or "handed" (a later start left it for this window).
 pub fn receive(link: String, from: &'static str) {
+    // Pin an opening to the computer selected at receipt, even while the app is
+    // loading. A later selection must not receive the previous computer's link.
+    if !crate::DESKTOP && let Some(side) = crate::sides::shown().filter(|s| s.device.is_some()) {
+        if let Some(path) = file_path(&link) { return side.open_file(path); }
+        return side.navigate("link", json!({ "url": link, "from": from }));
+    }
     let mut waiting = WAITING.lock().unwrap();
     if waiting.ready {
         drop(waiting);
@@ -102,13 +108,20 @@ fn attach(path: std::path::PathBuf) {
     let Some(side) = crate::sides::shown() else {
         return eprintln!("a file was handed over before any Spaces was shown");
     };
+    side.open_file(path);
+}
+
+pub(crate) fn hand_over(side: std::sync::Arc<crate::sides::Side>, path: std::path::PathBuf) {
     std::thread::spawn(move || {
-        pollster::block_on(crate::files::hand_over(&side, std::slice::from_ref(&path)));
-        // A copy iOS made for the app (Documents/Inbox) is the app's own and was only for this: gone once sent.
-        if path.parent().and_then(|folder| folder.file_name()).is_some_and(|name| name == "Inbox") {
-            drop(std::fs::remove_file(&path));
-        }
+        let taken = pollster::block_on(crate::files::hand_over(&side, std::slice::from_ref(&path)));
+        if !crate::DESKTOP { finish_inbox(&path, taken); }
     });
+}
+
+fn finish_inbox(path: &std::path::Path, taken: bool) {
+    if taken && path.parent().is_some_and(|parent| parent.ends_with("Documents/Inbox")) {
+        drop(std::fs::remove_file(path));
+    }
 }
 
 /// Sorts what the system opened: a pairing goes to `pairing`, any other link of Spaces to the app.
@@ -124,6 +137,19 @@ pub fn opened(link: &str, from: &'static str, pairing: impl FnOnce(crate::remote
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phone_inbox_waits_for_a_successful_drop() {
+        let root = std::env::temp_dir().join(format!("spaces-inbox-{}", std::process::id()));
+        let file = root.join("Documents/Inbox/file.txt");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "keep me").unwrap();
+        finish_inbox(&file, false);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep me");
+        finish_inbox(&file, true);
+        assert!(!file.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn a_pairing_stays_the_kernels_and_any_other_link_of_spaces_goes_to_the_app() {

@@ -213,7 +213,9 @@ export class Room extends DurableObject {
     const owner = await this.owns(key, meta);
 
     if (request.headers.get("upgrade") === "websocket") {
-      if (!this.live(meta)) return new Response("This link was taken back.", { status: 410 });
+      // After expiry only an authenticated owner can drain previously accepted writes.
+      if (!this.live(meta) && !(meta.created && !meta.revoked && url.searchParams.has("drain")))
+        return new Response("This link was taken back.", { status: 410 });
       const pair = new WebSocketPair();
       // Every socket starts unproven: its first message says whether it is the owner or a visitor.
       this.ctx.acceptWebSocket(pair[1]);
@@ -242,7 +244,10 @@ export class Room extends DurableObject {
       if (!meta.created) Object.assign(fields, { created: Date.now(), mode: fields.mode ?? "watch" });
       // A new mode starts from what the Mac sends for it (it sends again on its next socket): values kept for the
       // mode before are not handed to the next visitor (a Co-edit list must not show in a link now a Collect form).
-      if (meta.created && fields.mode && fields.mode !== meta.mode) this.ctx.storage.sql.exec(`DELETE FROM topic`);
+      if (meta.created && fields.mode && fields.mode !== meta.mode) {
+        this.ctx.storage.sql.exec(`DELETE FROM topic`);
+        this.ctx.storage.sql.exec(`DELETE FROM blob`); // the old snapshot also contains data and pictures
+      }
       this.setMeta(fields);
       await this.touched();
       // A paused link lets nobody stay: the visitors already on it are cut, as a new one is refused.
@@ -324,7 +329,9 @@ export class Room extends DurableObject {
     }
     const me = socket.deserializeAttachment() ?? {};
     const meta = this.meta();
-    if (!this.live(meta)) return socket.close(4410, "This link was taken back.");
+    const ownerHello = !me.role && message.t === "hello" && message.role === "owner";
+    if (!this.live(meta) && (!meta.created || meta.revoked || !(ownerHello || me.role === "owner")))
+      return socket.close(4410, "This link was taken back.");
 
     // The first message: who this is. The owner proves it with the token; a visitor brings its encrypted profile.
     if (me.role === null || me.role === undefined) {
@@ -340,21 +347,23 @@ export class Room extends DurableObject {
         me.profile = typeof message.profile === "string" ? message.profile.slice(0, 4000) : null;
       }
       socket.serializeAttachment(me);
-      const topics = this.ctx.storage.sql.exec(`SELECT id, rev, body FROM topic`).toArray().map((row) => ({ id: row.id, rev: row.rev, body: row.body }));
+      const topics = meta.mode === "collect" ? [] : this.ctx.storage.sql.exec(`SELECT id, rev, body FROM topic`).toArray().map((row) => ({ id: row.id, rev: row.rev, body: row.body }));
       // In Collect nobody sees anybody: a visitor is not told who else is here, nor are others told of it.
       const people = me.role === "visitor" && meta.mode === "collect" ? [] : this.people();
       // A visitor sees only the changes made where everyone saw them: an answer sent to a Collect link stays the
       // Mac's alone after the owner turns the link into Review or Co-edit.
       const pending = me.role === "owner" ? this.pending() : meta.mode === "review" || meta.mode === "coedit" ? this.pending().filter((one) => one.mode === "review" || one.mode === "coedit") : [];
-      this.send(socket, { t: "welcome", you: me.id, meta: this.public(), topics, pending, people });
+      this.send(socket, { t: "welcome", you: me.id, incarnation: me.role === "owner" ? meta.created : undefined, meta: this.public(), topics, pending: meta.paused ? [] : pending, people });
       if (me.role === "visitor") this.broadcast({ t: "join", id: me.id, profile: me.profile }, { except: socket, to: meta.mode === "collect" ? "owner" : "all" });
       else this.broadcast({ t: "meta", meta: this.public() });
       return;
     }
 
     if (me.role === "owner") {
+      if (meta.paused || (!this.live(meta) && message.t !== "took")) return;
       // The Mac's newest value of a data key, under an opaque id: kept, and sent to every visitor.
       if (message.t === "topic" && typeof message.id === "string" && typeof message.body === "string") {
+        if (meta.mode === "collect" || (message.mode && message.mode !== meta.mode)) return;
         const row = this.ctx.storage.sql.exec(`SELECT rev FROM topic WHERE id = ?`, message.id).toArray()[0];
         const rev = (row?.rev ?? 0) + 1;
         this.ctx.storage.sql.exec(`INSERT OR REPLACE INTO topic (id, rev, body) VALUES (?, ?, ?)`, message.id, rev, message.body);
@@ -369,7 +378,7 @@ export class Room extends DurableObject {
       if (message.t === "took" && typeof message.seq === "number") {
         this.ctx.storage.sql.exec(`DELETE FROM pending WHERE seq <= ?`, message.seq);
         const refused = Array.isArray(message.refused) ? message.refused.filter((n) => typeof n === "number").slice(0, 1000) : [];
-        this.broadcast({ t: "took", seq: message.seq, refused });
+        this.broadcast({ t: "took", seq: message.seq, refused, ...(message.unknown === true ? { unknown: true } : {}) });
         return;
       }
       if (message.t === "presence" && typeof message.body === "string") return this.broadcast({ t: "presence", id: "owner", body: message.body.slice(0, 8000) });

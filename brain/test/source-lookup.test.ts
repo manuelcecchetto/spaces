@@ -282,7 +282,12 @@ test("ordinary New Chat tools span unplaced sources, without losing collisions o
 	const both = await run("data_get", { key: "garden/list" });
 	assert.match(both, /Monday/);
 	assert.match(both, /Tuesday/);
+	const asked = called.length;
+	assert.equal(await run("data_get", { key: "garden/list", computer: "pc" }), "Tuesday", "the computer named, and no other");
+	assert.equal(await run("data_keys", { computer: "pc" }), "Tuesday");
+	assert.equal(called.length, asked);
 	const key = `@${anchor}/garden/list`;
+	await assert.rejects(run("data_get", { key, computer: "pc" }), /not both/);
 	assert.match(await run("data_get", { key, offset: -2, limit: 1, path: "days" }), /Monday/);
 	assert.deepEqual(called.at(-1)?.options, { offset: -2, limit: 1, path: "days" });
 	assert.match(await run("data_get", { key: `@${shared}/note:1/document` }), /Sowing Monday/);

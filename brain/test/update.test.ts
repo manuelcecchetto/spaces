@@ -2,9 +2,13 @@
 // installed only when it is newer. Run: `node --test brain/test/*.test.ts`.
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
-const { failing, newer, opened } = await import("../src/update.ts");
+const { elapsed, failing, INSTALLER, mayInstall, newer, opened } = await import("../src/update.ts");
 
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 const KEY = publicKey.export({ format: "der", type: "spki" }).toString("base64");
@@ -54,4 +58,38 @@ test("a failed look keeps a staged version ready, and says a network failure in 
 		assert.match(left.error ?? "", /^Could not reach usespaces\.app\. Check the connection/);
 	}
 	assert.match(failing(new Error("the update description's signature does not match"), null).error ?? "", /could not be checked \(the update description's signature/);
+});
+
+test("a start installs a waiting version once, and never under a window in use", () => {
+	const waiting = { version: "0.2.8" };
+	assert.equal(mayInstall(waiting, 1), true);
+	assert.equal(mayInstall({ ...waiting, tried: true }, 1), false);
+	assert.equal(mayInstall(waiting, elapsed("05:12")), false, "a brain that started again under an open window");
+	assert.equal(mayInstall(null, 1), false);
+	assert.deepEqual(["00:03\n", "  05:12", "02:05:12", "3-02:05:12"].map(elapsed), [3, 312, 7512, 266_712]);
+});
+
+test("the installer leaves a whole app whatever fails", { skip: process.platform !== "darwin" }, () => {
+	/** Runs it on two pretend apps, with stand-ins for the commands named; `open` only notes what it was given. */
+	const go = (stubs: Record<string, string>) => {
+		const at = mkdtempSync(join(tmpdir(), "installer-"));
+		const make = (name: string, text: string) => (mkdirSync(join(at, name)), writeFileSync(join(at, name, "v"), text), join(at, name));
+		const [app, next, bin] = [make("Spaces.app", "old"), make("next.app", "new"), join(at, "bin")];
+		mkdirSync(bin);
+		for (const [name, text] of Object.entries({ open: `echo "$@" > "${at}/opened"`, ...stubs })) (writeFileSync(join(bin, name), `#!/bin/sh\n${text.replaceAll("@APP@", app)}\n`), chmodSync(join(bin, name), 0o755));
+		writeFileSync(join(at, "i.sh"), INSTALLER);
+		// Two processes that have ended.
+		const gone = String(spawnSync("/usr/bin/true").pid);
+		const out = spawnSync("/bin/sh", [join(at, "i.sh"), app, next, gone, gone], { env: { PATH: `${bin}:/usr/bin:/bin` }, encoding: "utf8" }).stdout;
+		const left = { out, app: readFileSync(join(app, "v"), "utf8"), whole: !existsSync(join(app, "half")), opened: readFileSync(join(at, "opened"), "utf8").trim().replace(app, "APP"), old: existsSync(`${app}.old`) };
+		rmSync(at, { recursive: true, force: true });
+		return left;
+	};
+	const fine = go({});
+	assert.deepEqual([fine.app, fine.opened, fine.old], ["new", "-n APP", false]);
+	const full = go({ mv: 'case "$1" in *next.app) exit 1;; esac; exec /bin/mv "$@"', ditto: 'mkdir -p "$2"; touch "$2/half"; exit 1' });
+	assert.deepEqual([full.app, full.whole, full.opened, full.old], ["old", true, "-n APP", false], "a disk that fills halfway");
+	const again = go({ ps: 'echo "@APP@/Contents/MacOS/Spaces"' });
+	assert.deepEqual([again.app, again.opened], ["old", "-n APP"], "opened again meanwhile");
+	assert.match(again.out, /opened again: not installed/);
 });

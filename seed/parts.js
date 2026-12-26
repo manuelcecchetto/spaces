@@ -897,13 +897,19 @@ export const check = (id, done, onToggle, cx) => {
 
 /**
  * The last row of a list, where the next one is typed: it looks like a row that is not there yet, not like a form.
- * Enter adds it (listen to the state's "submit"). The placeholder says what goes there in the person's own words
- * ("Add a task", "two eggs and toast"), never how to use the field.
+ * Enter adds it, and so does its button (listen to the state's "submit"); pressed while nothing is typed, the button
+ * puts the keyboard in the field. The placeholder says what goes there in the person's own words ("Add a task", "two
+ * eggs and toast"), never how to use the field.
+ * `plain` is for a field that adds nothing by itself (a reason sent by a button elsewhere): a mark, no button.
  * @param {import("gpui-base").InputState} state Made in `init`, with its placeholder.
- * @param {Context} cx @param {{ glyph?: string }} [options] The icon the row opens with ("plus").
+ * @param {Context} cx @param {{ glyph?: string, plain?: boolean }} [options] The icon the row opens with ("plus").
  */
 export const addRow = (state, cx, options) => {
   const colors = tone(cx);
+  const mark = icon(options?.glyph ?? "plus", 16);
+  // A device whose app is older than this has no `submit` on a field: there the mark must not look like a button.
+  const plain = options?.plain || typeof state.submit !== "function";
+  const box = (/** @type {any} */ el) => el.flex().flex_none().items_center().justify_center().size(32).text_color(colors.muted).child(mark);
   return h_flex()
     .w_full()
     .h(40)
@@ -911,18 +917,15 @@ export const addRow = (state, cx, options) => {
     .gap(10)
     .items_center()
     .child(
-      div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(28)
-        .rounded(radius.control)
-        .border(1)
-        .border_dashed()
-        .border_color(colors.lineStrong)
-        .text_color(colors.muted)
-        .child(icon(options?.glyph ?? "plus", 14)),
+      plain
+        ? box(div())
+        : box(Button.new(`add-${/** @type {any} */ (state).__handle}`))
+            .rounded(radius.control)
+            .bg(colors.raised)
+            .cursor_pointer()
+            .hover((style) => style.bg(colors.accent).text_color(colors.onAccent))
+            .active(pressed)
+            .on_click(() => (state.value().trim() === "" ? state.focus() : state.submit())),
     )
     .child(Input.new(state).flex_1().h(32).text_size(type.ui).text_color(colors.fg));
 };

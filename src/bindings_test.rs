@@ -31,6 +31,13 @@ fn every_binding_of_the_native_triage_is_declared() {
         "measure_text(text: string, options?:",
         "letter_spacing<Self extends Element>(this: Self, value: number): Self;",
         "font_features<Self extends Element>(this: Self, value: string): Self;",
+        // Grids with a count and a place, and one paragraph of differently styled parts.
+        "grid_cols<Self extends Element>(this: Self, value: number): Self;",
+        "col_span<Self extends Element>(this: Self, value: number): Self;",
+        "row_start<Self extends Element>(this: Self, value: number): Self;",
+        "export function rich_text(parts: ReadonlyArray<string | TextPart>): NativeElement;",
+        // The button beside a field does what Enter does, and can put the keyboard in it.
+        "    submit(): void;",
         // Motion of more properties.
         "\"background\" | \"border_color\" | \"text_color\" | \"padding\" | \"rotate\"",
         // Input the engine had and scripts did not.

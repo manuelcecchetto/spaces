@@ -279,8 +279,7 @@ export default function (brain) {
     const id = String(space ?? "");
     const frame = "The answer is read on a watch and spoken aloud: two or three short sentences, no tables, no code, no links, no lists.";
     const framed = id ? `[Sent from the Apple Watch, in the space "${id}". ${frame}]\n\n${words}` : `[Sent from the Apple Watch. ${frame}]\n\n${words}`;
-    if (fresh && id) await brain.call("chat.use", { space: id, chat: null });
-    const target = typeof chat === "number" ? { chat } : id ? { space: id } : {};
+    const target = typeof chat === "number" ? { chat } : id ? { space: id, ...(fresh ? { fresh: true } : {}) } : {};
     const sent = await brain.call("chat.send", { text: framed, ...target, shown: words, whenBusy: "followUp" });
     return { chat: sent };
   }, "Sends what the person said on the watch: { space?, text, chat?, fresh? } gives { chat }. chat goes on with that conversation, fresh starts a new one of the space.");

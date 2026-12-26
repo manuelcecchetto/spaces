@@ -36,6 +36,8 @@ mod pointer;
 mod bindings_test;
 #[cfg(test)]
 mod list_scroll_test;
+#[cfg(test)]
+mod tooltip_test;
 mod ready;
 mod remote;
 mod ring;

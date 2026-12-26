@@ -16,7 +16,7 @@ import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { Harness } from "@earendil-works/pi-durable";
 import { listSpaces } from "./app.ts";
-import { addData, checkKey, editData, edits, getData, setData } from "./data.ts";
+import { addData, checkKey, commitData, editData, edits, getData, insertData, setData } from "./data.ts";
 import { HOME, LIVE } from "./home.ts";
 import { addedMethod } from "./additions.ts";
 import { as, invoke, isHostOnly, type Json } from "./rpc.ts";
@@ -373,6 +373,8 @@ async function once(space: string, entry: Entry, why: Why): Promise<Outcome> {
 			fence: fenceFor(entry.kept),
 			context: { space, why, last: (entry.kept.last ?? null) as unknown as Json },
 			onCall: (method, params) => as(`update:${space}`, async () => {
+				// Taken away while it ran (deleted, or deleted and brought back): what it still says is no longer wanted.
+				if (entries.get(space) !== entry) throw new Error("this updater was removed while it ran");
 				if (method === "secret.replace") {
 					const name = String(params.name);
 					if (!Object.hasOwn(secrets, name)) throw new Error(`an updater replaces only a secret it declares; got "${name}"`);
@@ -381,13 +383,27 @@ async function once(space: string, entry: Entry, why: Why): Promise<Outcome> {
 					return replaceSecret(name, params.value);
 				}
 				if (method === "data.get") return getData(host.harness(), params.key as string, host.context);
-				if (method === "data.set" || method === "data.add" || method === "data.edit") {
-					const key = params.key;
+				// What comes from outside stays in the keys of the space that fetched it.
+				const own = (key: unknown): string => {
 					checkKey(key);
-					// What comes from outside stays in the keys of the space that fetched it.
 					if (!key.startsWith(`${space}/`))
 						throw new Error(`an updater writes only its own space's keys ("${space}/..."); got "${key}"`);
 					wrote.add(key);
+					return key;
+				};
+				if (method === "data.commit") {
+					for (const write of Array.isArray(params.writes) ? params.writes : []) own((write as { key?: unknown } | null)?.key);
+					const result = await commitData(host.harness(), params, host.context);
+					if (result.ok) for (const key of result.changed) changed.add(key);
+					return result;
+				}
+				if (method === "data.set" || method === "data.add" || method === "data.edit" || method === "data.insert") {
+					const key = own(params.key);
+					if (method === "data.insert") {
+						const inserted = await insertData(host.harness(), key, params.record ?? null, host.context);
+						if (inserted) changed.add(key);
+						return inserted;
+					}
 					if (method === "data.edit") {
 						const count = await editData(host.harness(), key, edits(params.edits), host.context);
 						if (count > 0) changed.add(key);

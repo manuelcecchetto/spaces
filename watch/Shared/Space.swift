@@ -9,6 +9,14 @@
 //     "buttons": [{ "label": "Glass", "symbol": "drop", "record": { "ml": 250 } }], "save": "water/log" }
 import Foundation
 
+// Only discovery asks for the current choice. An untagged old cache still belongs to the legacy pairing.
+func watchMessage(_ method: String, _ params: [String: Any], from computer: String?) throws -> String {
+    var message: [String: Any] = ["method": method, "params": params]
+    if method == "watch.home" { message["computer"] = NSNull() }
+    else { message["computer"] = computer }
+    return String(decoding: try JSONSerialization.data(withJSONObject: message), as: UTF8.self)
+}
+
 enum Metric: String, Codable, CaseIterable {
     case elapsed, distance, pace, heartRate, energy, cadence
 }
@@ -30,6 +38,8 @@ struct TrackerButton: Codable, Hashable, Identifiable {
 }
 
 struct WatchSpace: Codable, Identifiable, Hashable {
+    var computer: String?
+    var cacheID: String { computer.map { "\($0):\(id)" } ?? id }
     var id: String
     var name: String
     var symbol: String?
@@ -66,19 +76,6 @@ struct WatchSpace: Codable, Identifiable, Hashable {
     var actions: [String: JSONValue]?
 
     var saveKey: String { save ?? "\(id)/\(kind == "workout" ? "workouts" : kind == "sets" ? "sets" : "log")" }
-
-    static var cached: [WatchSpace] {
-        get { UserDefaults.standard.data(forKey: "spaces").flatMap { try? JSONDecoder().decode([WatchSpace].self, from: $0) } ?? [] }
-        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: "spaces") }
-    }
-
-    /// The spaces from the Mac, one by one: a declaration this version cannot read is left out, not the whole list.
-    static func decode(_ value: Any?) -> [WatchSpace] {
-        (value as? [Any] ?? []).compactMap { one in
-            guard JSONSerialization.isValidJSONObject(one), let data = try? JSONSerialization.data(withJSONObject: one) else { return nil }
-            return try? JSONDecoder().decode(WatchSpace.self, from: data)
-        }
-    }
 }
 
 /// Any JSON value: a button's record, a screen of a space.

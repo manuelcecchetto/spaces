@@ -6,7 +6,7 @@
 //! `brain.rs`), and sends the answer back. So the watch reaches the Mac wherever the phone does.
 //!
 //! Two kinds of message, each a dictionary with one string, `json`:
-//! - `sendMessage:replyHandler:`: a request `{ method, params }`, answered with `{ result }` or `{ error }`. iOS wakes
+//! - `sendMessage:replyHandler:`: a request `{ method, params, computer? }`, answered with `{ result, computer }` or `{ error }`. iOS wakes
 //!   this app in the background for it when the watch asks.
 //! - `transferUserInfo:`: a request the watch could not send at once (a workout recorded while the phone was away),
 //!   queued by the system and delivered here once the two meet again; it has no answer.
@@ -24,26 +24,60 @@ pub fn start() {}
 /// `brain/watch.mjs`: its spaces, their glances, asking an agent), and adding to and reading the data.
 const ALLOWED: [&str; 2] = ["data.add", "data.get"];
 
-fn allowed(method: &str) -> bool {
+pub fn allowed(method: &str) -> bool {
     ALLOWED.contains(&method) || method.strip_prefix("watch.").is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
 }
 
-/// Runs one request of the watch on the Mac this phone is paired with, and gives the answer as JSON text.
-#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
-fn relay(text: &str) -> String {
-    let answer = (|| -> Result<serde_json::Value, String> {
-        let request: serde_json::Value = serde_json::from_str(text).map_err(|error| format!("not a request: {error}"))?;
-        let method = request["method"].as_str().ok_or("a request names its method")?;
-        if !allowed(method) {
-            return Err(format!("a watch may not ask for {method}"));
+/// A system transfer can arrive days after a switch. Older watches sent no destination;
+/// remember the computer that previously served them, never today's first available one.
+#[cfg(target_os = "ios")]
+fn legacy() -> std::path::PathBuf { crate::sides::own_home().join("watch-origin") }
+
+#[cfg(target_os = "ios")]
+pub fn remember_legacy() {
+    use std::io::Write;
+    // Record even an empty choice: a later first pairing cannot own earlier work.
+    if let Ok(mut file) = std::fs::File::create_new(legacy()) {
+        let sides = crate::sides::all();
+        if let Some(origin) = sides.first().and_then(|side| side.origin()) {
+            let _ = file.write_all(origin.as_bytes());
         }
-        let side = crate::sides::all().into_iter().find(|side| !side.here).ok_or("this iPhone is not paired with a Mac yet")?;
-        pollster::block_on(side.brain.call(method, request["params"].clone()))
-    })();
-    match answer {
-        Ok(result) => serde_json::json!({ "result": result }).to_string(),
-        Err(error) => serde_json::json!({ "error": error }).to_string(),
     }
+}
+
+#[cfg(any(test, target_os = "ios"))]
+fn target<'a>(method: &str, queued: bool, named: Option<&'a str>, legacy: Option<&'a str>, selected: Option<&'a str>) -> Option<&'a str> {
+    if !queued && matches!(method, "watch.home" | "watch.spaces") && named.is_some() { selected }
+    else { named.or(legacy).filter(|id| !id.is_empty()) }
+}
+
+#[cfg(target_os = "ios")]
+fn relay(text: &str, queued: bool) -> String {
+    use serde_json::{Value, json};
+    let answer = (|| -> Result<Value, String> {
+        let request: Value = serde_json::from_str(text).map_err(|error| format!("not a request: {error}"))?;
+        let method = request["method"].as_str().ok_or("a request names its method")?;
+        if !allowed(method) { return Err(format!("a watch may not ask for {method}")); }
+        let chosen = crate::sides::shown();
+        let selected = chosen.as_ref().and_then(|side| side.origin());
+        // Only a modern discovery carries a (possibly null) computer field. Missing means legacy, even live.
+        let named = request.get("computer").map(|v| v.as_str().unwrap_or(""));
+        let legacy = named.is_none().then(|| std::fs::read_to_string(legacy()).ok()).flatten();
+        let origin = target(method, queued, named, legacy.as_deref(), selected)
+            .ok_or("This Watch request has no known computer. Refresh Spaces on your Watch.")?;
+        let mut matches = crate::sides::all().into_iter().filter(|side| side.origin() == Some(origin) && side.paired());
+        let side = matches.next().ok_or("This computer is no longer paired.")?;
+        if matches.next().is_some() { return Err("More than one pairing matches this Watch request.".into()); }
+        if queued || (method == "data.add" && (!side.shown() || !side.brain.connected())) {
+            side.queue(method, request["params"].clone()).map_err(|error| error.to_string())?;
+            return Ok(json!({"queued":true}));
+        }
+        if !side.shown() { return Err("Choose the original computer on your iPhone to use this space.".into()); }
+        let result = pollster::block_on(side.brain.call(method, request["params"].clone()))?;
+        if !side.shown() { return Err("The computer changed. Refresh Spaces on your watch.".into()); }
+        Ok(json!({"result":result,"computer":origin}))
+    })();
+    answer.unwrap_or_else(|error| json!({"error":error})).to_string()
 }
 
 #[cfg(target_os = "ios")]
@@ -121,7 +155,7 @@ mod ios {
                 let reply = Reply(reply.copy());
                 // The Mac may take a while: the framework's queue is not held for it.
                 std::thread::spawn(move || {
-                    let answer = message_of(&super::relay(&text));
+                    let answer = message_of(&super::relay(&text, false));
                     reply.send(&answer);
                 });
             }
@@ -129,12 +163,19 @@ mod ios {
             #[unsafe(method(session:didReceiveUserInfo:))]
             fn queued(&self, _session: &AnyObject, info: &AnyObject) {
                 let Some(text) = (unsafe { text_of(info) }) else { return };
-                std::thread::spawn(move || {
-                    let answer = super::relay(&text);
-                    if answer.starts_with("{\"error\"") {
-                        eprintln!("a queued request of the watch failed: {answer}");
+                // Persist before returning control to iOS. Never redirect an unknown origin.
+                let answer = super::relay(&text, true);
+                if answer.starts_with("{\"error\"") {
+                    let path = crate::sides::own_home().join("watch-unassigned.jsonl");
+                    use std::io::Write;
+                    if let Ok(mut file) = std::fs::OpenOptions::new().append(true).create(true).open(path) {
+                        let _ = writeln!(file, "{text}");
                     }
-                });
+                    if let Some(side) = crate::sides::shown() {
+                        side.navigate("action-error", serde_json::json!({"text":"A Watch request could not be delivered to its original computer. Refresh Spaces on your Watch."}));
+                    }
+                    eprintln!("a queued request of the watch failed: {answer}");
+                }
             }
         }
     );
@@ -159,6 +200,28 @@ mod ios {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn phone_legacy_watch_never_uses_the_current_choice() {
+        for queued in [true, false] {
+            for method in ["watch.home", "watch.spaces", "watch.ask", "data.add"] {
+                assert_eq!(super::target(method, queued, None, Some("old"), Some("new")), Some("old"));
+                for legacy in [None, Some("")] {
+                    assert_eq!(super::target(method, queued, None, legacy, Some("new")), None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn watch_work_does_not_follow_the_selection() {
+        use super::target;
+        assert_eq!(target("data.add", true, Some("old"), None, Some("new")), Some("old"));
+        assert_eq!(target("data.add", true, None, Some("old"), Some("new")), Some("old"));
+        assert_eq!(target("data.add", true, None, None, Some("new")), None);
+        assert_eq!(target("watch.ask", false, Some("old"), None, Some("new")), Some("old"));
+        assert_eq!(target("watch.home", false, Some("old"), None, Some("new")), Some("new"));
+    }
+
     #[test]
     fn a_watch_asks_only_for_its_methods() {
         assert!(super::allowed("watch.home"));

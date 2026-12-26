@@ -79,8 +79,10 @@ export default class Habits extends View {
     const ticks = this.done.filter((one) => one.habit === habit.id).map((one) => ({ id: one.id, remove: true }));
     this.habits = this.habits.filter((one) => one.id !== habit.id);
     this.done = this.done.filter((one) => one.habit !== habit.id);
-    data.edit(LIST, { id: habit.id, remove: true });
-    if (ticks.length > 0) data.edit(DONE, ticks);
+    // One save: a habit never goes and leaves its ticks behind.
+    const writes = [{ key: LIST, edit: [{ id: habit.id, remove: true }] }];
+    if (ticks.length > 0) writes.push({ key: DONE, edit: ticks });
+    data.commit({ writes });
     cx.notify();
   }
 

@@ -1,3 +1,4 @@
+// On a phone the only sources here are those passed on through the chosen computer.
 // Spaces another computer shows on this one (`host.shown()`, `spaces.showOn` there): the default way this app lists
 // them. Each is an ordinary row of the sidebar under its own name and icon, with a small dot on the icon as the only
 // hint that it lives elsewhere; opening it draws the real space, from that computer, in the sheet (`SpaceFrom`).
@@ -12,6 +13,7 @@ import { v_flex } from "gpui-base";
 import * as components from "gpui-component";
 import * as host from "host";
 import { local } from "./lib/brain.js";
+import { on } from "./lib/bus.js";
 import { space, tone, type } from "./theme.js";
 
 export const NAMES = "shown-names";
@@ -41,8 +43,8 @@ export const shownList = () => {
 
 /** The sheet's view of one shown space: the space itself, from where it lives. */
 export class ShownSpace extends View {
-  /** @param {{ side?: string, space?: string, name?: string }} props @param {import("gpui-kit").Context} _cx */
-  init(props, _cx) {
+  /** @param {{ side?: string, space?: string, name?: string }} props @param {import("gpui-kit").Context} cx */
+  init(props, cx) {
     this.side = props?.side ?? "";
     this.space = props?.space ?? "";
     this.name = props?.name ?? this.space;
@@ -55,12 +57,26 @@ export class ShownSpace extends View {
     } catch (error) {
       this.problem = String(/** @type {any} */ (error)?.message ?? error);
     }
+    // What is drawn stays when its computer goes to sleep; a press would then do nothing and say nothing.
+    for (const name of ["shown", "computers"]) on(cx, name, (/** @type {unknown} */ _value, /** @type {import("gpui-kit").Context} */ cx) => cx.notify());
   }
 
   /** @param {import("gpui-kit").Context} cx */
   render(cx) {
     const colors = tone(cx);
-    if (this.state !== undefined) return v_flex().id(`shown-${this.side}-${this.space}`).size_full().child(components.SpaceFrom(/** @type {any} */ (this.state)).size_full());
+    if (this.state !== undefined) {
+      const from = shownList().find((one) => one.side === this.side && one.space === this.space);
+      // Between the phone's two corner buttons at the top; at the foot on a desktop, where the notch holds the top.
+      const away = from?.online === false && div().flex_none().w_full().py(space.xs).px(64).text_center().text_size(type.small).text_color(colors.muted)
+        .child(`${from.sideName} is out of reach. Nothing here can be changed until it is back.`);
+      const top = host.phone() !== null;
+      return v_flex()
+        .id(`shown-${this.side}-${this.space}`)
+        .size_full()
+        .when(away && top, (el) => el.child(away))
+        .child(div().flex_1().min_h_0().w_full().child(components.SpaceFrom(/** @type {any} */ (this.state)).size_full()))
+        .when(away && !top, (el) => el.child(away));
+    }
     return v_flex()
       .id(`shown-${this.side}-${this.space}`)
       .size_full()

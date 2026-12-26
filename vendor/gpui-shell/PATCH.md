@@ -1,7 +1,7 @@
 # gpui-shell 0.9.1, patched
 
 A copy of gpui-shell 0.9.1 from crates.io (`src/` and `Cargo.toml`; the integration test target is taken out of
-the manifest because its files are not copied). Ten changes, below.
+the manifest because its files are not copied). Eleven changes, below.
 
 ## The JavaScript runtime stays on its interpreter
 
@@ -348,3 +348,24 @@ render threw. `error_banner` and `error_overlay` show the button, and plainer wo
 reload failures and `failure_surface` stay as they were. Spaces has the agent fix the view (`fix-view` in
 `seed/lib/bus.js`). Before, the only way out of a crashed space was to copy the error by hand. Drop it when
 gpui-shell lets a host add an action to its failure surfaces.
+
+
+## Grids and mixed text (2026-12-24)
+
+`grid_cols`, `grid_rows`, `col_span`, `row_span`, `col_start`, `col_end`, `row_start` and `row_end` in `src/style.rs`:
+GPUI had them, and scripts got only the no-argument half (`grid()`, `col_span_full`), so a script grid had one column.
+Counts are whole, 1 to 100; lines count from 1, or back from -1. GPUI's columns are all of one width, so uneven ones
+are spans over 12. `rich_text(parts)` in `src/rich_text.rs`: GPUI's `StyledText` with highlights, one wrapped
+paragraph whose parts differ in colour, weight, italic, underline, strike or background. An unknown key throws. Drop
+each when gpui-shell binds it.
+
+## A field's submit and focus from a script (2026-12-24)
+
+`submit()` and `focus()` on `InputState` and `TextareaState` (`src/input_tokens.rs`, the prelude, `typings.rs`): the
+button beside a field could not do what Enter does, nor put the keyboard in it. Drop each when gpui-shell binds it.
+
+## Toasts under a phone's clock
+
+`src/root.rs` adds the window's top safe area to the place of the toast stack. Upstream pins it to the window's top edge,
+where on an iPhone its first line lay under the clock and the camera. Nothing changes where there is no safe area.
+Remove it when gpui-shell places toasts within the safe area.

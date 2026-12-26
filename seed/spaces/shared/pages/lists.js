@@ -112,7 +112,7 @@ export default class Lists extends View {
         row("Keep deadlines up to date", "A change updates the same item.", toggle("deadline", d.deadline, (on, cx) => {
           if (!this.busy) { d.deadline = on; this.invalidate(cx); }
         }, cx)),
-        row("Private destination", null, null, addRow(this.name, cx, { glyph: "pencil" })),
+        row("Private destination", null, null, addRow(this.name, cx, { glyph: "pencil", plain: true })),
       );
       note("Matching titles appear here. Items leave when they stop matching. If access ends, the last list stays. Nothing goes back to the team or to a model.");
       if (d.from) note("Saving replaces the old items and clears all checkmarks, even for matching IDs. The old source won’t receive anything.");

@@ -18,6 +18,7 @@ use std::{
 };
 
 use gpui_shell::policy::Policy;
+use serde_json::Value;
 
 use crate::{brain::Brain, bus::Bus, remote::Pairing};
 
@@ -30,6 +31,11 @@ const SHOWING: &str = "side";
 const ASIDE: &str = "aside";
 const PAIRING_FILES: [&str; 3] = ["pairing.json", "pairing.link", "pairing.forgotten.json"];
 
+enum Opening {
+    Message(String, Value),
+    File(PathBuf),
+}
+
 pub struct Side {
     /// `HERE`, or the name of the paired home's folder.
     pub id: String,
@@ -41,51 +47,97 @@ pub struct Side {
     pub here: bool,
     pub brain: Arc<Brain>,
     pub bus: Arc<Bus>,
-    pub recent: Mutex<Vec<crate::kernel::RecentChat>>,
+    passed_name: Mutex<Option<String>>,
+    flushing: Mutex<()>,
     /// What this paired computer shows on this device (`shown/<device>` of its brain, `brain/src/shown.ts`):
     /// `[{ space, name, icon }]`, empty until it shows something.
     pub shown: Mutex<serde_json::Value>,
     /// The published copy of this computer's own app, once its brain said where it is.
     live: Mutex<Option<PathBuf>>,
-    // Cold notification clicks wait for this side's window, not any other ready copy.
-    pending: Mutex<Option<Vec<(String, serde_json::Value)>>>,
+    // Cold notification clicks and files wait for this side's window, not any other ready copy.
+    pending: Mutex<Option<Vec<Opening>>>,
     /// The commit of this paired computer's app the copy on this device holds, once mirrored: a look its brain asks
     /// of this window is drawn only from the commit it names (`look/<device>`, `Kernel::follow_device_looks`).
     pub mirrored: Mutex<Option<String>>,
 }
 
 impl Side {
+    #[cfg(all(test, unix))]
+    pub fn test_owner(home: &Path) -> Arc<Self> { Self::new("test".into(), home.into(), true) }
+
     fn new(id: String, home: PathBuf, here: bool) -> Arc<Self> {
         let pairing = (!here).then(|| Pairing::read(&home.join("pairing.json")).ok()).flatten();
         let data = pairing.as_ref().map_or_else(|| home.join("data"), |p| data_home(&home, p));
         let device = pairing.map(|p| p.id);
-        let brain = if here { Brain::own(&home) } else { Brain::paired(home.join("pairing.json")) };
+        let brain = if here { Brain::own(&home) } else { Brain::paired() };
+        Self::with_brain(id, home, data, device, here, brain)
+    }
+
+    fn with_brain(id: String, home: PathBuf, data: PathBuf, device: Option<String>, here: bool, brain: Arc<Brain>) -> Arc<Self> {
         let bus = Arc::<Bus>::default();
         if !here {
+            let device_link = device.is_some();
             let events = bus.clone();
             brain.on_link(Box::new(move |up| {
                 events.post("link".into(), serde_json::json!({"up":up}));
+                if up && device_link && !crate::DESKTOP {
+                    flush();
+                    #[cfg(target_os = "ios")]
+                    crate::push::register();
+                }
                 // Settings on the personal desktop does not subscribe to the paired app's bus.
                 if let Some(own) = shown().filter(|side| side.here) {
                     own.bus.post("computers".into(), serde_json::Value::Null);
                 }
             }));
         }
-        Arc::new(Self { id, home, data, device, here, brain, bus, recent: Mutex::default(), shown: Mutex::new(serde_json::Value::Array(Vec::new())), live: Mutex::new(None), pending: Mutex::new(Some(Vec::new())), mirrored: Mutex::new(None) })
+        Arc::new(Self { id, home, data, device, here, brain, bus, passed_name: Mutex::default(), flushing: Mutex::default(), shown: Mutex::new(serde_json::Value::Array(Vec::new())), live: Mutex::new(None), pending: Mutex::new(Some(Vec::new())), mirrored: Mutex::new(None) })
+    }
+
+    /// Watch transfers and notification replies can arrive while a different computer
+    /// is selected, even in a short background launch. Keep them with their origin.
+    fn outbox(&self) -> PathBuf {
+        self.home.join("outbox").join(self.data.file_name().unwrap_or_default())
+    }
+
+    pub fn queue(&self, method: &str, params: serde_json::Value) -> std::io::Result<()> {
+        let dir = self.outbox();
+        std::fs::create_dir_all(&dir)?;
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let file = dir.join(format!("{at}-{id}.pending"));
+        std::fs::write(&file, serde_json::to_vec(&(method, params))?)?;
+        std::fs::rename(&file, file.with_extension("queued"))?;
+        if self.shown() { flush(); }
+        Ok(())
     }
 
     pub fn navigate(&self, name: &str, value: serde_json::Value) {
         let mut pending = self.pending.lock().unwrap();
         if let Some(queue) = pending.as_mut() {
-            if queue.len() < 32 { queue.push((name.into(), value)); }
+            if queue.len() < 32 { queue.push(Opening::Message(name.into(), value)); }
         } else {
             self.bus.post(name.into(), value);
         }
     }
 
-    pub fn listening(&self) {
+    pub fn open_file(self: &Arc<Self>, path: PathBuf) {
+        if let Some(queue) = self.pending.lock().unwrap().as_mut() {
+            queue.push(Opening::File(path));
+        } else {
+            crate::links::hand_over(self.clone(), path);
+        }
+    }
+
+    pub fn listening(self: &Arc<Self>) {
         if let Some(queue) = self.pending.lock().unwrap().take() {
-            for (name, value) in queue { self.bus.post(name, value); }
+            for opening in queue {
+                match opening {
+                    Opening::Message(name, value) => self.bus.post(name, value),
+                    Opening::File(path) => crate::links::hand_over(self.clone(), path),
+                }
+            }
         }
     }
 
@@ -125,11 +177,81 @@ impl Side {
         if self.here {
             return "This computer".to_owned();
         }
+        if let Some(name) = self.passed_name.lock().unwrap().clone() { return name; }
         known(&self.home).and_then(|pairing| pairing.name).unwrap_or_else(|| "Another computer".to_owned())
+    }
+
+    #[cfg(any(test, target_os = "ios"))]
+    pub fn origin(&self) -> Option<&str> {
+        self.device.as_ref()?;
+        self.data.file_name()?.to_str()
     }
 
     pub fn shown(&self) -> bool {
         SHOWN.lock().unwrap().as_ref().is_some_and(|shown| std::ptr::eq(shown.as_ref(), self))
+    }
+}
+
+/// Claim before sending. A lost acknowledgement must not cause a second append.
+fn flush() {
+    let Some(side) = shown().filter(|s| s.device.is_some() && s.brain.connected()) else { return };
+    std::thread::spawn(move || {
+        let _sending = side.flushing.lock().unwrap();
+        let Ok(entries) = std::fs::read_dir(side.outbox()) else { return };
+        let mut paths: Vec<_> = entries.flatten().map(|one| one.path()).collect();
+        paths.sort();
+        for path in paths {
+            if !side.shown() || !side.brain.connected() { break; }
+            if let Err(error) = deliver_file(&path, |method, params| {
+                if method == "host.notificationAnswered" { side.navigate("notification", params.clone()); }
+                side.brain.delivery(method, params, std::time::Duration::from_secs(18))
+            }) {
+                side.navigate("action-error", serde_json::json!({"text":format!("{}: {error}. Check before trying again. The original is kept in the outbox.", side.name())}));
+            }
+        }
+    });
+}
+
+fn deliver_file(path: &Path, mut call: impl FnMut(&str, Value) -> Result<Value, String>) -> Result<(), String> {
+    let interrupted = match path.extension().and_then(|ext| ext.to_str()) {
+        Some("attempted") => true,
+        Some("queued") => false,
+        _ => return Ok(()),
+    };
+    let attempted = path.with_extension("attempted");
+    if !interrupted { std::fs::rename(path, &attempted).map_err(|e| e.to_string())?; }
+    let mut send = || {
+        let bytes = std::fs::read(&attempted).map_err(|e| e.to_string())?;
+        let (method, params): (String, Value) = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if interrupted {
+            let records = match method.as_str() {
+                "data.insert" => None, // atomic insert-if-absent
+                "data.add" => Some(&params["records"]),
+                "data.edit" => Some(&params["edits"]),
+                _ => return Err(format!("Could not confirm {method}")),
+            };
+            if let Some(records) = records {
+                let rows = call("data.get", serde_json::json!({"key": params["key"]}))?;
+                let list = records.as_array().map(Vec::as_slice).unwrap_or_else(|| std::slice::from_ref(records));
+                let absent = |record: &Value| {
+                    let id = &record["id"];
+                    let named = id.as_str().is_some_and(|s| !s.is_empty()) || (method == "data.add" && id.is_number());
+                    named && (rows.is_null() || rows.as_array().is_some_and(|rows| rows.iter().all(|row| row["id"] != *id)))
+                };
+                if list.is_empty() || !list.iter().all(absent) { return Err(format!("Could not safely repeat {method}")); }
+            }
+        } else if method != "host.notificationAnswered" && !crate::watch::allowed(&method) {
+            return Err(format!("Unexpected delivery: {method}"));
+        }
+        call(&method, params).map_err(|error| format!("Could not confirm {method}: {error}"))?;
+        Ok(())
+    };
+    match send() {
+        Ok(()) => std::fs::remove_file(attempted).map_err(|e| e.to_string()),
+        Err(error) => {
+            std::fs::rename(&attempted, path.with_extension("review.json")).map_err(|e| e.to_string())?;
+            Err(error)
+        }
     }
 }
 
@@ -142,6 +264,49 @@ pub fn all() -> Vec<Arc<Side>> {
 
 pub fn get(id: &str) -> Option<Arc<Side>> {
     SIDES.lock().unwrap().iter().find(|side| side.id == id).cloned()
+}
+
+// These are not pairings: never list them in Devices, select them, or send them phone events.
+static PASSED: Mutex<Vec<Arc<Side>>> = Mutex::new(Vec::new());
+
+pub fn sources() -> Vec<Arc<Side>> {
+    if crate::DESKTOP { all() } else { PASSED.lock().unwrap().clone() }
+}
+
+pub fn source(id: &str) -> Option<Arc<Side>> {
+    sources().into_iter().find(|side| side.id == id)
+}
+
+/// Reconcile a complete through/<device> snapshot. Each mirror and policy belongs to this pair
+/// of identities, not a folder slot, display name, remote space name, or network address.
+pub fn pass_on(owner: &Arc<Side>, value: &serde_json::Value) -> Vec<Arc<Side>> {
+    let mut previous = std::mem::take(&mut *PASSED.lock().unwrap());
+    let mut current = Vec::<Arc<Side>>::new();
+    let mut added = Vec::new();
+    for row in value.as_array().into_iter().flatten() {
+        let Some(computer) = row["computer"].as_str().filter(|id| !id.is_empty()) else { continue };
+        let Some(spaces) = row["spaces"].as_array().filter(|spaces| !spaces.is_empty()) else { continue };
+        let id = format!("via-{}", digest(&format!("{}:{computer}", owner.data.file_name().unwrap_or_default().to_string_lossy())));
+        if current.iter().any(|side| side.id == id) { continue; }
+        let side = match previous.iter().position(|s| s.id == id) {
+            Some(index) => previous.remove(index),
+            None => {
+                let home = owner.data.join("through").join(&id);
+                let brain = Brain::through(owner.brain.clone(), computer.into());
+                let side = Side::with_brain(id, home.clone(), home.join("data"), None, false, brain);
+                added.push(side.clone());
+                side
+            }
+        };
+        *side.passed_name.lock().unwrap() = Some(row["name"].as_str().unwrap_or("Another computer").into());
+        *side.shown.lock().unwrap() = serde_json::Value::Array(spaces.clone());
+        side.brain.set_online(row["online"] == true);
+        current.push(side);
+    }
+    for side in previous { retire(&side); }
+    *PASSED.lock().unwrap() = current;
+    owner.bus.post("shown".into(), serde_json::Value::Null);
+    added
 }
 
 /// This computer's own side; none on a phone.
@@ -182,9 +347,12 @@ const MOST: usize = 32;
 /// Pairing fields are opaque strings, not local file names.
 fn data_home(home: &Path, pairing: &Pairing) -> PathBuf {
     let key = pairing.host.as_ref().unwrap_or(&pairing.id);
+    home.join("device-data").join(digest(key))
+}
+
+fn digest(key: &str) -> String {
     let digest = ring::digest::digest(&ring::digest::SHA256, key.as_bytes());
-    let name: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
-    home.join("device-data").join(name)
+    digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn move_data(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -256,9 +424,7 @@ pub fn open() -> anyhow::Result<Arc<Side>> {
     let mut unavailable = false;
     for n in 1..=MOST {
         let home = paired_home(n);
-        // A phone always has its first side, which says how to pair while it has no pairing.
-        let first = n == 1 && !crate::DESKTOP;
-        if !first && !has_pairing(&home) {
+        if !has_pairing(&home) {
             continue;
         }
         if crate::DESKTOP && !hold(&home) {
@@ -282,10 +448,6 @@ pub fn open() -> anyhow::Result<Arc<Side>> {
         crate::mirror::discard_stages(&home);
         sides.push(Side::new(id_of(&home), home, false));
     }
-    // A phone's first side with no pairing is only shown while it is the only one.
-    if !crate::DESKTOP && sides.len() > 1 && !has_pairing(&sides[0].home) {
-        sides.remove(0);
-    }
     // Older client deployments left an installer link or opened a numbered client home before.
     let was_client = !installers.is_empty() || last.as_ref().is_some_and(|id| (1..=MOST).map(paired_home).any(|h| id_of(&h) == *id));
     let client = !crate::DESKTOP || client_only(&own, was_client);
@@ -294,6 +456,11 @@ pub fn open() -> anyhow::Result<Arc<Side>> {
         for link in installers {
             let Ok(text) = std::fs::read_to_string(&link) else { unavailable = true; continue };
             let Some(pairing) = Pairing::from_link(text.trim()) else { unavailable = true; continue };
+            if !crate::DESKTOP {
+                // A link delivered at startup is a proposal, not a new selection.
+                ask(Ask::Installer(pairing, link));
+                continue;
+            }
             match keep(&pairing, link.parent().filter(|home| vacant(home))) {
                 Ok((side, _)) => {
                     last = Some(side.id.clone());
@@ -308,16 +475,34 @@ pub fn open() -> anyhow::Result<Arc<Side>> {
         sides = all();
     }
     // No readable pairing: show pairing setup in a free slot, never a broken store or a new personal brain.
-    if client && (unavailable || crate::DESKTOP) && !sides.iter().any(|s| !s.here) {
+    if client && crate::DESKTOP && !sides.iter().any(|s| !s.here) {
         let home = (1..=MOST).map(paired_home).find(|h| vacant(h) && !has_pairing(h) && (!crate::DESKTOP || hold(h)))
             .ok_or_else(|| anyhow::anyhow!("No available client store"))?;
         sides.push(Side::new(id_of(&home), home, false));
     }
     // A client-only desktop cannot fall back to a new personal home on disconnect or Forget.
     if client { sides.retain(|side| !side.here); }
-    let chosen = initial(&sides, last.as_deref()).ok_or_else(|| anyhow::anyhow!("no Spaces to show"))?;
+    let chosen = if crate::DESKTOP {
+        initial(&sides, last.as_deref()).ok_or_else(|| anyhow::anyhow!("no Spaces to show"))?
+    } else {
+        phone_choice(&sides, last.as_deref(), unavailable).unwrap_or_else(setup)
+    };
     *SIDES.lock().unwrap() = sides;
     Ok(chosen)
+}
+
+/// A legacy single pairing may predate the side file. An absent *named* selection is
+/// different: never decide that some remaining computer should receive this phone's work.
+fn phone_choice(sides: &[Arc<Side>], last: Option<&str>, unavailable: bool) -> Option<Arc<Side>> {
+    match (last, sides) {
+        (None, [only]) if !unavailable => Some(only.clone()),
+        (Some(id), _) => sides.iter().find(|s| s.id == id).cloned(),
+        _ => None,
+    }
+}
+
+pub fn setup() -> Arc<Side> {
+    Side::new("unpaired".into(), own_home().join("unpaired"), false)
 }
 
 fn has_personal_home(home: &Path) -> bool {
@@ -343,8 +528,10 @@ fn initial(sides: &[Arc<Side>], last: Option<&str>) -> Option<Arc<Side>> {
 /// start opens with it.
 pub fn show(side: &Arc<Side>) {
     if let Some(old) = SHOWN.lock().unwrap().replace(side.clone()) && !Arc::ptr_eq(&old, side) {
-        *old.pending.lock().unwrap() = Some(Vec::new());
+        old.pending.lock().unwrap().get_or_insert_with(Vec::new);
     }
+    #[cfg(target_os = "ios")]
+    crate::push::chosen(side.device.as_deref());
     crate::bus::show(side.bus.clone());
     crate::log::route(Some(side.brain.clone()));
     let own = own_home();
@@ -375,8 +562,8 @@ fn same_computer(a: &Pairing, b: &Pairing) -> bool {
 
 /// Keeps a pairing: one of a computer already known replaces that side's, any other gets a side of its own (a phone's
 /// first side while it has no pairing, else the next free home). Returns the side, and whether it is new.
-pub fn add(pairing: &Pairing) -> anyhow::Result<(Arc<Side>, bool)> {
-    keep(pairing, None)
+pub fn add(pairing: &Pairing, installer: Option<&Path>) -> anyhow::Result<(Arc<Side>, bool)> {
+    keep(pairing, installer.and_then(Path::parent).filter(|home| vacant(home)))
 }
 
 fn keep(pairing: &Pairing, installer: Option<&Path>) -> anyhow::Result<(Arc<Side>, bool)> {
@@ -447,7 +634,7 @@ pub fn forget(side: &Arc<Side>) -> anyhow::Result<()> {
     clear(&side.home)?;
     let mut list = SIDES.lock().unwrap();
     list.retain(|one| !Arc::ptr_eq(one, side));
-    if list.is_empty() {
+    if crate::DESKTOP && list.is_empty() {
         list.push(Side::new(side.id.clone(), side.home.clone(), false));
     }
     Ok(())
@@ -506,7 +693,10 @@ pub fn of_path(path: &str) -> (Option<Arc<Side>>, &str) {
     if let Some(rest) = path.strip_prefix('@')
         && let Some((id, file)) = rest.split_once('/')
     {
-        return (get(id), file);
+        let side = if crate::DESKTOP { get(id) } else {
+            shown().filter(|side| side.id == id).or_else(|| source(id))
+        };
+        return (side, file);
     }
     (shown(), path)
 }
@@ -514,7 +704,8 @@ pub fn of_path(path: &str) -> (Option<Arc<Side>>, &str) {
 /// What scripts, menus and links ask of the window about its sides; the kernel answers (`Kernel::asked`).
 pub enum Ask {
     Show(String),
-    PhoneChats(bool),
+    Installer(Pairing, PathBuf),
+    Notification(Arc<Side>, String, serde_json::Value),
     Forget(String),
     /// A pairing to keep, and whether to ask the person first (a link opened from outside can come from anyone).
     Connect(Pairing, bool),
@@ -536,6 +727,92 @@ mod tests {
 
     fn pairing(id: &str, hosts: &[&str], port: u16) -> Pairing {
         Pairing { port, hosts: hosts.iter().map(|host| (*host).to_owned()).collect(), id: id.to_owned(), key: String::new(), name: None, host: None }
+    }
+
+    #[test]
+    fn phone_file_waits_for_its_own_listener() {
+        let side = Side::new("first".into(), PathBuf::new(), true);
+        side.open_file("incoming".into());
+        Side::new("second".into(), PathBuf::new(), true).listening();
+        let pending = side.pending.lock().unwrap();
+        assert!(matches!(pending.as_deref(), Some([Opening::File(path)]) if path == Path::new("incoming")));
+    }
+
+    #[test]
+    fn phone_interrupted_delivery_retries_only_when_safe_and_warns_once() {
+        use serde_json::json;
+        let root = std::env::temp_dir().join(format!("spaces-attempts-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        for (i, (method, params, rows, expected)) in [
+            ("data.insert", json!({"record":{"id":"a"}}), None, true),
+            ("data.add", json!({"records":[{"id":"a"}]}), Some(Value::Null), true),
+            ("data.add", json!({"records":[{"id":7}]}), Some(json!([{"id":8}])), true),
+            ("data.add", json!({"records":[{"id":"a"}]}), Some(json!({})), false),
+            ("data.edit", json!({"edits":[{"id":"a","remove":true}]}), Some(json!([])), true),
+            ("data.add", json!({"records":[{"id":"a"},{"id":"b"}]}), Some(json!([{"id":"b"}])), false),
+            ("data.add", json!({"records":[{}]}), Some(json!([])), false),
+            ("data.edit", json!({"edits":[{"id":"a"}]}), Some(json!([{"id":"a"}])), false),
+            ("host.notificationAnswered", json!({"reply":"later"}), None, false),
+        ].into_iter().enumerate() {
+            let file = root.join(format!("{i}.attempted"));
+            let mut params = params;
+            params["key"] = json!("notes/list");
+            let bytes = serde_json::to_vec(&(method, &params)).unwrap();
+            std::fs::write(&file, &bytes).unwrap();
+            let mut wrote = false;
+            let mut read = false;
+            let result = deliver_file(&file, |name, args| {
+                if name == "data.get" {
+                    assert_eq!(args["key"], params["key"]);
+                    read = true;
+                    return Ok(rows.clone().unwrap());
+                }
+                assert_eq!((name, args), (method, params.clone()));
+                assert!(!wrote && (rows.is_none() || read));
+                wrote = true;
+                Ok(Value::Null)
+            });
+            assert_eq!((result.is_ok(), wrote), (expected, expected), "{method}");
+            assert!(!file.exists());
+            if !expected {
+                let kept = file.with_extension("review.json");
+                assert_eq!(std::fs::read(&kept).unwrap(), bytes);
+                deliver_file(&kept, |_, _| panic!("repeated after warning")).unwrap();
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_notification_reply_waits_for_its_original_computer_not_the_slot() {
+        let home = std::env::temp_dir().join(format!("spaces-reply-{}", std::process::id()));
+        std::fs::create_dir(&home).unwrap();
+        let path = home.join("pairing.json");
+        pairing("first", &[], 10).write(&path).unwrap();
+        let side = Side::new("slot".into(), home.clone(), false);
+        side.queue("host.notificationAnswered", serde_json::json!({"reply":"later"})).unwrap();
+        let queued = std::fs::read_dir(side.outbox()).unwrap().next().unwrap().unwrap().path();
+        assert_eq!(queued.extension().unwrap(), "queued");
+        pairing("second", &[], 10).write(&path).unwrap();
+        let next = Side::new("slot".into(), home.clone(), false);
+        assert_ne!(side.origin(), next.origin());
+        assert!(!next.outbox().exists());
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(queued).unwrap()).unwrap()[1]["reply"], "later");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_phone_never_substitutes_a_different_computer() {
+        let one = Side::new("one".into(), "first".into(), false);
+        let two = Side::new("two".into(), "second".into(), false);
+        let all = [one, two];
+        assert_eq!(phone_choice(&all, Some("two"), false).unwrap().id, "two");
+        assert!(all.iter().all(|side| !side.brain.awake()));
+        assert!(phone_choice(&all, None, false).is_none());
+        assert!(phone_choice(&all[..1], Some("two"), false).is_none());
+        assert!(phone_choice(&all[..1], Some("unpaired"), false).is_none());
+        assert!(phone_choice(&all[..1], None, true).is_none());
+        assert_eq!(phone_choice(&all[..1], None, false).unwrap().id, "one");
     }
 
     #[test]

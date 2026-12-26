@@ -128,3 +128,29 @@ test("a view that fails once while the conversation changes goes on following it
 		await harness.close(context);
 	}
 });
+
+test("two new conversations asked for at once are two, and the space then uses one of them", { timeout: 20_000 }, async () => {
+	const { store, view, done } = await chatStore([fauxAssistantMessage("one"), fauxAssistantMessage("two")]);
+	try {
+		const fresh = (text: string) => store.send(undefined, text, "planner", undefined, undefined, undefined, undefined, { fresh: true });
+		const [a, b] = await Promise.all([fresh("look into this"), fresh("look into that")]);
+		assert.notEqual(a, b);
+		assert.equal(await store.send(undefined, "go on", "planner"), b);
+		for (const id of [a, b]) await view(id, (value) => !value.busy);
+	} finally {
+		await done();
+	}
+});
+
+test("a title is cut before an emoji, not through it", { timeout: 20_000 }, async () => {
+	const { store, view, done } = await chatStore([fauxAssistantMessage("one")]);
+	try {
+		const id = await store.send(undefined, "hello");
+		await store.rename(id, "a".repeat(79) + "\u{1F600}");
+		const listed = current("chats").value as { id: number; title: string }[];
+		assert.equal(listed.find((one) => one.id === id)?.title, "a".repeat(79));
+		await view(id, (value) => !value.busy);
+	} finally {
+		await done();
+	}
+});

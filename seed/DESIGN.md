@@ -15,8 +15,9 @@ components as well as the values in `theme.js`, and replaces the rules here that
 - Actions answer on the next frame, not after a round trip: show the sent message, clear the field and change
   Stop immediately. Pending is honest ("Sending…", "Stopping…"); failure restores the draft or waiting question.
   Never claim cancellation finished before it did, or return a steer the agent may already have read.
-- Every window is a Spaces of its own. A phone, another Mac or a PC connected to this one is not a remote control of
-  it: it is Spaces on that device, served by this brain. The brain holds the state; the window a person presses in
+- Each computer has its own Spaces. A phone shows one chosen computer’s spaces and chats, with its own layout,
+  place and keyboard. Choose another only in Settings › Devices or by confirming a pairing or notification.
+  When the computer is away, keep the page and draft in place and name the computer. The window a person presses in
   does the act. A file opens there, a download lands there, the file dialog and the browser are that device's, and
   what only makes sense on the brain's computer (its Finder, its settings file, its system permissions) is not
   offered there. Nothing pressed on one device ever shows up on another's screen, except the state they share.
@@ -129,6 +130,7 @@ app should look different everywhere.
   `Switch`, `Select`, `Tabs`, `Table`, `DataTable`, `Badge`, `Tooltip`, the charts. They draw from the theme.
 - A button with words is `button(...)` from `ui.js`, not the component library's: its `primary()` does not
   follow the app's accent. At most one `kind: "main"` in a view; the others are quiet, or a `pill`.
+- What looks pressable is: a "+" beside a field adds what is typed, it is not a mark. What a key does, a press does too.
 - Icons are Lucide: `icon(name, size)` from `ui.js`, 16 in a row, 14 in a pill. An icon-only button gets a
   `tooltip` that says what it does, with its shortcut when it has one.
 - A menu is a `Popover` from "gpui-base" whose content is `menu(cx)`. A destructive action asks first, in a
@@ -149,7 +151,7 @@ app should look different everywhere.
   width, not by the device. `page` puts its actions under the title when they do not fit, `columns` stand under
   each other, a row of a title and controls wraps with the title keeping room for its words, and a table that does
   not fit scrolls sideways. The margins are smaller there (12 at the sides, 12 inside a card), since
-  the sheet's own edge is already a gutter in. A space's web page shows only on the Mac. On a phone the sheet runs edge to edge, without an outer frame.
+  the sheet's own edge is already a gutter in. On a phone the sheet runs edge to edge, without an outer frame.
   Keep content below the status bar and inside the safe area. There is no drawer: a bar of tabs
   floats over the bottom of the sheet (Chats, the first spaces at the top of the sidebar, More with the other spaces
   and then Settings) with a round new-chat button beside it (`dock` in phone.js); a tab shows its list over the sheet,

@@ -182,3 +182,5 @@ the link between dispatch and promotion, then reads the receipt from a second ho
 2026-12-23 · Originals carry `Spaces-Version`: a newer version whose files equal an earlier original's is taken in, an older build opened again still is not. An original with no version is older than any build that writes one.
 
 2026-12-23 · A publish during a hand-made merge records `MERGE_HEAD` as its second parent once everything the update brings is in, also when every conflict was settled for the app as it is. A part published first resets only its own paths, so the merge and its conflicts stay open. Before, `behind` came back at the next start.
+
+2026-12-25 · An original older than the newest recorded is never taken in, also one this home skipped (it was known only by its files). The agent brings an update in with `git merge --no-commit --no-ff original`: a clean merge committed by itself went live at the next start without the check that had refused it.

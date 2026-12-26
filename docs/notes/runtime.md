@@ -188,3 +188,8 @@ something; put only a rule that holds every time in `AGENTS.md`.
 2026-12-12 · The readiness waiter for a client host change matches the incoming side, not just the word
 `window`. Cold clicks wait on their own side. Forget and revocation clear its cached native presentation.
 Rust tests cover startup and notification buffering. Consecutive revocations on a phone still need device QA.
+
+2026-12-24 · Scripts have GPUI's grid with counts, spans and lines, and `rich_text(parts)` for one paragraph with
+styled parts (`vendor/gpui-shell/PATCH.md`, "Grids and mixed text"). Before, a space could only nest flex rows, which do
+not line up with each other, and could not make one word of a sentence strong. GPUI's grid columns are of one width:
+use 12 and spans. A part of a `rich_text` cannot change size or family.

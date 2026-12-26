@@ -66,51 +66,113 @@ impl Preview {
                 return Ok(json!(keys));
             }
             "data.set" | "data.delete" => self.topics.entry(topic).or_default().set(params["value"].clone()),
-            "data.add" | "data.edit" => {
+            "data.add" | "data.edit" | "data.insert" => {
                 let t = self.topics.entry(topic).or_default();
-                let mut records =
-                    if t.value.is_null() { vec![] } else { t.value.as_array().ok_or_else(|| HostError::new("expected a list"))?.clone() };
-                let result = if method == "data.add" {
-                    records.extend_from_slice(params["records"].as_array().ok_or_else(|| HostError::new("expected records"))?);
-                    records.len()
-                } else {
-                    let edits = &params["edits"];
-                    let edits = edits.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(edits));
-                    let mut count = 0;
-                    records.retain_mut(|record| {
-                        let Some(id) = record["id"].as_str() else { return true };
-                        let Some(edit) = edits.iter().rev().find(|e| e["id"] == id) else { return true };
-                        if edit["remove"] == true {
-                            count += 1;
-                            return false;
-                        }
-                        let before = record.clone();
-                        if let Some(fields) = edit["set"].as_object() {
-                            for (field, value) in fields {
-                                if field == "id" {
-                                    continue;
-                                }
-                                if value.is_null() {
-                                    record.as_object_mut().unwrap().remove(field);
-                                } else {
-                                    record[field] = value.clone();
-                                }
-                            }
-                        }
-                        if *record != before {
-                            count += 1;
-                        }
-                        true
-                    });
-                    count
-                };
-                t.set(Value::Array(records));
-                return Ok(json!(result));
+                let (value, result) = changed(&t.value, method, params)?;
+                t.set(value);
+                return Ok(result);
             }
+            "data.commit" => return self.commit(params),
             _ => return Err(HostError::new(format!("{method} is unavailable in Phone Preview"))),
         }
         Ok(Value::Null)
     }
+
+    /// As `commitData` in brain/src/data.ts: everything compared, then every write, or none.
+    fn commit(&mut self, params: &Value) -> Result<Value, HostError> {
+        let none = vec![];
+        let held = |key: &Value| self.topics.get(&format!("data/{}", key.as_str().unwrap_or_default())).map(|t| t.value.clone()).unwrap_or_default();
+        let mut conflicts = vec![];
+        for one in params["expect"].as_array().unwrap_or(&none) {
+            let now = held(&one["key"]);
+            if one.get("id").is_none() {
+                if now != one["value"] {
+                    conflicts.push(json!({"key": one["key"], "now": now}));
+                }
+                continue;
+            }
+            let found: Vec<&Value> = now.as_array().unwrap_or(&none).iter().filter(|record| record["id"] == one["id"]).collect();
+            let same = |record: &Value| one["fields"].as_object().is_none_or(|fields| fields.iter().all(|(field, was)| record[field] == *was));
+            if found.len() != 1 || !same(found[0]) {
+                conflicts.push(json!({"key": one["key"], "id": one["id"], "now": found.first()}));
+            }
+        }
+        let mut values: BTreeMap<String, Value> = BTreeMap::new();
+        for write in params["writes"].as_array().filter(|_| conflicts.is_empty()).unwrap_or(&none) {
+            let key = write["key"].as_str().ok_or_else(|| HostError::new("each write names its key"))?;
+            let value = values.get(key).cloned().unwrap_or_else(|| held(&write["key"]));
+            let next = if let Some(set) = write.get("set") {
+                set.clone()
+            } else if let Some(record) = write.get("insert") {
+                let there = value.as_array().and_then(|list| list.iter().find(|one| one["id"] == record["id"]));
+                if let Some(there) = there {
+                    conflicts.push(json!({"key": key, "id": record["id"], "now": there}));
+                    continue;
+                }
+                changed(&value, "data.insert", &json!({"record": record}))?.0
+            } else if let Some(edits) = write.get("edit") {
+                changed(&value, "data.edit", &json!({"edits": edits}))?.0
+            } else {
+                changed(&value, "data.add", &json!({"records": write["add"]}))?.0
+            };
+            values.insert(key.to_owned(), next);
+        }
+        if !conflicts.is_empty() {
+            return Ok(json!({"ok": false, "conflicts": conflicts}));
+        }
+        values.retain(|key, value| held(&json!(key)) != *value);
+        let keys: Vec<String> = values.keys().cloned().collect();
+        for (key, value) in values {
+            self.topics.entry(format!("data/{key}")).or_default().set(value);
+        }
+        Ok(json!({"ok": true, "changed": keys}))
+    }
+}
+
+/// A list after `data.add`, `data.edit` or `data.insert`, and what the call answers.
+fn changed(list: &Value, method: &str, params: &Value) -> Result<(Value, Value), HostError> {
+    let mut records = if list.is_null() { vec![] } else { list.as_array().ok_or_else(|| HostError::new("expected a list"))?.clone() };
+    let result = if method == "data.add" {
+        records.extend_from_slice(params["records"].as_array().ok_or_else(|| HostError::new("expected records"))?);
+        json!(records.len())
+    } else if method == "data.insert" {
+        let new = !records.iter().any(|record| record["id"] == params["record"]["id"]);
+        if new {
+            records.push(params["record"].clone());
+        }
+        json!(new)
+    } else {
+        let edits = &params["edits"];
+        let edits = edits.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(edits));
+        let mut count = 0;
+        records.retain_mut(|record| {
+            let Some(id) = record["id"].as_str() else { return true };
+            let Some(edit) = edits.iter().rev().find(|e| e["id"] == id) else { return true };
+            if edit["remove"] == true {
+                count += 1;
+                return false;
+            }
+            let before = record.clone();
+            if let Some(fields) = edit["set"].as_object() {
+                for (field, value) in fields {
+                    if field == "id" {
+                        continue;
+                    }
+                    if value.is_null() {
+                        record.as_object_mut().unwrap().remove(field);
+                    } else {
+                        record[field] = value.clone();
+                    }
+                }
+            }
+            if *record != before {
+                count += 1;
+            }
+            true
+        });
+        json!(count)
+    };
+    Ok((Value::Array(records), result))
 }
 
 type State = Arc<Mutex<Preview>>;
@@ -338,6 +400,14 @@ mod tests {
         assert_eq!(receive.try_recv().unwrap(), json!({"rev":3,"value":expected}));
         assert_eq!(a.call("data.get", &key).unwrap(), expected);
         assert!(b.call("data.get", &key).unwrap().is_null());
+        let commit = |was: serde_json::Value| json!({"expect":[{"key":"a/list","id":"a","fields":{"done":was}}],"writes":[{"key":"a/list","edit":{"id":"a","remove":true}},{"key":"a/n","set":1}]});
+        let refused = json!({"ok":false,"conflicts":[{"key":"a/list","id":"a","now":{"id":"a","done":true}}]});
+        assert_eq!(a.call("data.commit", &commit(json!(null))).unwrap(), refused);
+        assert!(a.call("data.get", &json!({"key":"a/n"})).unwrap().is_null());
+        assert_eq!(a.call("data.commit", &commit(json!(true))).unwrap(), json!({"ok":true,"changed":["a/list","a/n"]}));
+        assert_eq!(a.call("data.get", &key).unwrap(), json!([]));
+        assert_eq!(a.call("data.insert", &json!({"key":"a/list","record":{"id":"c"}})).unwrap(), true);
+        assert_eq!(a.call("data.insert", &json!({"key":"a/list","record":{"id":"c"}})).unwrap(), false);
         for method in ["app.publish", "updates.run", "agent.run", "files.pick", "phone.open", "chat.send", "connections.action"] {
             assert!(a.call(method, &key).is_err());
         }

@@ -176,6 +176,14 @@ test("a newer version whose files equal an earlier one's is taken in, and an old
 		assert.equal(git("log", "-1", "--format=%(trailers:key=Spaces-Version,valueonly)", "original"), "9.0.3");
 		assert.doesNotMatch(read("theme.js"), /nine two/, "9.0.3 put the theme back");
 
+		// A version this home skipped, opened after a newer one: its files are in no earlier original.
+		const newest = git("rev-parse", "original");
+		git("update-ref", "refs/heads/original", git("commit-tree", git("rev-parse", `${tip}^{tree}`), "-m", "The original app, as it ships now", "-m", "Spaces-Version: 9.0.4"));
+		const skipped = git("rev-parse", "original");
+		await ensureApp();
+		assert.equal(git("rev-parse", "original"), skipped, "9.0.3 after 9.0.4");
+		git("update-ref", "refs/heads/original", newest);
+
 		// The same over an original recorded before versions were.
 		git("update-ref", "refs/heads/original", git("commit-tree", git("rev-parse", `${tip}^{tree}`), "-p", "original", "-m", "The original app, as it ships now"));
 		await ensureApp();

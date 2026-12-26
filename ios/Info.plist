@@ -80,9 +80,13 @@
 	<key>MinimumOSVersion</key>
 	<string>17.0</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Scan the pairing code on your Mac, and take photos to show its assistant.</string>
+	<string>Scan the pairing code on your Mac, and take photos or videos to show its assistant.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Record the sound of a video you take to show the assistant on your Mac.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Save a picture or video you opened in Spaces to your photo library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Choose a photo to show the assistant on your Mac.</string>
+	<string>Choose a photo or video to show the assistant on your Mac.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>A space you made asks where you are, such as to log a run or the weather here.</string>
 	<key>NSAppTransportSecurity</key>

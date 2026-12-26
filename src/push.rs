@@ -3,7 +3,7 @@
 //!
 //! At each start the app asks iOS for its APNs device token. With it, and with a sealing key it makes once and keeps in
 //! the keychain group it shares with its notification extension (`ios/notify/`), it calls `push.register { token,
-//! sandbox, key }` on each paired Mac. That Mac registers the token at the gateway and from then on seals every
+//! sandbox, key }` on the chosen computer. That Mac registers the token at the gateway and from then on seals every
 //! notification aimed at this phone with the key, while the phone is not connected. Apple wakes the extension, which
 //! opens the sealed words and shows them; Apple and the gateway carry only "Spaces · Something new" and bytes.
 //!
@@ -11,7 +11,7 @@
 //! gpui-ios's delegate class does not have: it is added to that class at run time, before the request.
 
 #[cfg(target_os = "ios")]
-pub use ios::start;
+pub use ios::{chosen, register, start};
 
 #[cfg(not(target_os = "ios"))]
 #[allow(dead_code)]
@@ -60,7 +60,7 @@ mod ios {
     use serde_json::json;
 
     /// The token, as hex, once iOS gave it.
-    static TOKEN: OnceLock<String> = OnceLock::new();
+    static TOKEN: OnceLock<(String, bool)> = OnceLock::new();
 
     #[link(name = "UIKit", kind = "framework")]
     unsafe extern "C" {}
@@ -115,9 +115,7 @@ mod ios {
         };
         let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         tracing::info!("push: a token from Apple ({} bytes)", bytes.len());
-        if TOKEN.set(hex).is_ok() {
-            std::thread::spawn(move || register_everywhere(sandbox));
-        }
+        if TOKEN.set((hex, sandbox)).is_ok() { register(); }
     }
 
     extern "C" fn failed(_: &Object, _: Sel, _app: *mut Object, error: *mut Object) {
@@ -167,25 +165,30 @@ mod ios {
         Some(encode(&bytes))
     }
 
-    /// Tells each paired Mac where to push, now and after each new pairing comes up (a few tries while it connects).
-    fn register_everywhere(sandbox: bool) {
-        let (Some(token), Some(key)) = (TOKEN.get().cloned(), key()) else { return };
-        for attempt in 0..20 {
-            let mut left = 0;
-            for side in crate::sides::all().into_iter().filter(|side| !side.here) {
-                match pollster::block_on(side.brain.call("push.register", json!({ "token": token, "sandbox": sandbox, "key": key }))) {
-                    Ok(_) => tracing::info!("push: registered with {}", side.id),
-                    Err(error) => {
-                        left += 1;
-                        tracing::warn!("push: {} did not take the token: {error}", side.id);
-                    }
-                }
-            }
-            if left == 0 && attempt > 0 {
-                return;
-            }
-            // Once more a little later even when all took it: a pairing still connecting at start is not listed yet.
-            std::thread::sleep(std::time::Duration::from_secs(15));
+    /// Previously registered computers can still send an alert. The extension leaves its
+    /// contents sealed from view unless its destination matches the current selection.
+    pub fn chosen(device: Option<&str>) {
+        let mut options = PasswordOptions::new_generic_password(super::SERVICE, "selected-device");
+        options.set_access_group(super::GROUP);
+        if let Ok(access) = SecAccessControl::create_with_protection(Some(ProtectionMode::AccessibleAfterFirstUnlockThisDeviceOnly), 0) {
+            options.set_access_control(access);
         }
+        if let Err(error) = set_generic_password_options(device.unwrap_or("-").as_bytes(), options) {
+            tracing::warn!("push: could not record the selected computer: {error}");
+        }
+    }
+
+    /// Either the token or the link can arrive first. Retry on the next authenticated session.
+    pub fn register() {
+        let Some((token, sandbox)) = TOKEN.get() else { return };
+        let Some(side) = crate::sides::shown().filter(|s| s.device.is_some() && s.brain.connected()) else { return };
+        std::thread::spawn(move || {
+            let Some(key) = key() else { return };
+            if !side.shown() { return; }
+            let call = side.brain.call("push.register", json!({ "token": token, "sandbox": sandbox, "key": key }));
+            if let Err(error) = pollster::block_on(call) {
+                tracing::warn!("push: {} did not take the token: {error}", side.id);
+            }
+        });
     }
 }

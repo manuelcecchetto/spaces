@@ -35,6 +35,14 @@ space("caller", `export const every = "1h"; export default async function update
 	}
 	await data.set("caller/out", out);
 }`);
+space("saver", `export const every = "1h"; export default async function update({ data }) {
+	await data.set("saver/seen", null); // it ran once when the brain started
+	const fresh = [await data.insert("saver/seen", { id: "a" }), await data.insert("saver/seen", { id: "a" })];
+	const saved = await data.commit({ expect: [{ key: "saver/seen", id: "a", fields: { read: undefined } }, { key: "told/none", value: null }], writes: [{ key: "saver/seen", edit: { id: "a", set: { read: true } } }, { key: "saver/same", set: null }] });
+	const late = await data.commit({ expect: [{ key: "saver/seen", id: "a", fields: { read: undefined } }], writes: [{ key: "saver/seen", set: [] }] });
+	const other = await data.commit({ writes: [{ key: "saver/seen", set: [] }, { key: "told/none", set: 1 }] }).catch((error) => error.message);
+	await data.set("saver/out", { fresh, saved, late, other });
+}`);
 space("weekdays", `export const at = "09:00"; export const days = ["mon", "tue", "wed", "thu", "fri"]; export const retries = ["3m"]; export const timeout = "30s";
 export default async function update() {}`);
 writeFileSync(
@@ -103,6 +111,19 @@ test("it may call an addition's methods and nothing else", async () => {
 		"data.get": "refused",
 		"probe.missing": "refused",
 	});
+});
+
+test("it adds only what is new and saves several of its own keys as one, never another space's", async () => {
+	const outcome = await runUpdate("saver");
+	assert.equal(outcome.ok, true, outcome.error ?? "");
+	const out = (await getData(harness, "saver/out", context)) as { [field: string]: any };
+	assert.deepEqual(out.fresh, [true, false]);
+	assert.deepEqual(out.saved, { ok: true, changed: ["saver/seen"] });
+	assert.deepEqual(out.late, { ok: false, conflicts: [{ key: "saver/seen", id: "a", now: { id: "a", read: true } }] });
+	assert.match(out.other, /writes only its own space's keys/);
+	assert.deepEqual(await getData(harness, "saver/seen", context), [{ id: "a", read: true }]);
+	assert.equal(await getData(harness, "told/none", context), null);
+	assert.ok(topic().saver.last!.changed.includes("saver/seen"));
 });
 
 test("days, retries and timeout are its own, and the topic says them", () => {

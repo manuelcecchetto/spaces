@@ -22,7 +22,7 @@ Object.assign(stubs, {
 	"gpui-component": "export const ShimmerText = {}, Spinner = { new: () => globalThis.element() }",
 	"./theme.js": "export const tone = () => ({}), depth = tone, space = {}, dim = {}, frame = {}, radius = {}, sans = '', shade = {}, shape = {}, type = {}",
 	"./motion.js": "export const arrived = () => true, enter = () => el => el, motion = {}",
-	"./lib/bus.js": "export const back = () => {}, emit = (...args) => globalThis.testEmit(...args)",
+	"./lib/bus.js": "export const back = () => {}, on = () => ({ cancel() {} }), emit = (...args) => globalThis.testEmit(...args)",
 });
 const ui = await import(new URL("../../seed/ui.js", import.meta.url).href);
 hooks.deregister();
@@ -140,7 +140,7 @@ test("the phone attachment menu distinguishes cancel from a lost reply and offer
 		} });
 		return el;
 	};
-	const state = { open: false };
+	const state = { open: false, picks: [] };
 	const picked: unknown[] = [];
 	const cx = context();
 	const draw = () => { presses.clear(); labels.length = 0; ui.photoMenu("field", state, host.element(), (items: unknown[]) => picked.push(...items), cx); };
@@ -162,6 +162,66 @@ test("the phone attachment menu distinguishes cancel from a lost reply and offer
 	assert.equal(presses.has("field-retry"), false);
 });
 
+
+test("the phone's + is never held by a picker that says nothing, and an upload can be given up", async () => {
+	const calls = requests();
+	const presses = new Map<string, (event: unknown, cx: unknown) => void>();
+	host.testEmit = () => {};
+	host.element = (id?: string) => {
+		const el: any = new Proxy({}, { get: (_, method) => (...args: any[]) => (method === "on_click" && id && presses.set(id, args[0]), el) });
+		return el;
+	};
+	const state: { open: boolean; picks: { count: number }[] } = { open: false, picks: [] };
+	const picked: unknown[] = [];
+	const cx = context();
+	const press = async (id: string) => { presses.clear(); ui.photoMenu("field", state, host.element(), (items: unknown[]) => picked.push(...items), cx); presses.get(id)!(null, cx); await turn(); };
+	// Swiped away without a word: nothing shows as coming, and the next press opens a picker.
+	let late!: (files: unknown[]) => void;
+	host.testPhotos = () => new Promise((resolve) => (late = resolve));
+	await press("field-library");
+	assert.equal(ui.photosComing(state), 0);
+	host.testPhotos = () => [{ name: "a.jpg", data: "YQ==" }];
+	await press("field-camera");
+	assert.equal(ui.photosComing(state), 1);
+	// Another while the first is on its way: neither waits for the other.
+	host.testPhotos = () => [{ name: "b.jpg", data: "Yg==" }];
+	await press("field-camera");
+	assert.equal(ui.photosComing(state), 2);
+	late([{ name: "late.jpg", data: "YQ==" }]); await turn();
+	assert.equal(calls.length, 2, "the picker that was replaced sends nothing");
+	ui.stopPhotos(state, 0, cx);
+	assert.equal(ui.photosComing(state), 1);
+	calls[0].resolve([{ src: "uploads/a.jpg" }]); calls[1].resolve([{ src: "uploads/b.jpg" }]); await turn();
+	assert.deepEqual(picked, [{ src: "uploads/b.jpg" }], "what was given up is not attached");
+	assert.equal(state.picks.length, 0);
+});
+
+test("a large file goes in pieces, goes on from what arrived, and stops when given up", async () => {
+	const calls = requests();
+	const data = "QUJD".repeat(700_000); // 2.8 MB of base64: three pieces
+	host.testPhotos = () => [{ name: "film.mov", data }];
+	const upload = await seed.files.photoUpload("library");
+	const lost = assert.rejects(upload(), /lost/);
+	calls[0].resolve(0); await turn();
+	assert.equal(calls[1].method, "files.piece");
+	calls[1].resolve(calls[1].args.data.length); await turn();
+	calls[2].reject(new Error("the connection was lost")); await lost;
+	const again = upload();
+	const have = calls[1].args.data.length + calls[2].args.data.length; // its answer was lost, not the piece
+	calls[3].resolve(have); await turn();
+	assert.equal(calls[4].args.at, have);
+	calls[4].resolve(data.length); await turn();
+	assert.deepEqual(calls[5].args, { op: calls[0].args.op, files: [{ name: "film.mov", length: data.length }] });
+	calls[5].resolve([{ src: "uploads/film.mov" }]);
+	assert.deepEqual(await again, [{ src: "uploads/film.mov" }]);
+	let wanted = true;
+	const given = upload(() => wanted);
+	calls[6].resolve(0); await turn();
+	wanted = false;
+	calls[7].resolve(calls[7].args.data.length);
+	assert.deepEqual(await given, []);
+	assert.equal(calls.length, 8, "nothing more is sent");
+});
 
 test("files.pick on a phone asks where from, and Files reaches a document; closing the menu picks nothing", async () => {
 	const calls = requests();
@@ -196,4 +256,22 @@ test("app.exportPdf on a phone offers the PDF in the share sheet instead of Down
 	assert.deepEqual(await made, { path: "/phone/opened/1/Reading.pdf", pages: 2, cut: false });
 	assert.deepEqual(saved, [["Reading.pdf", "JVBERi0=", "opened"]], "a copy to share, not a file left in Downloads");
 	assert.deepEqual(shared, [{ files: ["/phone/opened/1/Reading.pdf"] }]);
+});
+
+
+test("views resolve the writer separately from the device and explicitly target agent undo", async () => {
+	const { multiplayer } = seed;
+	assert.equal(multiplayer.author({ by: "host" }), "host");
+	assert.equal(multiplayer.author({ by: "addition:shares:visitor:one", via: "host" }), "Link visitor");
+	assert.equal(multiplayer.author({ by: "phone" }, new Map([["phone", { name: "Phone" }]])), "Phone");
+	assert.equal(multiplayer.author({ by: "agent:3", via: "phone" }, new Map([["phone", { name: "Phone" }]])), "Phone’s agent");
+	assert.equal(multiplayer.author({ by: "addition:notes", via: "host" }), "Addition: notes");
+	const calls = requests();
+	const live = multiplayer.open({ spawn: () => ({ cancel() {} }) }, "board/sheet", () => {});
+	const from = { generation: "one", rev: 4, token: "token" };
+	const receipt = { by: "agent:3", id: "move", rev: 3, undone: false };
+	void live.agentGestures(from);
+	void live.undoAgent(from, "take", receipt);
+	assert.equal(calls[0].method, "multiplayer.agentGestures");
+	assert.deepEqual(calls[1].args.undo, { by: receipt.by, id: "move", rev: 3 });
 });

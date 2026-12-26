@@ -11,7 +11,7 @@
 //     gives the link: https://<relay>/s/<room>#<secret>. The secret is kept here only, in the store as part of the
 //     share's record, so the link can be shown again; the relay never has it.
 //   - While the Mac is on, one socket per live share stays open: each change of a shared key is sealed and sent, and
-//     each visitor's change comes in, is checked against the share's rules, and kept in the space (`data.add/edit/set`
+//     each visitor's change comes in, is checked against the share's rules, and kept in the space (`data.commit` or one gesture
 //     as `share:<id>`), so the space's own views, its updater and the agent see it like any other change.
 //   - `shares.update { id, mode?, paused?, expires? }`, `shares.revoke { id }` (the room and everything in it are
 //     deleted at the relay), `shares.refresh { id }` (a new snapshot: the scripts as published now).
@@ -43,6 +43,7 @@
 //   shares/<id>/comments: [{ id, x, y, words, who: { name, animal, colour }, by, at, resolved? }]   Review's comments
 //   shares/<id>/votes: [{ by, vote: "yes" | "no", who, at }]                                     Review's votes
 //   shares/<id>/log: [{ id, at, who, what, key? }]   what visitors did, newest last (the last 200)
+//   shares/<id>/receipt: { incarnation?, seq, digest, result?, gesture?, earlier: [...] }   up to 32 Co-edit decisions, never shared
 // Secrets, both optional: share_relay (another relay's address, https://…; without it share.usespaces.app), share_token
 // (a private relay's OWNER_TOKEN, which it asks before it makes a room).
 // Topic shares/state: { relay: boolean, live: { [id]: "on" | "off" | "error" }, error?: string }
@@ -50,7 +51,8 @@
 import { readFile, readdir, stat } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join, normalize, dirname, extname, relative } from "node:path";
-import { randomUUID, webcrypto } from "node:crypto";
+import { createHash, randomUUID, webcrypto } from "node:crypto";
+import { isDeepStrictEqual as same } from "node:util";
 import { gzipSync } from "node:zlib";
 
 const subtle = webcrypto.subtle;
@@ -123,7 +125,8 @@ export const whoOf = (by) =>
 
 export default function (brain) {
   const state = brain.topic("state", { relay: false, live: {} });
-  const sockets = new Map(); // share id → { socket, keys, ids: Map<topic id, topic>, unfollow, retry }
+  const sockets = new Map();
+  const changing = new Set(); // no reconnect, even from the periodic check, while replacing a snapshot
   const sentAt = new Map(); // share id → last value sent per topic, to send only changes
   let stopped = false;
 
@@ -212,10 +215,13 @@ export default function (brain) {
   async function pickOf(how, keep) {
     if (!how.pick) return null;
     const list = await get(how.pick.list);
-    if (!Array.isArray(list) || list.length === 0) return null;
+    if (!Array.isArray(list) || (list.length === 0 && keep === null)) return null;
     // A link made already keeps the record it was made with.
     const named = keep ?? (how.pick.current ? await get(how.pick.current) : null);
-    const one = list.find((r) => r?.id === named) ?? [...list].sort((a, b) => (b?.at ?? 0) - (a?.at ?? 0))[0];
+    const found = list.find((r) => r?.id === named);
+    // Never another in its place: the link was given to people for that one.
+    if (keep !== null && found === undefined) throw new Error("What this link was made for is no longer there. Take the link back, or bring the record back.");
+    const one = found ?? [...list].sort((a, b) => (b?.at ?? 0) - (a?.at ?? 0))[0];
     if (!one || typeof one.id !== "string") return null;
     const keyOf = (id) => how.pick.record.replace("{id}", id);
     return { list: how.pick.list, id: one.id, name: one.name ?? null, current: how.pick.current, record: keyOf(one.id), others: new Set(list.filter((r) => r?.id !== one.id && typeof r?.id === "string").map((r) => keyOf(r.id))) };
@@ -309,7 +315,7 @@ export default function (brain) {
   const visible = (share, key) => share.keys.includes(key) && share.mode !== "collect" && !(share.local ?? []).includes(key);
 
   /** A visitor's change taken in: checked, kept in the space as `share:<id>`, logged. False when refused. */
-  async function take(share, body, seq, visitor) {
+  async function take(share, body, { seq, by: visitor, at }, digest, incarnation) {
     const who = whoOf(body.by);
     const log = (what, key) => brain.call("data.add", { key: `shares/${share.id}/log`, records: [{ id: randomUUID(), at: Date.now(), who, what, ...(key ? { key } : {}) }] });
     if (body.op === "comment" && share.mode === "review" && body.comment && typeof body.comment.words === "string") {
@@ -327,85 +333,200 @@ export default function (brain) {
       await log(body.vote ? (body.vote === "yes" ? "voted for" : "voted against") : "took back a vote");
       return true;
     }
-    if (body.op !== "data" || typeof body.key !== "string" || !body.change || !allowed(share, body.key, body.change)) return false;
-    const change = body.change;
-    const key = body.key;
-    // A list the link carries one record of takes no new records and no edits of the others.
-    if (share.pick && key === share.pick.list && change.op !== "set" && !(change.op === "edit" && change.edits.every((e) => e?.id === share.pick.id && !e.remove))) return false;
-    if (change.op === "add" && Array.isArray(change.records)) {
-      const records = change.records.slice(0, 50).map((one) => (one && typeof one === "object" && !Array.isArray(one) ? { ...one, id: typeof one.id === "string" ? one.id.slice(0, 64) : randomUUID(), from: "share", by: who } : one));
-      if (share.mode === "collect") {
-        const inserted = await brain.call("data.deliver", { key, records, stream: `collect:${share.id}`, seq });
-        if (!inserted) return "replay";
-      } else await brain.call("data.add", { key, records });
-      await log(share.mode === "collect" ? "sent an answer" : `added ${records.length === 1 ? "one" : records.length}`, key);
+    if (body.op !== "data" && body.op !== "commit") return false;
+    const batch = body.op === "commit";
+    const writes = batch ? body.writes : [body];
+    const expect = batch ? body.expect ?? [] : [];
+    const picked = (key) => key === share.pick?.list;
+    // Check the whole request before reading even one value. A comparison can disclose as much as a read.
+    if (!Array.isArray(writes) || !writes.length || !Array.isArray(expect) || (batch && share.mode !== "coedit")) return false;
+    for (const { key, change } of writes) {
+      if (!change || !allowed(share, key, change)) return false;
+      if (picked(key) && !(change.op === "set" || (change.op === "edit" && change.edits.every(e => e.id === share.pick.id && !e.remove)))) return false;
+    }
+    for (const e of expect) if (!visible(share, e.key) || (picked(e.key) && "id" in e && e.id !== share.pick.id)) return false;
+    const record = (one) => plain(one) ? { ...one, id: typeof one.id === "string" ? one.id.slice(0, 64) : randomUUID(), from: "share", by: who } : one;
+    if (share.mode === "collect") {
+      const records = body.change.records.map(record);
+      if (!await brain.call("data.deliver", { key: body.key, records, stream: `collect:${share.id}`, seq, digest })) return "replay";
+      await log("sent an answer", body.key);
       return true;
     }
-    if (change.op === "edit" && Array.isArray(change.edits)) {
-      await brain.call("data.edit", { key, edits: change.edits.slice(0, 50) });
-      await log("changed a record", key);
-      return true;
-    }
-    if (change.op === "set") {
-      const before = await get(key);
-      let value = "merge" in change ? mergePatch(before, change.merge) : change.replace ?? null;
-      // The visitor saw the list holding only the picked record: theirs replaces that one, the rest stay as they are.
-      if (share.pick && key === share.pick.list) {
-        if (!Array.isArray(before) || !Array.isArray(value)) return false;
-        const theirs = value.find((r) => r?.id === share.pick.id);
-        value = theirs ? before.map((r) => (r?.id === share.pick.id ? theirs : r)) : before;
-      }
-      await brain.call("data.set", { key, value }).catch((error) => {
-        // Several devices edit this one at once (guide/data.md, Multiplayer): only what the visitor changed goes in.
-        if (!/multiplayer/i.test(String(error?.message ?? error))) throw error;
-        return editTogether(key, (now) => ("merge" in change ? mergePatch(now, change.merge) : change.replace ?? null));
-      });
-      await log("changed it", key);
-      return true;
-    }
-    return false;
-  }
 
-  /** Writes a visitor's change to an object several devices edit, fitted again when one of them was first. */
-  async function editTogether(key, next) {
-    for (let refused = 0; ; ) {
-      const { value, rev, token, generation } = await brain.call("multiplayer.read", { key, contentOnly: true });
-      const [changes] = changesOf(value, next(value));
-      if (changes === undefined) return;
-      try {
-        await brain.call("multiplayer.edit", { key, token, generation, base: rev, id: randomUUID(), changes });
-        refused = 0;
-      } catch (error) {
-        if (++refused > 5 || !/conflict|changed|expired/i.test(String(error?.message ?? error))) throw error;
+    const receipt = `shares/${share.id}/receipt`;
+    let last;
+    try { last = await get(receipt); } catch { return "pending"; }
+    // Keep the newest decision at the top: data.commit fills in its exact result in the same transaction.
+    // Older relays have no room stamp. Only a *later admission* can restart their sequence.
+    const restarted = last && (incarnation && last.incarnation ? incarnation !== last.incarnation
+      : seq <= last.seq && last.at != null && at > last.at);
+    const { earlier = [], ...latest } = last ?? {};
+    const recent = last && !restarted ? [latest, ...earlier] : [];
+    const matching = recent.find(r => r.seq === seq && r.digest === digest);
+    if (matching?.result) return { replay: true, result: matching.result };
+    const unknown = { replay: true, result: { unknown: true } };
+    if (!matching && recent.length && seq <= latest.seq) return unknown;
+    const stamp = { seq, digest, incarnation: incarnation ?? null, at: at ?? null,
+      earlier: matching ? earlier : recent.slice(0, 31) };
+    const readBoard = key => brain.call("multiplayer.read", { key, contentOnly: true }, { visitor });
+    const save = result => brain.call("data.set", { key: receipt, value: { ...stamp, result } });
+    // The intent binds a gesture id to this body even if the process died before recording the answer.
+    const firstKey = writes[0].key;
+    const confirmed = (board, id) => board?.mine?.some(g => g.id === id);
+    if (matching?.gesture) {
+      const board = await readBoard(firstKey).catch(() => null);
+      if (!board?.mine) return "pending";
+      if (confirmed(board, matching.gesture)) return { replay: true, result: { ok: true, changed: [firstKey] } };
+      // An interruption before the edit is safe to resume only on the original revision.
+      if (seq < latest.seq || board.rev !== matching.base || (board.generation ?? null) !== matching.generation) return unknown;
+    }
+    for (let attempt = 0; ; attempt++) {
+      const guards = [];
+      const actions = [];
+      const conflicts = [];
+      const snapshots = new Map();
+      // Only whole replacements, path edits and removals need a snapshot. Fence that very snapshot in the
+      // commit, never a later one. Ordinary field edits use the store's record comparison directly.
+      async function snapshot(key) {
+        if (!snapshots.has(key)) {
+          const value = await get(key);
+          guards.push({ key, value });
+          snapshots.set(key, value);
+        }
+        return snapshots.get(key);
       }
+      for (const e of expect) {
+        if (picked(e.key) && "value" in e) {
+          if (!same(narrowFor(share, e.key, await snapshot(e.key)), e.value)) conflicts.push({ key: e.key });
+        } else guards.push(e);
+      }
+      for (const { key, change } of writes) {
+        if (change.op === "add") actions.push({ key, add: change.records.map(record) });
+        else if (change.op === "insert") {
+          if (typeof change.record?.id !== "string" || !change.record.id || change.record.id.length > 64) return false;
+          actions.push({ key, insert: record(change.record) });
+        } else if (change.op === "edit") {
+          for (const e of change.edits) {
+            if (!("was" in e || "wasDigest" in e)) continue; // older page
+            if (e.remove || e.was === null || "wasDigest" in e) {
+              const list = await snapshot(key);
+              const rows = Array.isArray(list) ? list.filter(r => r?.id === e.id) : [];
+              const row = rows[0];
+              const before = !row || e.remove ? row ?? null : Object.fromEntries(Object.keys(e.set ?? {}).map(k => [k, Object.hasOwn(row, k) ? row[k] : null]));
+              if (rows.length > 1 || !matches(before, e)) conflicts.push({ key, id: e.id });
+            } else guards.push({ key, id: e.id, fields: e.was });
+          }
+          actions.push({ key, edit: change.edits });
+        } else if (change.op === "set") {
+          const before = await snapshot(key);
+          const seen = narrowFor(share, key, before);
+          const next = replacement(seen, change);
+          if (!next) { conflicts.push({ key }); continue; }
+          let { value } = next;
+          if (picked(key)) {
+            if (!Array.isArray(before) || seen.length !== 1 || !Array.isArray(value)) return false;
+            const theirs = value.find(r => r?.id === share.pick.id);
+            if (!theirs) return false;
+            value = before.map(r => r?.id === share.pick.id ? theirs : r);
+          }
+          actions.push({ key, set: value });
+        } else return false;
+      }
+      let result = { ok: false, conflicts };
+      let committed = false, gesture;
+      if (!conflicts.length) {
+        try {
+          // The relay can lose 'took' across a restart. Record the sequence with the effect, not in the visitor's data.
+          result = await brain.call("data.commit", {
+            expect: [...guards, { key: receipt, value: last }],
+            writes: [...actions, { key: receipt, set: stamp, withResult: true }],
+          });
+          if (result.ok) {
+            committed = true;
+            result.changed = result.changed.filter(key => key !== receipt);
+          } else if (result.conflicts.some(c => c.key === receipt)) return "pending";
+          // Retry only our snapshot fence. Re-run every visitor comparison against the next snapshot.
+          else if (attempt < 3 && result.conflicts.every(c => c.id === undefined && snapshots.has(c.key) &&
+            !expect.some(e => e.key === c.key && "value" in e && !picked(e.key)))) continue;
+        } catch (error) {
+          if (actions.length !== 1 || !("set" in actions[0]) || !/multiplayer/i.test(String(error?.message ?? error))) throw error;
+          const { key, set } = actions[0];
+          if (guards.some(g => g.key !== key || !("value" in g))) return false;
+          const { value, rev, token, generation, mine } = await readBoard(key);
+          if (!same(value, snapshots.get(key))) conflicts.push({ key });
+          else {
+            const changes = changesOf(value, set);
+            try {
+              if (changes.length) {
+                const usual = `link-${share.id}-${seq}`;
+                const id = mine?.some(g => g.id === usual) ? `link-${digest}-${seq}` : usual;
+                await brain.call("data.set", { key: receipt, value: { ...stamp, gesture: id, base: rev, generation: generation ?? null } });
+                await brain.call("multiplayer.edit", { key, token, generation, base: rev, id, changes }, { visitor });
+                gesture = id;
+              }
+              result = { ok: true, changed: changes.length ? [key] : [] };
+            } catch (error) {
+              if (!/conflict|changed|expired/i.test(String(error?.message ?? error))) throw error;
+              conflicts.push({ key }); // never retry with another revision
+            }
+          }
+        }
+      }
+      // The corresponding fresh, narrowed topics carry 'now'. Never broadcast a raw store conflict (or the rest
+      // of a picked list), and don't multiply a large value by the number of fields that conflicted.
+      if (!result.ok) result.conflicts = result.conflicts.map(({ key, id }) => ({ key, ...(id !== undefined ? { id } : {}) }));
+      if (!committed) {
+        try { await save(result); }
+        catch {
+          // The gesture itself is durable even if saving our copy of its result failed.
+          if (!gesture || !confirmed(await readBoard(firstKey).catch(() => null), gesture)) return "pending";
+        }
+      }
+      if (result.ok) {
+        const what = batch ? "saved changes" : body.change.op === "edit" ? "changed a record" : body.change.op === "add" ? "added records" : "changed it";
+        await log(what, firstKey).catch(() => {}); // an activity log failure cannot turn a committed change into a refusal
+      }
+      return { result };
     }
   }
 
   /** Opens a share's socket, sends what changed, takes visitors' changes, and comes back when it drops. */
   async function connect(share) {
     const at = relay(share);
-    if (!at.key || share.revoked || stopped) return;
+    if (!at.key || share.revoked || stopped || changing.has(share.id)) return;
     const old = sockets.get(share.id);
     if (old && (old.opening || (old.socket && old.socket.readyState <= 1))) return;
     // Taken before the first await: two calls at once (the start and the secrets' first value) open one socket.
-    const entry = { socket: null, keys: null, retry: null, opening: true };
+    const entry = { socket: null, retry: null, opening: true };
     sockets.set(share.id, entry);
     const keys = await keysOf(share.secret);
-    entry.keys = keys;
+    const active = () => !stopped && sockets.get(share.id) === entry;
+    if (!active() || changing.has(share.id)) return;
     entry.opening = false;
-    const socket = new WebSocket(`${at.url.replace(/^http/, "ws")}/r/${share.room}`);
+    const socket = new WebSocket(`${at.url.replace(/^http/, "ws")}/r/${share.room}?drain=1`);
     entry.socket = socket;
-    let seqTaken = 0;
-    const sendTopic = async (topic, value, upTo) => {
+    let seqTaken = 0, incarnation;
+    let sending = Promise.resolve();
+    const maySend = topic => active() && !share.paused && !(share.expires && Date.now() >= share.expires) && (
+      topic.startsWith("data/") ? visible(share, topic.slice(5)) : topic === "share/result" ? share.mode === "coedit" : share.mode === "review");
+    const sendTopic = (topic, value, upTo) => {
+      if (!maySend(topic)) return;
       const text = JSON.stringify(value ?? null);
       const sent = sentAt.get(share.id) ?? new Map();
       sentAt.set(share.id, sent);
       if (sent.get(topic) === text && upTo === undefined) return;
       sent.set(topic, text);
-      if (socket.readyState !== 1) return;
-      socket.send(JSON.stringify({ t: "topic", id: await topicId(keys, topic), body: await sealJson(keys.box, { topic, value: value ?? null }), ...(upTo !== undefined ? { upTo } : {}) }));
+      // Sealing can finish out of order. An older topic must not land after a newer decision.
+      sending = sending.then(async () => {
+        if (socket.readyState !== 1) return;
+        const id = await topicId(keys, topic);
+        const body = await sealJson(keys.box, { topic, value: value ?? null });
+        if (socket.readyState === 1 && maySend(topic)) socket.send(JSON.stringify({ t: "topic", mode: share.mode, id, body, ...(upTo !== undefined ? { upTo } : {}) }));
+      });
+      return sending;
     };
     socket.onopen = () => {
+      if (!active() || changing.has(share.id)) return socket.close();
       socket.send(JSON.stringify({ t: "hello", role: "owner", token: at.key }));
       setLive(share.id, "on");
       // Everything now: the keys the link carries, and Review's comments and votes.
@@ -423,12 +544,16 @@ export default function (brain) {
       } catch {
         return;
       }
+      if (!active() || changing.has(share.id)) return;
       if (message.t === "meta" && message.meta) {
         void edit(share.id, { visitors: message.meta.visitors ?? 0 });
         return;
       }
       if (message.t === "welcome") {
-        for (const one of message.pending ?? []) await takeOne(one);
+        incarnation = message.incarnation;
+        // All of them in line before any is waited for: a change sent meanwhile would go ahead of the later ones, and
+        // taking it tells the relay to drop everything before it.
+        for (const one of message.pending ?? []) void takeOne(one);
         void edit(share.id, { visitors: message.meta?.visitors ?? 0 });
         return;
       }
@@ -438,28 +563,40 @@ export default function (brain) {
     let queue = Promise.resolve();
     const takeOne = (message) =>
       (queue = queue.then(async () => {
-        if (message.seq <= seqTaken) return;
-        let ok = false;
+        if (!active() || socket.readyState !== 1 || message.seq <= seqTaken || share.paused) return;
+        let ok = false, unknown = false;
         let replay = false;
         try {
           const body = await openJson(keys.box, message.body);
-          const fresh = (await list()).find((one) => one.id === share.id) ?? share;
-          const result = await take(fresh, body, message.seq, message.by);
-          replay = result === "replay";
-          ok = replay || result === true;
-          if (ok && body.op === "data" && visible(fresh, body.key)) await sendTopic(`data/${body.key}`, await get(body.key), message.seq);
+          const fresh = (await list()).find((one) => one.id === share.id);
+          if (!active() || !fresh || fresh.revoked || fresh.paused) return;
+          // Expiry closes admission, not delivery. The relay stamped the queued write when it admitted it.
+          if ((message.mode && message.mode !== fresh.mode) || (fresh.expires && message.at > fresh.expires)) throw Error("Link unavailable");
+          const digest = hash(JSON.stringify(body));
+          const decision = await take(fresh, body, message, digest, incarnation);
+          // 'took' is cumulative. Close before the next write can acknowledge an unresolved one.
+          if (decision === "pending") return socket.close();
+          replay = decision === "replay" || decision?.replay === true;
+          ok = decision === true || decision === "replay" || decision?.result?.ok === true;
+          unknown = decision?.result?.unknown === true;
+          if (decision?.result) {
+            const writes = body.op === "commit" ? body.writes : [body];
+            const touched = new Set([...writes, ...(decision.result.conflicts ?? [])].map(w => w.key));
+            for (const key of touched) if (visible(fresh, key)) await sendTopic(`data/${key}`, narrowFor(fresh, key, await get(key)), ok ? message.seq : null);
+            if (body.op === "commit" || !ok) await sendTopic("share/result", { seq: message.seq, digest, result: decision.result });
+          }
         } catch (error) {
-          ok = false;
+          if (ok || unknown) return socket.close(); // lost delivery of a decision, not a refusal
         }
         seqTaken = message.seq;
-        socket.readyState === 1 && socket.send(JSON.stringify({ t: "took", seq: message.seq, refused: ok ? [] : [message.seq] }));
+        socket.readyState === 1 && socket.send(JSON.stringify({ t: "took", seq: message.seq, refused: ok || unknown ? [] : [message.seq], ...(unknown ? { unknown } : {}) }));
         if (!replay) void edit(share.id, { writes: ((await list()).find((one) => one.id === share.id)?.writes ?? 0) + (ok ? 1 : 0), lastWrite: Date.now() });
       }));
     socket.onclose = (event) => {
       // A socket replaced by a newer one says nothing about the share.
-      if (sockets.get(share.id) !== entry || entry.socket !== socket) return;
+      if (!active() || changing.has(share.id) || entry.socket !== socket) return;
       setLive(share.id, "off");
-      if (stopped || event.code === 4410 || event.code === 4401) {
+      if (event.code === 4410 || event.code === 4401) {
         if (event.code === 4401) setLive(share.id, "error", "The relay did not take this link's owner key.");
         return;
       }
@@ -467,6 +604,7 @@ export default function (brain) {
     };
     socket.onerror = () => {};
     entry.send = sendTopic;
+    entry.drain = async () => { await queue; await sending; };
   }
 
   const setLive = (id, value, error) => {
@@ -476,22 +614,26 @@ export default function (brain) {
   const edit = (id, set) => brain.call("data.edit", { key: "shares/list", edits: [{ id, set }] });
 
   // Each change of a shared key goes to every live share that carries it.
+  // `recent` holds the newest few: when more than that changed since the last look (one commit can change many keys),
+  // which ones is not known, so every key of the share is sent.
+  let last = 0;
   brain.follow("changes", (changes) => {
     const recent = Array.isArray(changes?.recent) ? changes.recent : [];
-    const seen = new Set();
-    for (const change of recent.slice(-16)) {
-      if (seen.has(change.key)) continue;
-      seen.add(change.key);
-      for (const [id, entry] of sockets) {
-        if (!entry.send) continue;
-        void list().then(async (all) => {
-          const share = all.find((one) => one.id === id);
-          if (!share) return;
-          if (visible(share, change.key)) await entry.send(`data/${change.key}`, narrowFor(share, change.key, await get(change.key)));
-          if (change.key === `shares/${id}/comments`) await entry.send("share/comments", (await get(change.key)) ?? []);
-          if (change.key === `shares/${id}/votes`) await entry.send("share/votes", (await get(change.key)) ?? []);
-        });
-      }
+    const n = changes?.n ?? 0;
+    const missed = last > 0 && n - last > recent.length;
+    last = n;
+    for (const [id, entry] of sockets) {
+      if (!entry.send) continue;
+      void list().then(async (all) => {
+        const share = all.find((one) => one.id === id);
+        if (!share) return;
+        const comments = `shares/${id}/comments`, votes = `shares/${id}/votes`;
+        for (const key of missed ? [...share.keys, ...(share.mode === "review" ? [comments, votes] : [])] : new Set(recent.map((change) => change.key))) {
+          if (visible(share, key)) await entry.send(`data/${key}`, narrowFor(share, key, await get(key)));
+          if (key === comments) await entry.send("share/comments", (await get(key)) ?? []);
+          if (key === votes) await entry.send("share/votes", (await get(key)) ?? []);
+        }
+      });
     }
   });
 
@@ -578,7 +720,25 @@ export default function (brain) {
     return { id: share.id, url: share.url, mode, keys: share.keys, size: sizes.size, pictures: sizes.pictures };
   }, "Shares a space as a link: { space, mode: watch | collect | review | coedit, page?, id?, title?, expires? (ms) } gives { id, url }.", { hostOnly: true });
 
-  brain.method("update", async ({ id, mode, paused, expires }) => {
+  // Retire the sender before the relay clears old topics. Late reads and seals check their socket identity too.
+  async function changeLink(id, change) {
+    if (changing.has(id)) throw Error("This link is already changing.");
+    changing.add(id);
+    const old = sockets.get(id);
+    clearTimeout(old?.retry);
+    try {
+      await old?.drain?.();
+      sockets.delete(id);
+      old?.socket?.close();
+      return await change();
+    } finally {
+      changing.delete(id);
+      const latest = (await list()).find(one => one.id === id);
+      if (latest) await connect(latest);
+    }
+  }
+
+  brain.method("update", ({ id, mode, paused, expires }) => changeLink(id, async () => {
     const share = (await list()).find((one) => one.id === id);
     if (!share || share.revoked) throw new Error("No such share.");
     const set = {};
@@ -588,45 +748,38 @@ export default function (brain) {
     }
     if (paused !== undefined) set.paused = Boolean(paused);
     if (expires !== undefined) set.expires = typeof expires === "number" ? expires : null;
+    const made = set.mode && set.mode !== share.mode ? await exportOf(share.space, set.mode, share.pick?.id ?? null) : null;
     await relayFetch(share, `/r/${share.room}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(set) });
-    // A new mode changes what visitors may do with each key: the snapshot carries the rules, so it goes again.
-    if (set.mode && set.mode !== share.mode) {
-      const made = await exportOf(share.space, set.mode, share.pick?.id ?? null);
-      await upload({ ...share, ...set }, made);
+    if (made) {
       set.version = (share.version ?? 1) + 1;
       set.keys = made.keys;
       set.local = made.local;
       set.pick = made.pick;
     }
     await edit(id, set);
-    sockets.get(id)?.socket?.close();
-    void list().then((all) => connect(all.find((one) => one.id === id)));
+    if (made) await upload({ ...share, ...set }, made);
     return { ok: true };
-  }, "Changes a share: { id, mode?, paused?, expires? }.", { hostOnly: true });
+  }), "Changes a share: { id, mode?, paused?, expires? }.", { hostOnly: true });
 
-  brain.method("refresh", async ({ id }) => {
+  brain.method("refresh", ({ id }) => changeLink(id, async () => {
     const share = (await list()).find((one) => one.id === id);
     if (!share || share.revoked) throw new Error("No such share.");
     const made = await exportOf(share.space, share.mode, share.pick?.id ?? null);
     const sizes = await upload(share, made);
     await edit(id, { version: (share.version ?? 1) + 1, keys: made.keys, local: made.local, pick: made.pick, size: sizes.size });
     return { ok: true };
-  }, "Sends a share's scripts and data again, as published now: { id }.", { hostOnly: true });
+  }), "Sends a share's scripts and data again, as published now: { id }.", { hostOnly: true });
 
-  brain.method("revoke", async ({ id }) => {
+  brain.method("revoke", ({ id }) => changeLink(id, async () => {
     const share = (await list()).find((one) => one.id === id);
     if (!share) throw new Error("No such share.");
     await relayFetch(share, `/r/${share.room}`, { method: "DELETE" }).catch((error) => {
       if (!/ 404 /.test(String(error))) throw error;
     });
-    const entry = sockets.get(id);
-    clearTimeout(entry?.retry);
-    entry?.socket?.close();
-    sockets.delete(id);
     await edit(id, { revoked: Date.now(), secret: null, url: null, owner: null });
     setLive(id, "off");
     return { ok: true };
-  }, "Takes a link back: the room and everything in it are deleted at the relay. { id }.", { hostOnly: true });
+  }), "Takes a link back: the room and everything in it are deleted at the relay. { id }.", { hostOnly: true });
 
   brain.method("check", async () => {
     const at = relay();
@@ -643,7 +796,7 @@ export default function (brain) {
   // The live shares open their sockets now and whenever the relay's secrets change.
   const start = async () => {
     state.set({ ...(state.get() ?? {}), relay: true });
-    for (const share of await list()) if (!share.revoked && !(share.expires && Date.now() > share.expires)) void connect(share);
+    for (const share of await list()) if (!share.revoked && (!sockets.has(share.id) || !share.expires || Date.now() <= share.expires)) void connect(share);
   };
   void start();
   brain.follow("secrets", () => void start());
@@ -658,9 +811,8 @@ export default function (brain) {
   );
 }
 
-/** What turns one object into another, as the changes of `multiplayer.edit`, in groups small enough for one edit each. */
+/** What turns one object into another, as one indivisible `multiplayer.edit`. */
 export function changesOf(before, after) {
-  const plain = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
   if (!plain(before) || !plain(after)) throw new Error("An object several devices edit cannot be replaced or deleted from a link.");
   const all = [];
   const walk = (a, b, path) => {
@@ -672,15 +824,47 @@ export function changesOf(before, after) {
     }
   };
   walk(before, after, []);
-  const groups = [];
-  let size = 0;
-  for (const one of all) {
-    const length = JSON.stringify(one).length + 1;
-    if (groups.length === 0 || groups.at(-1).length === 100 || size + length > 60000) (groups.push([]), (size = 0));
-    groups.at(-1).push(one);
-    size += length;
+  if (all.length > 100 || JSON.stringify(all).length > 65536) throw Error("Too large for one gesture.");
+  return all;
+}
+
+const plain = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+
+const hash = text => createHash("sha256").update(text).digest("hex");
+function matches(value, step) {
+  if (!("wasDigest" in step)) return same(value, step.was);
+  if (value === undefined) return false;
+  const text = JSON.stringify(value, (_, v) => plain(v) ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v);
+  return hash(text) === step.wasDigest;
+}
+
+/** Apply only the paths the visitor touched, or refuse the whole change. A missing ancestor is a conflict,
+ * not permission to recreate it. An old page can give only its merge patch or replacement. */
+function replacement(now, change) {
+  if (change.paths) {
+    if (!plain(now)) return null;
+    const value = structuredClone(now);
+    for (const step of change.paths) {
+      if (!Array.isArray(step.path) || !step.path.length || !step.path.every(k => typeof k === "string")) return null;
+      let parent = value;
+      for (const key of step.path.slice(0, -1)) {
+        if (!Object.hasOwn(parent, key) || !plain(parent[key])) return null;
+        parent = parent[key];
+      }
+      const key = step.path.at(-1);
+      if (!matches(Object.hasOwn(parent, key) ? parent[key] : undefined, step)) return null;
+      if (step.drop) delete parent[key];
+      else {
+        const next = step.path.reduce((v, k) => plain(v) && Object.hasOwn(v, k) ? v[k] : undefined, change.merge);
+        if (next === undefined) return null;
+        Object.defineProperty(parent, key, { value: next, enumerable: true, configurable: true, writable: true });
+      }
+    }
+    return { value };
   }
-  return groups;
+  if ("merge" in change) return { value: mergePatch(now, change.merge) };
+  if (("was" in change || "wasDigest" in change) && !matches(now, change)) return null;
+  return { value: change.replace ?? null };
 }
 
 /** RFC 7386 merge patch. */

@@ -7,11 +7,12 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, Button, Popover, Textarea, TextareaState } from "gpui-base";
 import { chats, files, follow } from "./lib/brain.js";
-import { emit, on } from "./lib/bus.js";
+import { emit, linked, on } from "./lib/bus.js";
 import { depth, dim, radius, space, tone, type } from "./theme.js";
 import { phone } from "host";
-import { attachments, composerHeight, icon, iconButton, menu, menuItem, menuLabel, photoMenu, pressed } from "./ui.js";
+import { attachments, composerHeight, icon, iconButton, menu, menuItem, menuLabel, followPhotos, photoMenu, photosComing, stopPhotos, pressed } from "./ui.js";
 import { LOCAL_MODEL, providerLogo } from "./marks.js";
+import { DraftField } from "./draft-field.js";
 import { THINKING } from "./layout.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
@@ -63,22 +64,15 @@ export default class Composer extends View {
     /** The conversations, for the model the one this writes to runs on. @type {{ id: number, model?: string, thinking?: string, thinks?: string }[]} */
     this.chats = [];
     follow(cx, "chats", (list) => (this.chats = list ?? []));
-    /**
-     * What is attached to the message being written. Kept with the words (`draft:<place>`), as `files:<place>`: a
-     * publish loads the app anew, and the words came back without the file they were written about.
-     * @type {import("./lib/brain.js").Upload[]}
-     */
+    /** @type {import("./lib/brain.js").Upload[]} */
     this.files = [];
-    try {
-      const keptFiles = JSON.parse(window.sessionStorage.getItem(`files:${props?.place}`) ?? "[]");
-      if (Array.isArray(keptFiles)) this.files = keptFiles;
-    } catch {}
     /** The question card stands in this field's place (`chat.js`): files dropped meanwhile wait here, out of sight. */
     this.asking = false;
     /** Files still being kept for this field, by the drop's id: how many waiting tiles it shows. @type {Record<string, number>} */
     this.coming = {};
     /** On a phone, the "+" menu of where a picture comes from (`photoMenu`). */
-    this.photos = { open: false };
+    this.photos = { open: false, picks: [] };
+    followPhotos(cx, this.photos);
     this.update(props);
     /** @type {{ model: string | null, thinkingLevel: string, thinkingLevels: string[], models: Model[] }} */
     this.settings = { model: null, thinkingLevel: "medium", thinkingLevels: [], models: [] };
@@ -90,8 +84,10 @@ export default class Composer extends View {
     // Words put in the field for the person to read, change and send themselves (home's starter prompt).
     on(cx, "draft", (/** @type {{ place?: string, text?: string }} */ given, cx) => {
       if (given?.place !== this.place || typeof given.text !== "string") return;
-      this.draft.set_value(given.text);
-      window.sessionStorage.setItem(`draft:${this.slot}`, given.text);
+      // After what is being written there, never in its place.
+      const own = this.draft.value().trim();
+      this.draft.set_value(own === "" || own === given.text.trim() ? given.text : `${own}\n\n${given.text}`);
+      this.prompt.change();
       cx.notify();
       cx.timer.after(40, () => {
         this.lead.focus();
@@ -113,18 +109,15 @@ export default class Composer extends View {
     this.draft.on("submit", (event, cx) => {
       if (!event.shift) this.send(cx);
     });
-    // The send button follows whether there is anything to send, and the field's edge whether it has the keyboard.
-    this.draft.on("change", (_event, cx) => cx.notify());
-    // What is being written outlives the copy of the app it was typed in: a publish loads the app anew, and the new
-    // copy's field starts with it. The window waits for a pause in typing before it shows that copy.
-    const kept = window.sessionStorage.getItem(`draft:${this.slot}`);
-    if (kept) this.draft.set_value(kept);
-    this.draft.on("change", () => {
-      this.saveText();
-      if (this.draft.value() !== "") window.sessionStorage.setItem("typed", String(Date.now()));
-    });
+    this.prompt = new DraftField(this, this.draft, cx);
+    this.openDraft();
+    this.draft.on("change", (_event, cx) => { this.prompt.change(cx); cx.notify(); });
     this.draft.on("focus", (_event, cx) => ((this.focused = true), cx.notify()));
-    this.draft.on("blur", (_event, cx) => ((this.focused = false), cx.notify()));
+    this.draft.on("blur", (_event, cx) => {
+      this.focused = false;
+      this.prompt.leave();
+      cx.notify();
+    });
 
     follow(cx, "settings", (value) => (this.settings = value ?? this.settings));
     // The window's size changes with the keyboard: drawn again then, the phone's field closes as the keyboard goes.
@@ -133,17 +126,12 @@ export default class Composer extends View {
     on(cx, "attach", (message) => {
       if (message?.to !== this.place) return;
       this.files.push(...message.files);
-      this.keepFiles();
+      this.prompt.change();
       if (this.asking) emit("action-error", { text: "Kept for your next message: answer the question first, then the file is in the field." });
     });
     on(cx, "attaching", (message) => {
       if (message?.count === 0) delete this.coming[message.id];
       else if (message?.to === this.place) this.coming[message.id] = message.count;
-    });
-    // Stopped before the agent read what was sent to steer it: the words and files come back here, to send again.
-    on(cx, "unsent", (back) => {
-      if (back?.chat === undefined || back.chat !== this.chat) return;
-      this.restore();
     });
   }
 
@@ -152,7 +140,7 @@ export default class Composer extends View {
     cx.spawn(async (cx) => {
       try {
         this.files.push(...(await files.pick()));
-        this.keepFiles();
+        this.prompt.change();
       } catch (error) {
         emit("action-error", { text: `The files could not be attached: ${error?.message ?? error}` });
       }
@@ -177,7 +165,7 @@ export default class Composer extends View {
     if (!onPhone) return button;
     return photoMenu("prompt-photos", this.photos, button, (picked, cx) => {
       this.files.push(...picked);
-      this.keepFiles();
+      this.prompt.change();
       cx.notify();
     }, cx);
   }
@@ -193,31 +181,12 @@ export default class Composer extends View {
     if (this.place === "home") emit("home-model", picked.model ?? null);
   }
 
-  /** Keeps what is attached with the words, for the copy of the app a publish loads. */
-  keepFiles() {
-    if (this.files.length === 0) window.sessionStorage.removeItem(`files:${this.slot}`);
-    else window.sessionStorage.setItem(`files:${this.slot}`, JSON.stringify(this.files));
+  openDraft() {
+    if (this.place === "home" || this.space || this.chat !== undefined) this.prompt.open(this.chat, this.space);
   }
 
-  // The full chat field is reused across conversations. Its contents are not:
-  // a half-written question must never follow the person back to the original.
-  get slot() {
-    return this.place === "chat" && this.chat !== undefined ? "chat:" + this.chat : this.place;
-  }
-
-  saveText() {
-    const key = "draft:" + this.slot;
-    const value = this.draft.value();
-    window.sessionStorage.setItem(key, value);
-    // Only a draft explicitly brought back from a side chat survives quitting.
-    if (!value) window.localStorage.removeItem(key);
-    else if (window.localStorage.getItem(key) !== null) window.localStorage.setItem(key, value);
-  }
-
-  /** @param {{ chat?: number, run?: string, busy?: boolean, asking?: boolean, place?: string } | undefined} props */
+  /** @param {{ chat?: number, space?: string, run?: string, busy?: boolean, asking?: boolean, place?: string } | undefined} props */
   update(props) {
-    const previous = this.slot;
-    const resolving = this.chat < 0 && props?.chat > 0 && chats.same(this.chat, props.chat);
     if (props?.place !== undefined) this.place = props.place;
     this.asking = props?.asking === true;
     /** The space a new conversation sent from here is made in, when it is opened in full from that space. @type {string | undefined} */
@@ -227,35 +196,7 @@ export default class Composer extends View {
     /** The agent is working in that conversation. */
     this.busy = props?.busy ?? false;
     this.stopTarget = props?.run;
-    if (this.draft && previous !== this.slot) {
-      if (!resolving) {
-        const key = "draft:" + this.slot;
-        const returned = this.place === "chat" ? window.sessionStorage.getItem("return:" + this.chat) : null;
-        const kept = window.sessionStorage.getItem(key) ?? window.localStorage.getItem(key) ?? "";
-        const value = [kept, returned].filter(Boolean).join("\n\n");
-        if (returned) {
-          window.localStorage.setItem(key, value);
-          window.sessionStorage.removeItem("return:" + this.chat);
-        }
-        this.draft.set_value(value);
-        this.files = [];
-        try {
-          const files = JSON.parse(window.sessionStorage.getItem("files:" + this.slot) ?? "[]");
-          if (Array.isArray(files)) this.files = files;
-        } catch {}
-      }
-      this.saveText();
-      this.keepFiles();
-    }
-    if (this.draft) this.restore();
-  }
-
-  restore() {
-    const back = chats.takeBack(this.chat, this.place);
-    if (!back.text && !back.files.length) return;
-    this.draft.set_value([back.text, this.draft.value().trim()].filter(Boolean).join("\n\n"));
-    this.files.push(...back.files);
-    this.keepFiles();
+    if (this.prompt) this.openDraft();
   }
 
   /** @param {Context} cx */
@@ -263,19 +204,18 @@ export default class Composer extends View {
     const message = this.draft.value().trim();
     const attached = this.files;
     if (message === "" && attached.length === 0) return;
+    // The files are part of what is being said: sent without them, the agent would start on half of it.
+    if (Object.keys(this.coming).length > 0 || photosComing(this.photos) > 0) return void emit("action-error", { text: "Still adding the files. Send it again in a moment." });
+    if (TOUCH && !linked()) return void emit("action-error", { text: "Draft kept. Send it when your computer reconnects." });
     if (attached.length && this.inForce() === LOCAL_MODEL) {
       emit("action-error", { text: "On this Mac only reads text. Remove the files and paste the words, or pick another model." });
       return;
     }
-    this.draft.set_value("");
-    window.sessionStorage.removeItem(`draft:${this.slot}`);
-    window.localStorage.removeItem(`draft:${this.slot}`);
-    this.files = [];
-    this.keepFiles();
-    // On a phone, sending puts the keyboard away, as ChatGPT does: the answer is what is read next.
-    if (TOUCH && this.focused) this.lead.focus();
     const fresh = this.chat === undefined;
-    const sent = chats.send(this.chat, message, { files: attached, returnTo: fresh ? "chat" : this.place, ...(fresh ? this.pending : {}), ...(fresh && this.space !== undefined ? { space: this.space } : {}) });
+    const sent = chats.send(this.chat, message, { files: attached, held: true, op: this.prompt.prepareSend(), ...(fresh ? this.pending : {}), ...(fresh && this.space !== undefined ? { space: this.space } : {}) });
+    this.prompt.clear(sent);
+    // Capture the sent version before blur can load a competing edit.
+    if (TOUCH && this.focused) this.lead.focus();
     if (fresh) {
       this.pending = {};
       // Open with the local bubble now, not after the brain creates the conversation.
@@ -290,7 +230,8 @@ export default class Composer extends View {
     const shadows = depth(cx);
     const ready = this.draft.value().trim() !== "" || this.files.length > 0;
     const waiting = Object.values(this.coming).reduce((sum, count) => sum + count, 0);
-    const attached = this.files.length + waiting > 0;
+    const sending = photosComing(this.photos);
+    const attached = this.files.length + waiting + sending > 0;
     // While the agent works and nothing is typed, the button stops it; otherwise it sends.
     const stop = this.busy && !ready;
     const chat = this.chat, target = this.stopTarget;
@@ -308,6 +249,7 @@ export default class Composer extends View {
       .border_color(this.focused ? colors.accent : colors.lineStrong)
       .bg(colors.panel)
       .shadow(this.focused ? shadows.focus : shadows.card)
+      .when(this.prompt.alternatives().length > 0, el => el.child(this.prompt.choices(cx)))
       .child(div().id(`lead-${this.place}`).absolute().size(0).track_focus(this.lead).tab_index(0))
       .child(
         // The field is the whole card: its padding reaches under the controls, so a press anywhere that is not
@@ -331,16 +273,18 @@ export default class Composer extends View {
             // there are more than fit, so the field keeps its height and its controls stay free.
             .left(14)
             .right(14)
-            .top(14)
+            .top(this.prompt.alternatives().length ? 54 : 14)
             .overflow_x_scroll()
             .child(
               attachments(this.files, colors, {
                 cx,
                 row: true,
                 waiting,
+                sending,
+                onStop: (index, cx) => stopPhotos(this.photos, index, cx),
                 onRemove: (index, cx) => {
                   this.files.splice(index, 1);
-                  this.keepFiles();
+                  this.prompt.change();
                   cx.notify();
                 },
               }),

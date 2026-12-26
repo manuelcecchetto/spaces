@@ -162,6 +162,18 @@ const idOf = (record: Json): string | number | undefined => {
 	return typeof id === "string" || typeof id === "number" ? id : undefined;
 };
 
+/** The list with `records` after its own, less those that are in it already, the same id and all: how many were added. */
+function appended(before: readonly Json[], records: readonly Json[]): { list: Json[]; count: number } {
+	const list = [...before];
+	for (const record of records) {
+		const id = idOf(record);
+		const plain = JSON.parse(JSON.stringify(record)) as Json;
+		if (id !== undefined && list.some((one) => idOf(one) === id && isDeepStrictEqual(one, plain))) continue;
+		list.push(record);
+	}
+	return { list, count: list.length - before.length };
+}
+
 /**
  * Adds records to the end of the list a key holds, starting the list when the key holds nothing. It reads and
  * writes in one commit, so records added at the same time by several writers are all kept. A record that is there
@@ -173,7 +185,7 @@ export async function addData(harness: Harness, key: string, records: readonly J
 	const at = Date.now();
 	let list: Json[] = [];
 	let skipped = false;
-	let added: readonly Json[] = [];
+	let count = 0;
 	await harness.commit(async (tx) => {
 		const doc = await tx.doc(Value, key, null);
 		const index = await tx.doc(Keys);
@@ -187,22 +199,15 @@ export async function addData(harness: Harness, key: string, records: readonly J
 		// as plain JSON before it is written back and published.
 		const before = JSON.parse(JSON.stringify(doc.value ?? [])) as Json[];
 		// Sent again because its answer was lost (a watch out of reach): the same record, id and all, is there already.
-		list = [...before];
-		added = records.filter((record) => {
-			const id = idOf(record);
-			const plain = JSON.parse(JSON.stringify(record)) as Json;
-			if (id !== undefined && list.some((one) => idOf(one) === id && isDeepStrictEqual(one, plain))) return false;
-			list.push(record);
-			return true;
-		});
-		if (added.length === 0) return;
+		({ list, count } = appended(before, records));
+		if (count === 0) return;
 		doc.value = list;
 		doc.by = by;
 		doc.at = at;
 		if (!index.keys.includes(key)) index.keys.push(key);
 	}, context);
 	if (skipped) return 0;
-	if (added.length > 0) {
+	if (count > 0) {
 		publish(PREFIX + key, list);
 		told(key, by, at);
 	}
@@ -224,6 +229,39 @@ export function edits(value: unknown): Edit[] {
 	});
 }
 
+/** The list with these changes made, and how many of its records they changed. */
+function edited(list: readonly Json[], changes: readonly Edit[]): { list: Json[]; count: number } {
+	const byId = new Map<string, Edit>();
+	for (const change of changes) {
+		const prior = byId.get(change.id);
+		if (prior?.remove) continue;
+		byId.set(change.id, prior && !change.remove ? { id: change.id, set: { ...prior.set, ...change.set } } : change);
+	}
+	let count = 0;
+	const next: Json[] = [];
+	for (const record of list) {
+		const id = record && typeof record === "object" && !Array.isArray(record) ? (record as Record<string, Json>).id : undefined;
+		const change = typeof id === "string" ? byId.get(id) : undefined;
+		if (!change) {
+			next.push(record);
+			continue;
+		}
+		if (change.remove) {
+			count++;
+			continue;
+		}
+		const merged = { ...(record as Record<string, Json>) };
+		for (const [field, value] of Object.entries(change.set ?? {})) {
+			if (field === "id") continue;
+			if (value === null) delete merged[field];
+			else merged[field] = value;
+		}
+		if (JSON.stringify(merged) !== JSON.stringify(record)) count++;
+		next.push(merged);
+	}
+	return { list: next, count };
+}
+
 /**
  * Changes records of the list a key holds, found by their `id`, in one commit: each edit merges its fields into its
  * record (a field set to null is taken off) or takes it out. Two writers changing the list at once both keep their
@@ -242,35 +280,7 @@ export async function editData(harness: Harness, key: string, changes: readonly 
 		guard?.(doc.value as Json);
 		if (doc.value !== null && !Array.isArray(doc.value))
 			throw new Error(`${key} does not hold a list, so its records cannot be edited; replace it with data_set instead`);
-		list = JSON.parse(JSON.stringify(doc.value ?? [])) as Json[];
-		const byId = new Map<string, Edit>();
-		for (const change of changes) {
-			const prior = byId.get(change.id);
-			if (prior?.remove) continue;
-			byId.set(change.id, prior && !change.remove ? { id: change.id, set: { ...prior.set, ...change.set } } : change);
-		}
-		const next: Json[] = [];
-		for (const record of list) {
-			const id = record && typeof record === "object" && !Array.isArray(record) ? (record as Record<string, Json>).id : undefined;
-			const change = typeof id === "string" ? byId.get(id) : undefined;
-			if (!change) {
-				next.push(record);
-				continue;
-			}
-			if (change.remove) {
-				count++;
-				continue;
-			}
-			const merged = { ...(record as Record<string, Json>) };
-			for (const [field, value] of Object.entries(change.set ?? {})) {
-				if (field === "id") continue;
-				if (value === null) delete merged[field];
-				else merged[field] = value;
-			}
-			if (JSON.stringify(merged) !== JSON.stringify(record)) count++;
-			next.push(merged);
-		}
-		list = next;
+		({ list, count } = edited(JSON.parse(JSON.stringify(doc.value ?? [])) as Json[], changes));
 		if (count === 0) return;
 		await remember(tx, key, doc.value as Json, list, by, at);
 		doc.value = list;
@@ -282,6 +292,123 @@ export async function editData(harness: Harness, key: string, changes: readonly 
 		told(key, by, at);
 	}
 	return count;
+}
+
+/** What `commitData` compares first: a whole value, or a record of a list that must be there, with these fields. */
+type Expected = { key: string; value: Json } | { key: string; id: string; fields: Record<string, Json> };
+type Write = { key: string } & ({ set: Json; withResult?: boolean } | { add: Json[] } | { edit: Edit[] } | { insert: Json });
+export type Conflict = { key: string; id?: string; now: Json };
+export type Committed = { ok: true; changed: string[] } | { ok: false; conflicts: Conflict[] };
+
+/** JSON leaves out a field that is undefined, and with it what the caller expected: that the field is not set. */
+const read = (expect: unknown): Record<string, Json>[] => JSON.parse(JSON.stringify(expect, (_, value) => (value === undefined ? null : value)));
+
+/** The parts of a `data.commit`, checked before anything is read. */
+function commitOf(expect: unknown, writes: unknown): { expect: Expected[]; writes: Write[] } {
+	if ((expect !== undefined && !Array.isArray(expect)) || !Array.isArray(writes) || writes.length === 0)
+		throw new Error("a commit is { expect?: [...], writes: [...] }, with one write at least");
+	const plain = { expect: read(expect ?? []), writes: JSON.parse(JSON.stringify(writes)) as Record<string, Json>[] };
+	return {
+		expect: plain.expect.map((one) => {
+			checkKey(one?.key);
+			if (Object.hasOwn(one, "value") && !Object.hasOwn(one, "id")) return { key: one.key, value: one.value! };
+			const fields = one.fields ?? {};
+			if (typeof one.id !== "string" || one.id === "" || Object.hasOwn(one, "value") || typeof fields !== "object" || Array.isArray(fields))
+				throw new Error(`expect of ${one.key} is { key, value } or { key, id, fields? }`);
+			return { key: one.key, id: one.id, fields: fields as Record<string, Json> };
+		}),
+		writes: plain.writes.map((one) => {
+			checkKey(one?.key);
+			const kinds = ["set", "add", "edit", "insert"].filter((kind) => Object.hasOwn(one, kind));
+			if (kinds.length !== 1) throw new Error(`each write is { key } with one of set, add, edit or insert; got ${kinds.join(" and ") || "none"} for ${one.key}`);
+			if (kinds[0] === "set") return { key: one.key, set: one.set!, withResult: one.withResult === true };
+			if (kinds[0] === "edit") return { key: one.key, edit: edits(one.edit) };
+			if (kinds[0] === "add") return { key: one.key, add: Array.isArray(one.add) ? one.add : [one.add!] };
+			const id = idOf(one.insert!);
+			if (typeof id !== "string" || id === "") throw new Error("A record needs an id");
+			return { key: one.key, insert: one.insert! };
+		}),
+	};
+}
+
+/**
+ * Several writes as one, made only if what the caller read is still so. Everything is compared and made in a single
+ * commit: one expectation that no longer holds, or an insert whose id is there, and nothing is written; the answer
+ * then says what is there now, for the caller to decide with. Values are compared by content, and a field a record
+ * lacks equals null. Writes are made in the order given, each on what the one before left, with the meaning they have
+ * alone (`setData`, `addData`, `editData`, `insertData`): an edit of a record that is gone changes nothing, so expect
+ * the record when that matters.
+ */
+export async function commitData(harness: Harness, request: { expect?: unknown; writes?: unknown }, context: Context): Promise<Committed> {
+	const { expect, writes } = commitOf(request.expect, request.writes);
+	const by = caller();
+	const at = Date.now();
+	const conflicts: Conflict[] = [];
+	const made: { key: string; value: Json }[] = [];
+	await harness.commit(async (tx) => {
+		const values = new Map<string, Json>();
+		for (const { key } of [...expect, ...writes])
+			if (!values.has(key)) values.set(key, JSON.parse(JSON.stringify((await tx.doc(Value, key, null)).value)) as Json);
+		const listed = (key: string): Json[] => {
+			const value = values.get(key) ?? null;
+			if (value !== null && !Array.isArray(value)) throw new Error(`${key} does not hold a list; replace it with set instead`);
+			return value ?? [];
+		};
+		for (const one of expect) {
+			const value = values.get(one.key)!;
+			if ("value" in one) {
+				if (!isDeepStrictEqual(value, one.value)) conflicts.push({ key: one.key, now: value });
+				continue;
+			}
+			const found = Array.isArray(value) ? value.filter((record) => idOf(record) === one.id) : [];
+			const record = found[0] as Record<string, Json> | undefined;
+			// Two records with one id: which was meant cannot be said, so it is not what the caller read.
+			if (found.length !== 1 || Object.entries(one.fields).some(([field, was]) => !isDeepStrictEqual(Object.hasOwn(record!, field) ? record![field] : null, was)))
+				conflicts.push({ key: one.key, id: one.id, now: record ?? null });
+		}
+		if (conflicts.length > 0) return;
+		const before = new Map(values);
+		for (const write of writes) {
+			const { key } = write;
+			if ((await tx.doc(Value, key, null)).multiplayer) throw Error("Use multiplayer.edit for this key");
+			if ("set" in write) values.set(key, write.set);
+			else if ("add" in write) values.set(key, appended(listed(key), write.add).list);
+			else if ("edit" in write) values.set(key, values.get(key) === null ? null : edited(listed(key), write.edit).list);
+			else {
+				const id = idOf(write.insert) as string;
+				const there = listed(key).find((record) => idOf(record) === id);
+				if (there !== undefined) conflicts.push({ key, id, now: there });
+				else values.set(key, [...listed(key), write.insert]);
+			}
+		}
+		if (conflicts.length > 0) return;
+		const index = await tx.doc(Keys);
+		// A final, separate receipt can keep the exact success (including no-ops) atomically with the effects.
+		const receipt = writes.at(-1)!;
+		for (const key of new Set(writes.map((write) => write.key))) {
+			const was = before.get(key)!;
+			let value = values.get(key)!;
+			if (key === receipt.key && "set" in receipt && receipt.withResult) {
+				if (!value || typeof value !== "object" || Array.isArray(value) || writes.slice(0, -1).some(w => w.key === key))
+					throw Error("A receipt needs an object on a separate key");
+				value = { ...value, result: { ok: true, changed: made.map(one => one.key) } };
+			}
+			if (JSON.stringify(was) === JSON.stringify(value)) continue;
+			await remember(tx, key, was, value, by, at);
+			const doc = await tx.doc(Value, key, null);
+			doc.value = value;
+			doc.by = by;
+			doc.at = at;
+			if (value === null && index.keys.includes(key)) index.keys.splice(index.keys.indexOf(key), 1);
+			if (value !== null && !index.keys.includes(key)) index.keys.push(key);
+			made.push({ key, value });
+		}
+	}, context);
+	if (conflicts.length > 0) return { ok: false, conflicts };
+	// Every value first, then who did it: whoever follows `changes` and reads another of these keys finds it changed.
+	for (const { key, value } of made) publish(PREFIX + key, value);
+	for (const { key } of made) told(key, by, at);
+	return { ok: true, changed: made.map((one) => one.key) };
 }
 
 export async function listKeys(harness: Harness, context: Context): Promise<string[]> {
@@ -316,7 +443,8 @@ export async function describeKeys(harness: Harness, context: Context, prefix = 
 	if (empty.length > 0)
 		await harness.commit(async (tx) => {
 			const index = await tx.doc(Keys);
-			for (const key of empty) if (index.keys.includes(key)) index.keys.splice(index.keys.indexOf(key), 1);
+			// Read again here: one written since it was found empty stays listed.
+			for (const key of empty) if (index.keys.includes(key) && (await tx.doc(Value, key, null)).value === null) index.keys.splice(index.keys.indexOf(key), 1);
 		}, context);
 	return found;
 }
@@ -399,16 +527,17 @@ export async function insertData(harness: Harness, key: string, record: Json, co
 }
 
 // A delivery and its receipt must survive the very same commit. Receipts stay out of user records.
-const Delivery = defineDocFamily<{ accepted: boolean }, null>({
+const Delivery = defineDocFamily<{ accepted: boolean; digest?: string }, null>({
 	kind: "app.delivery", version: 1, scope: "session", family: true, initial: () => ({ accepted: false }),
 	checkpointWhen: () => true,
 });
 
-export async function deliverData(harness: Harness, key: string, records: readonly Json[], stream: string, seq: Json, context: Context): Promise<boolean> {
+export async function deliverData(harness: Harness, key: string, records: readonly Json[], stream: string, seq: Json, context: Context, digest?: string): Promise<boolean> {
 	if (!stream || stream.length > 128 || typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 1 || !records.length) throw Error("Invalid delivery");
 	return (await addData(harness, key, records, context, async (_, tx) => {
 		const receipt = await tx.doc(Delivery, JSON.stringify([stream, seq]), null);
-		if (receipt.accepted) return false;
+		if (receipt.accepted && (!digest || !receipt.digest || receipt.digest === digest)) return false;
 		receipt.accepted = true;
+		if (digest) receipt.digest = digest;
 	})) > 0;
 }
